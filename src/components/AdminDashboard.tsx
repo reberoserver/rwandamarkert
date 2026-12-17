@@ -1,20 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
-  Play,
   Shield,
   Sparkles,
   CheckCircle2,
-  FlaskConical,
   XCircle,
-  AlertCircle,
 } from 'lucide-react';
 import type {
   AdminCountryScope,
   AuditLogEntry,
   Category,
-  ConnectorAuthConfig,
-  ConnectorExtractionFormat,
-  ConnectorTestResult,
   CountryCode,
   CountryRegion,
   CurrencyCode,
@@ -35,6 +29,8 @@ import type {
   Vendor,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney } from '../utils/format.ts';
+import { ConnectorManagerPanel } from './ConnectorManagerPanel.tsx';
+import { AdminInternationalImportsPanel } from './AdminInternationalImportsPanel.tsx';
 
 interface AdminOverviewPayload {
   users: PublicUser[];
@@ -66,6 +62,7 @@ interface AdminDashboardProps {
 type AdminSection =
   | 'overview'
   | 'marketplaces'
+  | 'international_imports'
   | 'scan_history'
   | 'matching'
   | 'vendors'
@@ -87,20 +84,6 @@ export function AdminDashboard({
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Add Marketplace Connector form
-  const [newConnName, setNewConnName] = useState('');
-  const [newConnCountry, setNewConnCountry] = useState<CountryCode>('RW');
-  const [newConnBaseUrl, setNewConnBaseUrl] = useState('');
-  const [newConnEndpoint, setNewConnEndpoint] = useState('');
-  const [newConnMode, setNewConnMode] = useState<MarketplaceConnector['accessMode']>('authorized_feed');
-  const [newConnFormat, setNewConnFormat] = useState<ConnectorExtractionFormat>('json_feed');
-  const [newConnAuthType, setNewConnAuthType] = useState<ConnectorAuthConfig['type']>('none');
-  const [newConnEnvVar, setNewConnEnvVar] = useState('');
-
-  // Connector dry-run test output
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<ConnectorTestResult | null>(null);
 
   // AI Matching Sandbox
   const [matchTitleA, setMatchTitleA] = useState('Samsung Galaxy S24 Ultra 256GB');
@@ -214,47 +197,6 @@ export function AdminDashboard({
     );
   }
 
-  async function runScanner(connectorId: string) {
-    setError(null);
-    setFeedback(null);
-    try {
-      const resp = await fetch('/api/scanner/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-        body: JSON.stringify({ connectorId }),
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Scanner failed.');
-      await loadOverview();
-      await onBootstrapRefresh();
-      setFeedback(
-        `Scan job ${json.job.id} finished (${json.job.status}): ${json.job.productsDiscovered} new, ${json.job.productsUpdated} updated, ${json.job.stockChangesDetected ?? 0} stock updates.`,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Scan execution failed.');
-    }
-  }
-
-  async function testConnectorDryRun(connectorId: string) {
-    setError(null);
-    setFeedback(null);
-    setTestingId(connectorId);
-    try {
-      const resp = await fetch(`/api/admin/connectors/${encodeURIComponent(connectorId)}/test`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Connector test failed.');
-      setTestResult(json.result as ConnectorTestResult);
-      await loadOverview();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connector test failed.');
-    } finally {
-      setTestingId(null);
-    }
-  }
-
   async function cancelScanJob(jobId: string) {
     setError(null);
     const resp = await fetch(`/api/scanner/jobs/${encodeURIComponent(jobId)}/cancel`, {
@@ -268,42 +210,6 @@ export function AdminDashboard({
     }
     await loadOverview();
     setFeedback(`Cancellation requested for scan job ${jobId}.`);
-  }
-
-  async function addConnector(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setFeedback(null);
-    try {
-      const resp = await fetch('/api/admin/connectors', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-        body: JSON.stringify({
-          name: newConnName,
-          countryCode: newConnCountry,
-          baseUrl: newConnBaseUrl,
-          endpointUrl: newConnEndpoint,
-          accessMode: newConnMode,
-          extractionConfig: { format: newConnFormat },
-          authConfig:
-            newConnAuthType === 'none'
-              ? { type: 'none' }
-              : { type: newConnAuthType, envVarName: newConnEnvVar.trim() },
-        }),
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Failed to add connector.');
-      setNewConnName('');
-      setNewConnBaseUrl('');
-      setNewConnEndpoint('');
-      setNewConnEnvVar('');
-      setNewConnAuthType('none');
-      await loadOverview();
-      await onBootstrapRefresh();
-      setFeedback(`Added marketplace connector "${json.connector.name}".`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add connector.');
-    }
   }
 
   async function testAiMatch(e: React.FormEvent) {
@@ -690,6 +596,7 @@ export function AdminDashboard({
   const sidebarItems: { id: AdminSection; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'marketplaces', label: 'Marketplaces & Scanner' },
+    { id: 'international_imports', label: 'International Imports' },
     { id: 'scan_history', label: 'Scan History & Logs' },
     { id: 'matching', label: 'AI Product Matching' },
     { id: 'vendors', label: 'Vendors & Approvals' },
@@ -759,7 +666,12 @@ export function AdminDashboard({
                   <div className="border border-slate-200 bg-white rounded-xl p-4">
                     <p className="text-xs text-slate-500">Active Connectors</p>
                     <p className="text-2xl font-bold text-emerald-700 tabular-nums mt-1">
-                      {data.connectors.filter((c) => c.status === 'active').length} / {data.connectors.length}
+                      {data.connectors.filter((c) => c.status === 'active' && c.isEnabled).length} / {data.connectors.length}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {data.connectors.filter((c) => c.compliance?.authorizationStatus === 'awaiting_authorization').length}{' '}
+                      awaiting auth ·{' '}
+                      {data.connectors.filter((c) => c.status === 'error' || c.consecutiveFailures > 0).length} failed
                     </p>
                   </div>
                   <div className="border border-slate-200 bg-white rounded-xl p-4">
@@ -786,271 +698,38 @@ export function AdminDashboard({
             ) : null}
 
             {section === 'marketplaces' ? (
-              <div className="space-y-6">
-                <div className="border border-slate-200 bg-white rounded-xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-200">
-                    <h2 className="text-base font-semibold text-slate-900">Marketplace Connectors & Live Scanner</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Inspect health metrics, run non-mutating connector tests, or trigger persistent scan jobs.
-                    </p>
-                  </div>
-                  <div className="divide-y divide-slate-200">
-                    {data.connectors.map((con) => (
-                      <div key={con.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-900">{con.name}</span>
-                            <span className="text-xs font-mono text-slate-500">[{con.countryCode}]</span>
-                            <span
-                              className={`text-xs font-medium ${
-                                con.status === 'active'
-                                  ? 'text-emerald-700'
-                                  : con.status === 'error'
-                                    ? 'text-red-700'
-                                    : 'text-amber-700'
-                              }`}
-                            >
-                              · {con.status}
-                            </span>
-                            {con.consecutiveFailures > 0 ? (
-                              <span className="text-[11px] font-medium text-red-600">
-                                ({con.consecutiveFailures} failures)
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="text-xs text-slate-600">{con.statusNote}</p>
-                          <p className="text-[11px] text-slate-500 tabular-nums">
-                            Mode: {con.accessMode} · Format: {con.extractionConfig?.format ?? 'json_feed'} · Auth:{' '}
-                            {con.authConfig?.type ?? 'none'}
-                            {con.authConfig?.envVarName ? ` (${con.authConfig.envVarName})` : ''} · Max{' '}
-                            {con.maxProductsPerScan} items · {con.maxRequestsPerMinute} req/min
-                          </p>
-                          <p className="text-[11px] text-slate-400 tabular-nums">
-                            Last scan: {formatDateShort(con.lastScanAt)} · Last success:{' '}
-                            {formatDateShort(con.lastSuccessAt)}
-                            {con.lastError ? ` · Error: ${con.lastError}` : ''}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={testingId === con.id}
-                            onClick={() => testConnectorDryRun(con.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                          >
-                            <FlaskConical className="w-3.5 h-3.5" />
-                            {testingId === con.id ? 'Testing...' : 'Test Connector'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => runScanner(con.id)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            Run Scan
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+              <ConnectorManagerPanel
+                connectors={data.connectors}
+                countries={data.countries}
+                scanJobs={data.scanJobs}
+                authToken={authToken}
+                onRefresh={async () => {
+                  await loadOverview();
+                  await onBootstrapRefresh();
+                }}
+                onFeedback={(msg) => {
+                  setError(null);
+                  setFeedback(msg);
+                }}
+                onError={(msg) => {
+                  setFeedback(null);
+                  setError(msg);
+                }}
+              />
+            ) : null}
 
-                {testResult ? (
-                  <div
-                    className={`border rounded-xl p-5 space-y-3 ${
-                      testResult.reachable
-                        ? 'bg-emerald-50/60 border-emerald-200'
-                        : 'bg-amber-50/60 border-amber-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                          <AlertCircle className="w-4 h-4 text-slate-700" />
-                          Connector Test Result — {testResult.connectorName}
-                        </h3>
-                        <p className="text-xs text-slate-700 mt-1">{testResult.message}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setTestResult(null)}
-                        className="text-xs text-slate-500 hover:text-slate-800"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-white/80 p-3 rounded-lg border border-slate-200">
-                      <div>
-                        <span className="text-slate-500 block">Reachable</span>
-                        <span className="font-semibold text-slate-900">{testResult.reachable ? 'Yes' : 'No'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">Robots Policy</span>
-                        <span className="font-semibold text-slate-900">
-                          {testResult.robotsAllowed ? 'Permitted' : 'Blocked / Unavailable'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">HTTP Status</span>
-                        <span className="font-semibold text-slate-900 tabular-nums">
-                          {testResult.httpStatus ?? '—'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">Extracted Items</span>
-                        <span className="font-semibold text-slate-900 tabular-nums">{testResult.extractedCount}</span>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-slate-600">{testResult.robotsReason}</p>
-                    {testResult.sampleItems.length > 0 ? (
-                      <div className="bg-white rounded-lg border border-slate-200 divide-y divide-slate-100 text-xs">
-                        {testResult.sampleItems.map((sample) => (
-                          <div key={sample.externalId} className="px-3 py-2 flex items-center justify-between gap-4">
-                            <span className="font-medium text-slate-900 truncate">{sample.title}</span>
-                            <span className="font-mono text-slate-700 whitespace-nowrap tabular-nums">
-                              {sample.price.toLocaleString()} {sample.currency} · {sample.availability}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <form onSubmit={addConnector} className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Add Marketplace Source</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="c-name" className="block text-xs font-medium text-slate-700 mb-1">
-                        Marketplace Name
-                      </label>
-                      <input
-                        id="c-name"
-                        required
-                        value={newConnName}
-                        onChange={(e) => setNewConnName(e.target.value)}
-                        placeholder="Kigali Partner Store"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="c-country" className="block text-xs font-medium text-slate-700 mb-1">
-                        Country Market
-                      </label>
-                      <select
-                        id="c-country"
-                        value={newConnCountry}
-                        onChange={(e) => setNewConnCountry(e.target.value as CountryCode)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        {data.countries.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.name} ({c.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="c-mode" className="block text-xs font-medium text-slate-700 mb-1">
-                        Access Mode
-                      </label>
-                      <select
-                        id="c-mode"
-                        value={newConnMode}
-                        onChange={(e) => setNewConnMode(e.target.value as MarketplaceConnector['accessMode'])}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        <option value="authorized_feed">Authorized JSON/CSV Feed</option>
-                        <option value="official_api">Official Partner API</option>
-                        <option value="authorized_public">Authorized Public Endpoint</option>
-                        <option value="csv_import">Remote CSV Import</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="c-base" className="block text-xs font-medium text-slate-700 mb-1">
-                        Base Store URL
-                      </label>
-                      <input
-                        id="c-base"
-                        type="url"
-                        required
-                        value={newConnBaseUrl}
-                        onChange={(e) => setNewConnBaseUrl(e.target.value)}
-                        placeholder="https://partnerstore.rw"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="c-ep" className="block text-xs font-medium text-slate-700 mb-1">
-                        Authorized Endpoint URL (optional)
-                      </label>
-                      <input
-                        id="c-ep"
-                        type="url"
-                        value={newConnEndpoint}
-                        onChange={(e) => setNewConnEndpoint(e.target.value)}
-                        placeholder="https://partnerstore.rw/feed.json"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="c-format" className="block text-xs font-medium text-slate-700 mb-1">
-                        Extraction Format
-                      </label>
-                      <select
-                        id="c-format"
-                        value={newConnFormat}
-                        onChange={(e) => setNewConnFormat(e.target.value as ConnectorExtractionFormat)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        <option value="json_feed">JSON Product Feed</option>
-                        <option value="shopify_json">Shopify /products.json</option>
-                        <option value="woocommerce_store">WooCommerce Store API</option>
-                        <option value="json_ld">HTML Schema.org JSON-LD</option>
-                        <option value="csv_url">Remote CSV Feed</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="c-auth" className="block text-xs font-medium text-slate-700 mb-1">
-                        Credential Auth Mode
-                      </label>
-                      <select
-                        id="c-auth"
-                        value={newConnAuthType}
-                        onChange={(e) => setNewConnAuthType(e.target.value as ConnectorAuthConfig['type'])}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        <option value="none">No Secret / Public Authorized</option>
-                        <option value="bearer_env">Bearer Token (Env Var)</option>
-                        <option value="header_env">Custom Header Key (Env Var)</option>
-                        <option value="query_env">Query Parameter Token (Env Var)</option>
-                        <option value="basic_env">Basic Auth (Env Var)</option>
-                      </select>
-                    </div>
-                    {newConnAuthType !== 'none' ? (
-                      <div className="sm:col-span-2">
-                        <label htmlFor="c-env" className="block text-xs font-medium text-slate-700 mb-1">
-                          Server Env Variable Name (e.g. PARTNER_STORE_TOKEN — never store secrets directly)
-                        </label>
-                        <input
-                          id="c-env"
-                          required
-                          value={newConnEnvVar}
-                          onChange={(e) => setNewConnEnvVar(e.target.value.toUpperCase())}
-                          placeholder="PARTNER_FEED_API_KEY"
-                          className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
-                  >
-                    Register Marketplace Connector
-                  </button>
-                </form>
-              </div>
+            {section === 'international_imports' ? (
+              <AdminInternationalImportsPanel
+                authToken={authToken}
+                onFeedback={(msg) => {
+                  setError(null);
+                  setFeedback(msg);
+                }}
+                onError={(msg) => {
+                  setFeedback(null);
+                  setError(msg);
+                }}
+              />
             ) : null}
 
             {section === 'scan_history' ? (

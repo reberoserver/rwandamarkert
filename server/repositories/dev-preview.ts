@@ -1196,17 +1196,28 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
     countryScopes: db.adminCountryScopes.filter((s) => s.userId === u.id),
   }));
 
-  db.connectors = (db.connectors || []).map((c) => {
-    const def = coreConnById.get(c.id);
-    return {
-      ...c,
-      authConfig: c.authConfig ?? def?.authConfig ?? { type: 'none', configured: false },
-      extractionConfig: c.extractionConfig ?? def?.extractionConfig ?? { format: 'json_feed' },
-      lastSuccessAt: c.lastSuccessAt ?? c.lastScanAt ?? null,
-      lastError: c.lastError ?? null,
-      consecutiveFailures: c.consecutiveFailures ?? 0,
-    };
-  });
+  const existingConnIds = new Set((db.connectors || []).map((c) => c.id));
+  db.connectors = [
+    ...(db.connectors || []).map((c) => {
+      const def = coreConnById.get(c.id);
+      return {
+        ...c,
+        name: c.id === 'con-partner-feed' && !c.name.startsWith('DEMO:') && def ? def.name : c.name,
+        authConfig: c.authConfig ?? def?.authConfig ?? { type: 'none', configured: false },
+        extractionConfig: c.extractionConfig ?? def?.extractionConfig ?? { format: 'json_feed' },
+        compliance: c.compliance ?? def?.compliance,
+        isDemoSource: c.isDemoSource ?? def?.isDemoSource ?? c.id === 'con-partner-feed',
+        maxRetries: c.maxRetries ?? def?.maxRetries ?? 3,
+        retryBackoffSeconds: c.retryBackoffSeconds ?? def?.retryBackoffSeconds ?? 15,
+        lastTestedAt: c.lastTestedAt ?? def?.lastTestedAt ?? null,
+        lastTestPassed: c.lastTestPassed ?? def?.lastTestPassed ?? false,
+        lastSuccessAt: c.lastSuccessAt ?? c.lastScanAt ?? null,
+        lastError: c.lastError ?? null,
+        consecutiveFailures: c.consecutiveFailures ?? 0,
+      };
+    }),
+    ...core.connectors.filter((c) => !existingConnIds.has(c.id)),
+  ];
 
   db.priceHistory = (db.priceHistory || []).map((h) => ({
     ...h,
@@ -1255,12 +1266,16 @@ export class DevPreviewRepository implements MarketHubRepository {
 
   private saveDb(db: MarketHubDatabase): void {
     this.cachedDb = db;
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const tmpPath = path.resolve(DATA_DIR, 'markethub-db.tmp.json');
+      fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+      fs.renameSync(tmpPath, DB_PATH);
+    } catch (err) {
+      console.warn('[DevPreviewRepository] Disk persistence skipped (running in-memory):', err instanceof Error ? err.message : err);
     }
-    const tmpPath = path.resolve(DATA_DIR, 'markethub-db.tmp.json');
-    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-    fs.renameSync(tmpPath, DB_PATH);
   }
 
   private addAudit(db: MarketHubDatabase, actorEmail: string, action: string, targetType: string, targetId: string, details: string) {
@@ -1304,10 +1319,39 @@ export class DevPreviewRepository implements MarketHubRepository {
           verificationStatus: v.verificationStatus,
           internalCheckoutEnabled: v.internalCheckoutEnabled,
         })),
-      connectors: db.connectors,
+      connectors: this.enrichConnectors(db),
       subscriptionPlans: db.subscriptionPlans,
       settings: db.settings,
     };
+  }
+
+  private enrichConnectors(db: MarketHubDatabase): MarketplaceConnector[] {
+    return db.connectors.map((con) => {
+      const importedProductCount = db.listings.filter((l) => {
+        if (con.accessMode === 'vendor_portal') {
+          const isPortal = l.marketplaceId === 'mkt-vendor-portal' || l.marketplaceId === con.id;
+          if (!isPortal) return false;
+          if (con.id === 'con-vendor-portal') return true;
+          return l.sellerCountryCode === con.countryCode || l.countryCode === con.countryCode;
+        }
+        return (
+          l.marketplaceId === con.id ||
+          l.marketplaceId === con.slug ||
+          (con.id === 'con-partner-feed' && l.marketplaceId === 'mkt-partner-feed')
+        );
+      }).length;
+      return {
+        ...con,
+        importedProductCount,
+        authConfig: {
+          ...con.authConfig,
+          configured:
+            con.authConfig.type === 'none'
+              ? true
+              : Boolean(con.authConfig.envVarName && process.env[con.authConfig.envVarName]?.trim()),
+        },
+      };
+    });
   }
 
   async searchProducts(query: ProductSearchQuery): Promise<ProductSearchResultItem[]> {
@@ -2069,15 +2113,39 @@ export class DevPreviewRepository implements MarketHubRepository {
   }
 
   async listConnectors() {
-    return this.getDb().connectors;
+    const db = this.getDb();
+    return this.enrichConnectors(db);
   }
 
   async getConnector(connectorId: string) {
-    return this.getDb().connectors.find((c) => c.id === connectorId) ?? null;
+    const db = this.getDb();
+    return this.enrichConnectors(db).find((c) => c.id === connectorId || c.slug === connectorId) ?? null;
   }
 
   async createConnector(input: Parameters<MarketHubRepository['createConnector']>[0]): Promise<MarketplaceConnector> {
     const db = this.getDb();
+    const now = new Date().toISOString();
+    const isPortal = input.accessMode === 'vendor_portal';
+    const defaultCompliance = {
+      operationalStatus: 'unknown' as const,
+      operationalNote: 'Newly registered source awaiting verification.',
+      hasOfficialApi: input.accessMode === 'official_api',
+      officialApiNote: input.accessMode === 'official_api' ? 'Official API configured by administrator.' : 'Unverified.',
+      hasAffiliateProgram: false,
+      affiliateProgramNote: 'Not specified.',
+      hasMerchantFeeds: ['authorized_feed', 'xml_feed', 'csv_import', 'merchant_feed', 'shopify_integration', 'woocommerce_integration'].includes(input.accessMode),
+      merchantFeedsNote: 'Configured feed/integration channel.',
+      writtenPermissionRequired: !isPortal,
+      automatedCollectionPermitted: isPortal,
+      imagesAndDescriptionsPolicy: (isPortal ? 'permitted' : 'with_permission') as 'permitted' | 'with_permission' | 'restricted',
+      referralUrlsPolicy: (isPortal ? 'permitted' : 'with_permission') as 'permitted' | 'affiliate_only' | 'with_permission' | 'restricted',
+      authorizationStatus: (isPortal ? 'authorized' : 'awaiting_authorization') as 'authorized' | 'awaiting_authorization' | 'restricted' | 'demo_only',
+      recommendedIntegrationPath: input.endpointUrl
+        ? 'Run an authorized test before enabling live synchronization.'
+        : 'Confirm written authorization, configure an authorized endpoint URL, and test before activating.',
+      lastReviewedAt: now,
+    };
+    const compliance = input.compliance ? { ...defaultCompliance, ...input.compliance } : defaultCompliance;
     const connector: MarketplaceConnector = {
       id: `con-${Date.now()}`,
       slug: input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -2086,25 +2154,34 @@ export class DevPreviewRepository implements MarketHubRepository {
       endpointUrl: input.endpointUrl,
       countryCode: input.countryCode,
       accessMode: input.accessMode,
-      status: input.endpointUrl ? 'paused' : 'unavailable',
-      statusNote: input.endpointUrl
-        ? 'Configured by administrator. Ready for authorized connector test.'
-        : 'Awaiting authorized feed or API endpoint.',
+      status: isPortal ? 'active' : input.endpointUrl ? 'paused' : 'unavailable',
+      statusNote: isPortal
+        ? 'Direct merchant portal active.'
+        : input.endpointUrl
+          ? 'Configured by administrator. Test with authorised data before enabling.'
+          : 'Awaiting written authorisation and feed/API endpoint.',
       robotsTxtRespected: true,
       scanIntervalMinutes: input.scanIntervalMinutes ?? 1440,
       maxProductsPerScan: input.maxProductsPerScan ?? 100,
       maxRequestsPerMinute: input.maxRequestsPerMinute ?? 10,
-      autoRetry: true,
-      isEnabled: Boolean(input.endpointUrl),
-      authConfig: input.authConfig ?? { type: 'none', configured: !input.endpointUrl ? false : true },
+      autoRetry: input.autoRetry ?? true,
+      maxRetries: input.maxRetries ?? 3,
+      retryBackoffSeconds: input.retryBackoffSeconds ?? 15,
+      isEnabled: isPortal,
+      isDemoSource: Boolean(input.isDemoSource),
+      importedProductCount: 0,
+      authConfig: input.authConfig ?? { type: 'none', configured: true },
       extractionConfig: input.extractionConfig ?? { format: 'json_feed' },
+      compliance,
       lastScanAt: null,
       lastSuccessAt: null,
+      lastTestedAt: null,
+      lastTestPassed: isPortal,
       lastError: null,
       consecutiveFailures: 0,
     };
     db.connectors.push(connector);
-    this.addAudit(db, input.actorEmail, 'ADD_CONNECTOR', 'connector', connector.id, `Added marketplace connector "${input.name}".`);
+    this.addAudit(db, input.actorEmail, 'ADD_CONNECTOR', 'connector', connector.id, `Added marketplace connector "${input.name}" (${input.countryCode}).`);
     this.saveDb(db);
     return connector;
   }
@@ -2117,14 +2194,45 @@ export class DevPreviewRepository implements MarketHubRepository {
       connector.endpointUrl = patch.endpointUrl;
     }
     if (typeof patch.isEnabled === 'boolean') connector.isEnabled = patch.isEnabled;
+    if (patch.status !== undefined) connector.status = patch.status;
+    if (patch.statusNote !== undefined) connector.statusNote = patch.statusNote;
     if (patch.scanIntervalMinutes !== undefined) connector.scanIntervalMinutes = patch.scanIntervalMinutes;
     if (patch.maxProductsPerScan !== undefined) connector.maxProductsPerScan = patch.maxProductsPerScan;
     if (patch.maxRequestsPerMinute !== undefined) connector.maxRequestsPerMinute = patch.maxRequestsPerMinute;
+    if (typeof patch.autoRetry === 'boolean') connector.autoRetry = patch.autoRetry;
+    if (patch.maxRetries !== undefined) connector.maxRetries = patch.maxRetries;
+    if (patch.retryBackoffSeconds !== undefined) connector.retryBackoffSeconds = patch.retryBackoffSeconds;
+    if (typeof patch.isDemoSource === 'boolean') connector.isDemoSource = patch.isDemoSource;
     if (patch.authConfig) connector.authConfig = patch.authConfig;
     if (patch.extractionConfig) connector.extractionConfig = patch.extractionConfig;
-    this.addAudit(db, actorEmail, 'UPDATE_CONNECTOR', 'connector', connector.id, `Updated connector "${connector.name}".`);
+    if (patch.compliance) {
+      connector.compliance = {
+        operationalStatus: connector.compliance?.operationalStatus ?? 'unknown',
+        operationalNote: connector.compliance?.operationalNote ?? '',
+        hasOfficialApi: connector.compliance?.hasOfficialApi ?? false,
+        officialApiNote: connector.compliance?.officialApiNote ?? '',
+        hasAffiliateProgram: connector.compliance?.hasAffiliateProgram ?? false,
+        affiliateProgramNote: connector.compliance?.affiliateProgramNote ?? '',
+        hasMerchantFeeds: connector.compliance?.hasMerchantFeeds ?? false,
+        merchantFeedsNote: connector.compliance?.merchantFeedsNote ?? '',
+        writtenPermissionRequired: connector.compliance?.writtenPermissionRequired ?? true,
+        automatedCollectionPermitted: connector.compliance?.automatedCollectionPermitted ?? false,
+        imagesAndDescriptionsPolicy: connector.compliance?.imagesAndDescriptionsPolicy ?? 'with_permission',
+        referralUrlsPolicy: connector.compliance?.referralUrlsPolicy ?? 'with_permission',
+        authorizationStatus: connector.compliance?.authorizationStatus ?? 'awaiting_authorization',
+        recommendedIntegrationPath: connector.compliance?.recommendedIntegrationPath ?? '',
+        lastReviewedAt: new Date().toISOString(),
+        ...patch.compliance,
+      };
+    }
+    if (patch.lastTestedAt !== undefined) connector.lastTestedAt = patch.lastTestedAt;
+    if (typeof patch.lastTestPassed === 'boolean') connector.lastTestPassed = patch.lastTestPassed;
+    if (patch.lastError !== undefined) connector.lastError = patch.lastError;
+    if (!actorEmail.startsWith('system:')) {
+      this.addAudit(db, actorEmail, 'UPDATE_CONNECTOR', 'connector', connector.id, `Updated connector "${connector.name}".`);
+    }
     this.saveDb(db);
-    return connector;
+    return this.enrichConnectors(db).find((c) => c.id === connector.id) ?? connector;
   }
 
   async createScanJob(input: Parameters<MarketHubRepository['createScanJob']>[0]): Promise<ScanJob> {
@@ -2390,7 +2498,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         currentPrice: item.price,
         originalPrice: null,
         currencyCode: item.currency,
-        dataProvenance: 'authorized_feed',
+        dataProvenance: input.connector.isDemoSource ? 'demo_catalog' : 'authorized_feed',
         purchaseChannel: 'external_seller',
         isSponsored: false,
         isApproved: true,
@@ -2485,7 +2593,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       stores: db.stores,
       products: db.products,
       listings: db.listings,
-      connectors: db.connectors,
+      connectors: this.enrichConnectors(db),
       scanJobs: db.scanJobs,
       productMatches: db.productMatches,
       orders: db.orders,

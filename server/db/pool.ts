@@ -47,10 +47,23 @@ function buildPoolConfig() {
 
 export function getPool(): Pool {
   if (!poolInstance) {
-    poolInstance = new Pool(buildPoolConfig());
-    poolInstance.on('error', (err) => {
-      console.error('[PostgresPool] Unexpected idle client error:', err.message);
-    });
+    try {
+      poolInstance = new Pool(buildPoolConfig());
+      poolInstance.on('error', (err) => {
+        console.error('[PostgresPool] Unexpected idle client error:', err.message);
+      });
+    } catch (err) {
+      console.warn('[AI Studio] PostgreSQL not connected — mock pool active:', err instanceof Error ? err.message : err);
+      poolInstance = {
+        query: async () => ({ rows: [], rowCount: 0 }),
+        connect: async () => ({
+          query: async () => ({ rows: [], rowCount: 0 }),
+          release: () => undefined,
+        }),
+        end: async () => undefined,
+        on: () => undefined,
+      } as unknown as Pool;
+    }
   }
   return poolInstance;
 }

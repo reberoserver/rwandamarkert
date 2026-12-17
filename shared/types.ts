@@ -20,18 +20,31 @@ export type ListingType = 'local_stock' | 'cross_border' | 'international_import
 export type ConnectorAccessMode =
   | 'official_api'
   | 'authorized_feed'
+  | 'xml_feed'
   | 'authorized_public'
   | 'csv_import'
+  | 'shopify_integration'
+  | 'woocommerce_integration'
+  | 'merchant_feed'
   | 'vendor_portal';
 
 export type ConnectorHealthStatus = 'active' | 'paused' | 'unavailable' | 'error';
 
+export type ConnectorAuthorizationStatus =
+  | 'authorized'
+  | 'awaiting_authorization'
+  | 'restricted'
+  | 'demo_only';
+
 export type ConnectorExtractionFormat =
+  | 'official_api_json'
   | 'json_feed'
+  | 'xml_feed'
   | 'json_ld'
   | 'shopify_json'
   | 'woocommerce_store'
   | 'csv_url'
+  | 'merchant_feed'
   | 'vendor_portal';
 
 export interface ConnectorAuthConfig {
@@ -57,6 +70,24 @@ export interface ConnectorExtractionConfig {
   categoryField?: string;
   conditionField?: string;
   sellerField?: string;
+}
+
+export interface ConnectorComplianceAudit {
+  operationalStatus: 'operational' | 'limited' | 'unreachable' | 'unknown';
+  operationalNote: string;
+  hasOfficialApi: boolean;
+  officialApiNote: string;
+  hasAffiliateProgram: boolean;
+  affiliateProgramNote: string;
+  hasMerchantFeeds: boolean;
+  merchantFeedsNote: string;
+  writtenPermissionRequired: boolean;
+  automatedCollectionPermitted: boolean;
+  imagesAndDescriptionsPolicy: 'permitted' | 'with_permission' | 'restricted';
+  referralUrlsPolicy: 'permitted' | 'affiliate_only' | 'with_permission' | 'restricted';
+  authorizationStatus: ConnectorAuthorizationStatus;
+  recommendedIntegrationPath: string;
+  lastReviewedAt: string;
 }
 
 export interface CountryTaxImportConfig {
@@ -301,11 +332,18 @@ export interface MarketplaceConnector {
   maxProductsPerScan: number;
   maxRequestsPerMinute: number;
   autoRetry: boolean;
+  maxRetries?: number;
+  retryBackoffSeconds?: number;
   isEnabled: boolean;
+  isDemoSource?: boolean;
+  importedProductCount?: number;
   authConfig: ConnectorAuthConfig;
   extractionConfig: ConnectorExtractionConfig;
+  compliance?: ConnectorComplianceAudit;
   lastScanAt: string | null;
   lastSuccessAt: string | null;
+  lastTestedAt?: string | null;
+  lastTestPassed?: boolean;
   lastError: string | null;
   consecutiveFailures: number;
 }
@@ -467,6 +505,8 @@ export interface LandedCostEstimate {
 export interface ConnectorTestResult {
   connectorId: string;
   connectorName: string;
+  testMode?: 'live_dry_run' | 'authorized_sample_payload';
+  adapterUsed?: string;
   reachable: boolean;
   healthStatus: ConnectorHealthStatus;
   robotsAllowed: boolean;
@@ -485,3 +525,168 @@ export interface ConnectorTestResult {
   message: string;
   testedAt: string;
 }
+
+// ============================================================================
+// INTERNATIONAL IMPORTS MODULE (Affiliate Discovery & Cross-Border Estimator)
+// ============================================================================
+
+export type EastAfricaImportCountry = 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD';
+
+export type InternationalSupplierType =
+  | 'aliexpress_iop'
+  | 'authorized_affiliate_feed'
+  | 'demo_reference';
+
+export type InternationalSupplierStatus =
+  | 'active'
+  | 'awaiting_credentials'
+  | 'paused'
+  | 'error';
+
+export interface InternationalSupplierCapabilities {
+  officialApis: string[];
+  productFeedsAvailable: boolean;
+  affiliateLinksSupported: boolean;
+  productSearchSupported: boolean;
+  imageUsagePolicy: string;
+  shippingFieldsAvailable: string[];
+  authorizationRequirements: string;
+}
+
+export interface InternationalSupplierCredentialStatus {
+  appKeyEnvVar: string;
+  appSecretEnvVar: string;
+  trackingIdEnvVar: string;
+  appKeyConfigured: boolean;
+  appSecretConfigured: boolean;
+  trackingIdConfigured: boolean;
+  allCredentialsConfigured: boolean;
+  missingEnvVars: string[];
+}
+
+export interface InternationalSupplier {
+  id: string;
+  slug: string;
+  name: string;
+  supplierType: InternationalSupplierType;
+  portalUrl: string;
+  apiGatewayUrl: string;
+  endpointUrl: string;
+  isEnabled: boolean;
+  isDemo: boolean;
+  status: InternationalSupplierStatus;
+  statusNote: string;
+  credentialConfig: InternationalSupplierCredentialStatus;
+  capabilities: InternationalSupplierCapabilities;
+  productCount: number;
+  lastSyncAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+}
+
+export interface InternationalCategory {
+  id: string;
+  slug: string;
+  name: string;
+  aliexpressCategoryId?: string | null;
+  isActive: boolean;
+  displayOrder: number;
+}
+
+export interface InternationalShippingOption {
+  destinationCountry: EastAfricaImportCountry;
+  shipsToDestination: boolean;
+  shippingVerified: boolean;
+  shippingCost: number | null;
+  shippingCurrency: CurrencyCode;
+  freeShippingEligible: boolean;
+  freeShippingCondition: string | null;
+  freeShippingMinOrderUsd: number | null;
+  estimatedDeliveryMinDays: number | null;
+  estimatedDeliveryMaxDays: number | null;
+  carrierOrMethod: string;
+  isFastDelivery: boolean;
+  lastVerifiedAt: string;
+}
+
+export interface InternationalImportProduct {
+  id: string;
+  externalProductId: string;
+  supplierId: string;
+  supplierName: string;
+  isDemo: boolean;
+  title: string;
+  description: string;
+  imageUrl: string;
+  categoryId: string;
+  categorySlug: string;
+  categoryName: string;
+  originalPrice: number;
+  originalCurrency: CurrencyCode;
+  productUrl: string;
+  affiliateUrl: string;
+  availability: AvailabilityStatus;
+  rating: number | null;
+  orderVolume: number | null;
+  lastVerifiedAt: string;
+  shippingOptions: Partial<Record<EastAfricaImportCountry, InternationalShippingOption>>;
+}
+
+export interface InternationalCountryImportConfig {
+  countryCode: EastAfricaImportCountry;
+  countryName: string;
+  defaultCurrency: CurrencyCode;
+  isEnabled: boolean;
+  importDutyPercent: number;
+  vatPercent: number;
+  otherFeesUsd: number;
+  otherFeesLabel: string;
+  deMinimisThresholdUsd: number;
+  taxAuthorityLabel: string;
+  customsNotes: string;
+  updatedAt: string;
+}
+
+export interface InternationalLandedCostBreakdown {
+  productPriceConverted: number;
+  shippingCostConverted: number;
+  shippingCostKnown: boolean;
+  estimatedDutyConverted: number;
+  estimatedTaxConverted: number;
+  otherFeesConverted: number;
+  totalIndicativeCostConverted: number;
+  currencyCode: CurrencyCode;
+  dutyRatePercent: number;
+  taxRatePercent: number;
+  otherFeesLabel: string;
+  disclaimer: string;
+}
+
+export interface InternationalCatalogItem {
+  product: InternationalImportProduct;
+  supplier: {
+    id: string;
+    name: string;
+    slug: string;
+    isDemo: boolean;
+    portalUrl: string;
+  };
+  shipping: InternationalShippingOption;
+  convertedPrice: number;
+  displayCurrency: CurrencyCode;
+  landedCost: InternationalLandedCostBreakdown;
+  valueScore: number;
+}
+
+export interface InternationalSyncLog {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  destinationCountry: EastAfricaImportCountry | 'ALL';
+  status: 'completed' | 'missing_credentials' | 'failed' | 'dry_run';
+  productsSynced: number;
+  message: string;
+  actorEmail: string;
+  createdAt: string;
+}
+

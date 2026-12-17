@@ -1,0 +1,1591 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  EastAfricaImportCountry,
+  InternationalCategory,
+  InternationalCountryImportConfig,
+  InternationalImportProduct,
+  InternationalSupplier,
+  InternationalSyncLog,
+} from '../../shared/types.ts';
+import {
+  ALIEXPRESS_OFFICIAL_GATEWAY,
+  ALIEXPRESS_OFFICIAL_METHODS,
+  ALIEXPRESS_OPEN_PLATFORM_URL,
+  ALIEXPRESS_PORTAL_URL,
+  inspectSupplierCredentials,
+  runAliExpressAdapterSelfTest,
+  syncAliExpressProductsForCountry,
+} from './aliexpress-adapter.ts';
+import { isEastAfricaImportCountry } from './estimator.ts';
+
+interface InternationalImportsSnapshot {
+  suppliers: InternationalSupplier[];
+  categories: InternationalCategory[];
+  countryConfigs: InternationalCountryImportConfig[];
+  products: InternationalImportProduct[];
+  syncLogs: InternationalSyncLog[];
+}
+
+function buildDefaultCategories(): InternationalCategory[] {
+  return [
+    {
+      id: 'icat-electronics',
+      slug: 'power-and-charging',
+      name: 'Power & GaN Charging',
+      aliexpressCategoryId: '509',
+      isActive: true,
+      displayOrder: 1,
+    },
+    {
+      id: 'icat-wearables',
+      slug: 'smart-wearables',
+      name: 'Smartwatches & Wearables',
+      aliexpressCategoryId: '44',
+      isActive: true,
+      displayOrder: 2,
+    },
+    {
+      id: 'icat-audio-video',
+      slug: 'audio-and-projection',
+      name: 'Audio & Portable Projection',
+      aliexpressCategoryId: '637',
+      isActive: true,
+      displayOrder: 3,
+    },
+    {
+      id: 'icat-solar',
+      slug: 'solar-and-backup-power',
+      name: 'Solar & Backup Power',
+      aliexpressCategoryId: '13',
+      isActive: true,
+      displayOrder: 4,
+    },
+    {
+      id: 'icat-computing',
+      slug: 'computing-peripherals',
+      name: 'Computing & Workstations',
+      aliexpressCategoryId: '7',
+      isActive: true,
+      displayOrder: 5,
+    },
+  ];
+}
+
+function buildDefaultCountryConfigs(now: string): InternationalCountryImportConfig[] {
+  return [
+    {
+      countryCode: 'RW',
+      countryName: 'Rwanda',
+      defaultCurrency: 'RWF',
+      isEnabled: true,
+      importDutyPercent: 25,
+      vatPercent: 18,
+      otherFeesUsd: 12,
+      otherFeesLabel: 'Estimated Kigali Customs Clearance & Postal Handling',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'RRA (Rwanda Revenue Authority)',
+      customsNotes: 'EAC CET duty bands (0%–25%) plus 18% VAT; ICT hardware may qualify for lower tariff schedules upon customs declaration.',
+      updatedAt: now,
+    },
+    {
+      countryCode: 'KE',
+      countryName: 'Kenya',
+      defaultCurrency: 'KES',
+      isEnabled: true,
+      importDutyPercent: 25,
+      vatPercent: 16,
+      otherFeesUsd: 10,
+      otherFeesLabel: 'Estimated JKIA / KRA IDF & Handling Fee',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'KRA (Kenya Revenue Authority)',
+      customsNotes: 'EAC CET duty plus 16% VAT, Import Declaration Fee (IDF), and Railway Development Levy where applicable.',
+      updatedAt: now,
+    },
+    {
+      countryCode: 'UG',
+      countryName: 'Uganda',
+      defaultCurrency: 'UGX',
+      isEnabled: true,
+      importDutyPercent: 25,
+      vatPercent: 18,
+      otherFeesUsd: 12,
+      otherFeesLabel: 'Estimated Entebbe Customs Clearance & Handling',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'URA (Uganda Revenue Authority)',
+      customsNotes: 'EAC CET import duty plus 18% VAT and withholding tax considerations on commercial shipments.',
+      updatedAt: now,
+    },
+    {
+      countryCode: 'TZ',
+      countryName: 'Tanzania',
+      defaultCurrency: 'TZS',
+      isEnabled: true,
+      importDutyPercent: 25,
+      vatPercent: 18,
+      otherFeesUsd: 14,
+      otherFeesLabel: 'Estimated Dar es Salaam Customs & Clearance Fee',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'TRA (Tanzania Revenue Authority)',
+      customsNotes: 'EAC CET duty plus 18% VAT on CIF value and local customs processing fees.',
+      updatedAt: now,
+    },
+    {
+      countryCode: 'BI',
+      countryName: 'Burundi',
+      defaultCurrency: 'BIF',
+      isEnabled: true,
+      importDutyPercent: 25,
+      vatPercent: 18,
+      otherFeesUsd: 16,
+      otherFeesLabel: 'Estimated Bujumbura Customs & Transit Clearance',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'OBR (Office Burundais des Recettes)',
+      customsNotes: 'EAC CET duty plus 18% VAT; transit handling varies by courier corridor.',
+      updatedAt: now,
+    },
+    {
+      countryCode: 'CD',
+      countryName: 'Democratic Republic of Congo',
+      defaultCurrency: 'CDF',
+      isEnabled: true,
+      importDutyPercent: 20,
+      vatPercent: 16,
+      otherFeesUsd: 22,
+      otherFeesLabel: 'Estimated DGDA Customs Clearance & Corridor Handling',
+      deMinimisThresholdUsd: 0,
+      taxAuthorityLabel: 'DGDA (Direction Générale des Douanes et Accises)',
+      customsNotes: 'Import duty (typically 10%–20%) plus 16% TVA; clearance timelines vary across Kinshasa, Goma, and Lubumbashi.',
+      updatedAt: now,
+    },
+  ];
+}
+
+function buildDefaultSuppliers(now: string): InternationalSupplier[] {
+  const aeCreds = inspectSupplierCredentials(
+    'ALIEXPRESS_APP_KEY',
+    'ALIEXPRESS_APP_SECRET',
+    'ALIEXPRESS_TRACKING_ID',
+    false,
+  );
+  const partnerCreds = inspectSupplierCredentials(
+    'INTL_PARTNER_FEED_TOKEN',
+    '',
+    '',
+    false,
+  );
+
+  return [
+    {
+      id: 'sup-aliexpress',
+      slug: 'aliexpress-affiliate',
+      name: 'AliExpress Affiliate (Official IOP API)',
+      supplierType: 'aliexpress_iop',
+      portalUrl: ALIEXPRESS_PORTAL_URL,
+      apiGatewayUrl: ALIEXPRESS_OFFICIAL_GATEWAY,
+      endpointUrl: ALIEXPRESS_OFFICIAL_GATEWAY,
+      isEnabled: false,
+      isDemo: false,
+      status: aeCreds.allCredentialsConfigured ? 'paused' : 'awaiting_credentials',
+      statusNote: aeCreds.allCredentialsConfigured
+        ? 'AliExpress IOP credentials detected in server environment. Run a test or sync before enabling.'
+        : 'Awaiting approved AliExpress Affiliate Portal account and Open Platform API credentials (ALIEXPRESS_APP_KEY, ALIEXPRESS_APP_SECRET, ALIEXPRESS_TRACKING_ID).',
+      credentialConfig: aeCreds,
+      capabilities: {
+        officialApis: [...ALIEXPRESS_OFFICIAL_METHODS],
+        productFeedsAvailable: true,
+        affiliateLinksSupported: true,
+        productSearchSupported: true,
+        imageUsagePolicy:
+          'Product images and descriptions obtained through the official AliExpress Affiliate API may be displayed strictly to promote AliExpress listings via valid affiliate links; no scraping or misleading brand impersonation.',
+        shippingFieldsAvailable: [
+          'ship_to_country (ISO-2 destination filter)',
+          'freight / shipping_cost (destination freight fee)',
+          'free_shipping (verified free-shipping flag)',
+          'estimated_delivery (carrier transit window)',
+          'service_name (carrier / shipping tier)',
+        ],
+        authorizationRequirements: `Apply at ${ALIEXPRESS_PORTAL_URL} with an active website/channel, complete identity verification, then register an Affiliate App at ${ALIEXPRESS_OPEN_PLATFORM_URL} to obtain App Key, App Secret, and Tracking ID.`,
+      },
+      productCount: 0,
+      lastSyncAt: null,
+      lastSuccessAt: null,
+      lastError: aeCreds.allCredentialsConfigured
+        ? null
+        : `Missing server environment variables: ${aeCreds.missingEnvVars.join(', ')}`,
+    },
+    {
+      id: 'sup-intl-partner',
+      slug: 'authorized-global-feed',
+      name: 'Authorised International Affiliate Feed (JSON / XML)',
+      supplierType: 'authorized_affiliate_feed',
+      portalUrl: 'https://rwandamarkethub.rw/international-partners',
+      apiGatewayUrl: '',
+      endpointUrl: '',
+      isEnabled: false,
+      isDemo: false,
+      status: 'awaiting_credentials',
+      statusNote:
+        'Reusable adapter for additional authorised international affiliate suppliers providing destination-verified JSON/XML product and shipping feeds.',
+      credentialConfig: partnerCreds,
+      capabilities: {
+        officialApis: ['Authorised Affiliate JSON Feed', 'Authorised Google Shopping XML Feed'],
+        productFeedsAvailable: true,
+        affiliateLinksSupported: true,
+        productSearchSupported: true,
+        imageUsagePolicy: 'Requires written partner permission and verified HTTPS image URLs.',
+        shippingFieldsAvailable: ['destinationCountry', 'shippingCost', 'freeShippingEligible', 'estimatedDeliveryDays'],
+        authorizationRequirements: 'Requires signed affiliate partner agreement, HTTPS feed URL, and server-side INTL_PARTNER_FEED_TOKEN.',
+      },
+      productCount: 0,
+      lastSyncAt: null,
+      lastSuccessAt: null,
+      lastError: 'No authorised international partner feed URL configured yet.',
+    },
+    {
+      id: 'sup-demo-intl',
+      slug: 'demo-international-reference',
+      name: 'DEMO: Reference International Supplier (Sample Data)',
+      supplierType: 'demo_reference',
+      portalUrl: ALIEXPRESS_PORTAL_URL,
+      apiGatewayUrl: '',
+      endpointUrl: '',
+      isEnabled: true,
+      isDemo: true,
+      status: 'active',
+      statusNote:
+        'Clearly marked DEMO sample international catalogue illustrating country-specific shipping verification, free shipping rules, and landed-cost estimates while official AliExpress API credentials are pending.',
+      credentialConfig: inspectSupplierCredentials('', '', '', true),
+      capabilities: {
+        officialApis: ['Internal DEMO Reference Catalogue (Not Live Supplier Pricing)'],
+        productFeedsAvailable: true,
+        affiliateLinksSupported: true,
+        productSearchSupported: true,
+        imageUsagePolicy: 'Uses local Rwanda MarketHub studio preview imagery.',
+        shippingFieldsAvailable: ['destinationCountry', 'shippingVerified', 'freeShippingEligible', 'freeShippingCondition', 'estimatedDeliveryDays'],
+        authorizationRequirements: 'DEMO preview only — disable in Admin once live AliExpress Affiliate API credentials are active.',
+      },
+      productCount: 8,
+      lastSyncAt: now,
+      lastSuccessAt: now,
+      lastError: null,
+    },
+  ];
+}
+
+/**
+ * Explicitly marked DEMO reference international products with realistic asymmetric
+ * East African destination shipping coverage. Never claims to be live AliExpress pricing.
+ */
+function buildDemoInternationalProducts(now: string): InternationalImportProduct[] {
+  return [
+    {
+      id: 'intl-demo-gan-140w',
+      externalProductId: 'DEMO-INTL-GAN140',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO 140W GaN 4-Port USB-C PD 3.1 Desktop Fast Charger + 2m Cable',
+      description:
+        'DEMO sample listing — Compact 140W GaN multi-port charger supporting laptops, tablets, and smartphones with universal 100–240V input.',
+      imageUrl: '/src/assets/images/import_gan_charger_1797531194633.jpg',
+      categoryId: 'icat-electronics',
+      categorySlug: 'power-and-charging',
+      categoryName: 'Power & GaN Charging',
+      originalPrice: 54.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.8,
+      orderVolume: 1420,
+      lastVerifiedAt: now,
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Rwanda (all orders)',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 9,
+          estimatedDeliveryMaxDays: 12,
+          carrierOrMethod: 'Direct Air Express Standard',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Kenya (all orders)',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 7,
+          estimatedDeliveryMaxDays: 11,
+          carrierOrMethod: 'Direct Air Express Standard',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $35',
+          freeShippingMinOrderUsd: 35,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 18,
+          carrierOrMethod: 'Standard Tracked Air Mail',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $35',
+          freeShippingMinOrderUsd: 35,
+          estimatedDeliveryMinDays: 11,
+          estimatedDeliveryMaxDays: 17,
+          carrierOrMethod: 'Standard Tracked Air Mail',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        BI: {
+          destinationCountry: 'BI',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 9.5,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 18,
+          estimatedDeliveryMaxDays: 28,
+          carrierOrMethod: 'Registered International Parcel',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        CD: {
+          destinationCountry: 'CD',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 14.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 16,
+          estimatedDeliveryMaxDays: 26,
+          carrierOrMethod: 'Tracked Air Courier',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-smartwatch-ti',
+      externalProductId: 'DEMO-INTL-WATCHTI',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO Titanium Dual-Band GPS Adventure Smartwatch (5ATM, 14-Day Battery)',
+      description:
+        'DEMO sample listing — Brushed titanium bezel GPS smartwatch with AMOLED display, barometric altimeter, and offline trail maps.',
+      imageUrl: '/src/assets/images/import_smartwatch_pro_1797531193868.jpg',
+      categoryId: 'icat-wearables',
+      categorySlug: 'smart-wearables',
+      categoryName: 'Smartwatches & Wearables',
+      originalPrice: 129.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.7,
+      orderVolume: 860,
+      lastVerifiedAt: now,
+      // Deliberately ships ONLY to RW, KE, UG, TZ (does NOT ship to BI or CD)
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $50',
+          freeShippingMinOrderUsd: 50,
+          estimatedDeliveryMinDays: 10,
+          estimatedDeliveryMaxDays: 15,
+          carrierOrMethod: 'International Priority Line',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $50',
+          freeShippingMinOrderUsd: 50,
+          estimatedDeliveryMinDays: 7,
+          estimatedDeliveryMaxDays: 10,
+          carrierOrMethod: 'Nairobi Express Air Line',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 8.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 19,
+          carrierOrMethod: 'Standard Air Parcel',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 11.5,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 8,
+          estimatedDeliveryMaxDays: 12,
+          carrierOrMethod: 'DHL Express East Africa',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-projector-hd',
+      externalProductId: 'DEMO-INTL-PROJ1080',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO Portable 1080p Smart LED Mini Projector with Auto-Keystone & Wi-Fi 6',
+      description:
+        'DEMO sample listing — Compact anodized aluminum cylindrical projector supporting 1080p native playback, dual-band Wi-Fi, and HDMI input.',
+      imageUrl: '/src/assets/images/import_mini_projector_1797531195828.jpg',
+      categoryId: 'icat-audio-video',
+      categorySlug: 'audio-and-projection',
+      categoryName: 'Audio & Portable Projection',
+      originalPrice: 168.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.6,
+      orderVolume: 510,
+      lastVerifiedAt: now,
+      // Ships to RW, KE, UG, TZ, CD (NOT BI)
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 16.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 6,
+          estimatedDeliveryMaxDays: 10,
+          carrierOrMethod: 'DHL Express Air Freight',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 14.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 5,
+          estimatedDeliveryMaxDays: 9,
+          carrierOrMethod: 'DHL Express Air Freight',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 18.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 9,
+          estimatedDeliveryMaxDays: 14,
+          carrierOrMethod: 'Express Air Courier',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 17.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 9,
+          estimatedDeliveryMaxDays: 14,
+          carrierOrMethod: 'Express Air Courier',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        CD: {
+          destinationCountry: 'CD',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 24.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 11,
+          estimatedDeliveryMaxDays: 18,
+          carrierOrMethod: 'Air Express Corridor',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-anc-headphones',
+      externalProductId: 'DEMO-INTL-ANC500',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO Hybrid ANC Over-Ear Studio Headphones (LDAC, 60-Hour Battery)',
+      description:
+        'DEMO sample listing — Wireless active noise-cancelling studio headphones with multipoint Bluetooth 5.3 and USB-C fast charging.',
+      imageUrl: '/src/assets/images/prod_sony_headphones_1797525950526.jpg',
+      categoryId: 'icat-audio-video',
+      categorySlug: 'audio-and-projection',
+      categoryName: 'Audio & Portable Projection',
+      originalPrice: 89.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.9,
+      orderVolume: 2340,
+      lastVerifiedAt: now,
+      // Includes an explicitly UNVERIFIED delivery option for CD to demonstrate clear unverified labeling
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Rwanda',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 11,
+          estimatedDeliveryMaxDays: 16,
+          carrierOrMethod: 'Standard Tracked Air',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Kenya',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 8,
+          estimatedDeliveryMaxDays: 12,
+          carrierOrMethod: 'Direct Air Standard',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 6.5,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 13,
+          estimatedDeliveryMaxDays: 20,
+          carrierOrMethod: 'Tracked Air Parcel',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 5.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 18,
+          carrierOrMethod: 'Tracked Air Parcel',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        BI: {
+          destinationCountry: 'BI',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $75',
+          freeShippingMinOrderUsd: 75,
+          estimatedDeliveryMinDays: 16,
+          estimatedDeliveryMaxDays: 25,
+          carrierOrMethod: 'Registered International Air',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        CD: {
+          destinationCountry: 'CD',
+          shipsToDestination: true,
+          shippingVerified: false,
+          shippingCost: null,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: null,
+          estimatedDeliveryMaxDays: null,
+          carrierOrMethod: 'Carrier quote confirmed at supplier checkout',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-solar-mppt',
+      externalProductId: 'DEMO-INTL-MPPT3K',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO 3000W Pure Sine Wave Hybrid MPPT Solar Inverter (24V / 80A)',
+      description:
+        'DEMO sample listing — Off-grid hybrid solar inverter with integrated 80A MPPT charge controller, LCD telemetry, and LiFePO4 battery support.',
+      imageUrl: '/src/assets/images/prod_solar_inverter_1797525950401.jpg',
+      categoryId: 'icat-solar',
+      categorySlug: 'solar-and-backup-power',
+      categoryName: 'Solar & Backup Power',
+      originalPrice: 285.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.7,
+      orderVolume: 390,
+      lastVerifiedAt: now,
+      // Heavy cargo: ships only to RW, KE, UG, TZ (does NOT ship to BI or CD)
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 48.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 15,
+          estimatedDeliveryMaxDays: 24,
+          carrierOrMethod: 'Heavy Parcel Air/Road Corridor',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 39.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 20,
+          carrierOrMethod: 'Heavy Parcel Freight Line',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 45.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 14,
+          estimatedDeliveryMaxDays: 22,
+          carrierOrMethod: 'Heavy Parcel Freight Line',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 42.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 14,
+          estimatedDeliveryMaxDays: 22,
+          carrierOrMethod: 'Heavy Parcel Freight Line',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-usbc-dock',
+      externalProductId: 'DEMO-INTL-DOCK11',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO 11-in-1 Aluminum USB-C Dual 4K HDMI Workstation Hub (100W PD, Gigabit LAN)',
+      description:
+        'DEMO sample listing — CNC aluminum docking station with dual HDMI, 1Gbps Ethernet, SD/TF card slots, and 100W pass-through charging.',
+      imageUrl: '/src/assets/images/prod_macbook_pro_1797525953140.jpg',
+      categoryId: 'icat-computing',
+      categorySlug: 'computing-peripherals',
+      categoryName: 'Computing & Workstations',
+      originalPrice: 38.5,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.8,
+      orderVolume: 3120,
+      lastVerifiedAt: now,
+      // Verified unconditional free shipping across all 6 East African markets
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Rwanda',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 10,
+          estimatedDeliveryMaxDays: 15,
+          carrierOrMethod: 'Standard Air Small Packet',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Kenya',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 8,
+          estimatedDeliveryMaxDays: 12,
+          carrierOrMethod: 'Direct Air Small Packet',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Uganda',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 11,
+          estimatedDeliveryMaxDays: 17,
+          carrierOrMethod: 'Standard Air Small Packet',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Tanzania',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 10,
+          estimatedDeliveryMaxDays: 16,
+          carrierOrMethod: 'Standard Air Small Packet',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        BI: {
+          destinationCountry: 'BI',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to Burundi',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 16,
+          estimatedDeliveryMaxDays: 24,
+          carrierOrMethod: 'Registered Air Packet',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        CD: {
+          destinationCountry: 'CD',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping to DRC',
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 15,
+          estimatedDeliveryMaxDays: 23,
+          carrierOrMethod: 'Registered Air Packet',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-phone-gimbal',
+      externalProductId: 'DEMO-INTL-GIMBAL3X',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO 3-Axis Foldable Smartphone Gimbal Stabilizer with AI Face Tracking',
+      description:
+        'DEMO sample listing — Magnetic quick-mount 3-axis smartphone stabilizer with built-in fill light and extension rod for content creators.',
+      imageUrl: '/src/assets/images/prod_samsung_s24_1797525952153.jpg',
+      categoryId: 'icat-electronics',
+      categorySlug: 'power-and-charging',
+      categoryName: 'Power & GaN Charging',
+      originalPrice: 67.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'in_stock',
+      rating: 4.6,
+      orderVolume: 940,
+      lastVerifiedAt: now,
+      // Ships to RW, KE, UG, BI (does NOT ship to TZ or CD)
+      shippingOptions: {
+        RW: {
+          destinationCountry: 'RW',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $60',
+          freeShippingMinOrderUsd: 60,
+          estimatedDeliveryMinDays: 9,
+          estimatedDeliveryMaxDays: 14,
+          carrierOrMethod: 'Standard Air Priority',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 4.5,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 6,
+          estimatedDeliveryMaxDays: 10,
+          carrierOrMethod: 'Express Air Courier',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: true,
+          freeShippingCondition: 'Verified free shipping on orders over $60',
+          freeShippingMinOrderUsd: 60,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 18,
+          carrierOrMethod: 'Standard Tracked Air',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        BI: {
+          destinationCountry: 'BI',
+          shipsToDestination: true,
+          shippingVerified: false,
+          shippingCost: null,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: null,
+          estimatedDeliveryMaxDays: null,
+          carrierOrMethod: 'Shipping fee confirmed at checkout',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+    {
+      id: 'intl-demo-lifepo4-pack',
+      externalProductId: 'DEMO-INTL-LIFEPO4',
+      supplierId: 'sup-demo-intl',
+      supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+      isDemo: true,
+      title: 'DEMO 300Wh LiFePO4 Portable Backup Power Station (AC 220V + Solar Input)',
+      description:
+        'DEMO sample listing — Long-cycle LiFePO4 portable power station with pure sine wave 220V AC outlet, USB-C PD 100W, and solar panel charging.',
+      imageUrl: '/src/assets/images/prod_solar_inverter_1797525950401.jpg',
+      categoryId: 'icat-solar',
+      categorySlug: 'solar-and-backup-power',
+      categoryName: 'Solar & Backup Power',
+      originalPrice: 219.0,
+      originalCurrency: 'USD',
+      productUrl: 'https://www.aliexpress.com/',
+      affiliateUrl: 'https://portals.aliexpress.com/',
+      availability: 'low_stock',
+      rating: 4.8,
+      orderVolume: 430,
+      lastVerifiedAt: now,
+      // Battery cargo restrictions: ships to KE, TZ, UG, CD (NOT RW or BI)
+      shippingOptions: {
+        KE: {
+          destinationCountry: 'KE',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 29.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 8,
+          estimatedDeliveryMaxDays: 12,
+          carrierOrMethod: 'Specialized Battery Air Freight',
+          isFastDelivery: true,
+          lastVerifiedAt: now,
+        },
+        UG: {
+          destinationCountry: 'UG',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 34.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 13,
+          estimatedDeliveryMaxDays: 21,
+          carrierOrMethod: 'Specialized Battery Freight',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        TZ: {
+          destinationCountry: 'TZ',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 31.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 12,
+          estimatedDeliveryMaxDays: 19,
+          carrierOrMethod: 'Specialized Battery Freight',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+        CD: {
+          destinationCountry: 'CD',
+          shipsToDestination: true,
+          shippingVerified: true,
+          shippingCost: 39.0,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: 14,
+          estimatedDeliveryMaxDays: 24,
+          carrierOrMethod: 'Specialized Battery Air Corridor',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        },
+      },
+    },
+  ];
+}
+
+export class InternationalImportsStore {
+  private state: InternationalImportsSnapshot;
+  private filePath: string | null;
+
+  constructor(persistToDisk = process.env.NODE_ENV !== 'test') {
+    this.filePath = persistToDisk
+      ? path.resolve(process.cwd(), 'data', 'markethub-imports.json')
+      : null;
+    this.state = this.loadInitial();
+  }
+
+  private createFreshState(): InternationalImportsSnapshot {
+    const now = new Date().toISOString();
+    const suppliers = buildDefaultSuppliers(now);
+    const products = buildDemoInternationalProducts(now);
+    return {
+      suppliers,
+      categories: buildDefaultCategories(),
+      countryConfigs: buildDefaultCountryConfigs(now),
+      products,
+      syncLogs: [
+        {
+          id: `isync-init-ae`,
+          supplierId: 'sup-aliexpress',
+          supplierName: 'AliExpress Affiliate (Official IOP API)',
+          destinationCountry: 'ALL',
+          status: suppliers[0].credentialConfig.allCredentialsConfigured ? 'dry_run' : 'missing_credentials',
+          productsSynced: 0,
+          message: suppliers[0].credentialConfig.allCredentialsConfigured
+            ? 'AliExpress Affiliate credentials detected in server environment; ready for administrator sync.'
+            : `AliExpress Affiliate API not yet active — configure ${suppliers[0].credentialConfig.missingEnvVars.join(', ')} in server environment after approval at ${ALIEXPRESS_PORTAL_URL}.`,
+          actorEmail: 'system',
+          createdAt: now,
+        },
+      ],
+    };
+  }
+
+  private loadInitial(): InternationalImportsSnapshot {
+    if (this.filePath && fs.existsSync(this.filePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<InternationalImportsSnapshot>;
+        const fresh = this.createFreshState();
+        return {
+          suppliers: Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0 ? parsed.suppliers : fresh.suppliers,
+          categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : fresh.categories,
+          countryConfigs:
+            Array.isArray(parsed.countryConfigs) && parsed.countryConfigs.length > 0
+              ? parsed.countryConfigs
+              : fresh.countryConfigs,
+          products: Array.isArray(parsed.products) ? parsed.products : fresh.products,
+          syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : fresh.syncLogs,
+        };
+      } catch {
+        return this.createFreshState();
+      }
+    }
+    return this.createFreshState();
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    try {
+      const dir = path.dirname(this.filePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2), 'utf8');
+    } catch {
+      // Safe fallback to in-memory persistence in read-only environments
+    }
+  }
+
+  private enrichSuppliers(): InternationalSupplier[] {
+    const counts = new Map<string, number>();
+    for (const p of this.state.products) {
+      counts.set(p.supplierId, (counts.get(p.supplierId) ?? 0) + 1);
+    }
+    return this.state.suppliers.map((s) => {
+      const creds = inspectSupplierCredentials(
+        s.credentialConfig.appKeyEnvVar,
+        s.credentialConfig.appSecretEnvVar,
+        s.credentialConfig.trackingIdEnvVar,
+        s.isDemo,
+      );
+      let status = s.status;
+      if (!s.isDemo && !creds.allCredentialsConfigured) {
+        status = 'awaiting_credentials';
+      }
+      return {
+        ...s,
+        status,
+        credentialConfig: creds,
+        productCount: counts.get(s.id) ?? 0,
+      };
+    });
+  }
+
+  getSuppliers(): InternationalSupplier[] {
+    return this.enrichSuppliers();
+  }
+
+  getSupplierById(id: string): InternationalSupplier | undefined {
+    return this.enrichSuppliers().find((s) => s.id === id);
+  }
+
+  getCategories(): InternationalCategory[] {
+    return [...this.state.categories].sort((a, b) => a.displayOrder - b.displayOrder);
+  }
+
+  getCountryConfigs(): InternationalCountryImportConfig[] {
+    return [...this.state.countryConfigs];
+  }
+
+  getCountryConfig(code: EastAfricaImportCountry): InternationalCountryImportConfig | undefined {
+    return this.state.countryConfigs.find((c) => c.countryCode === code);
+  }
+
+  getProducts(): InternationalImportProduct[] {
+    return [...this.state.products];
+  }
+
+  getProductById(id: string): InternationalImportProduct | undefined {
+    return this.state.products.find((p) => p.id === id);
+  }
+
+  getSyncLogs(): InternationalSyncLog[] {
+    return [...this.state.syncLogs].slice(0, 60);
+  }
+
+  updateSupplier(
+    id: string,
+    patch: {
+      isEnabled?: boolean;
+      endpointUrl?: string;
+      appKeyEnvVar?: string;
+      appSecretEnvVar?: string;
+      trackingIdEnvVar?: string;
+      statusNote?: string;
+    },
+  ): InternationalSupplier | null {
+    const idx = this.state.suppliers.findIndex((s) => s.id === id);
+    if (idx === -1) return null;
+    const current = this.state.suppliers[idx];
+
+    const nextAppKeyEnv =
+      patch.appKeyEnvVar !== undefined ? patch.appKeyEnvVar.trim() : current.credentialConfig.appKeyEnvVar;
+    const nextSecretEnv =
+      patch.appSecretEnvVar !== undefined ? patch.appSecretEnvVar.trim() : current.credentialConfig.appSecretEnvVar;
+    const nextTrackingEnv =
+      patch.trackingIdEnvVar !== undefined ? patch.trackingIdEnvVar.trim() : current.credentialConfig.trackingIdEnvVar;
+
+    const nextCreds = inspectSupplierCredentials(
+      nextAppKeyEnv,
+      nextSecretEnv,
+      nextTrackingEnv,
+      current.isDemo,
+    );
+
+    if (patch.isEnabled === true && !current.isDemo && !nextCreds.allCredentialsConfigured) {
+      throw new Error(
+        `Cannot enable "${current.name}" until required server environment variables are configured: ${nextCreds.missingEnvVars.join(', ')}.`,
+      );
+    }
+
+    const nextEnabled = typeof patch.isEnabled === 'boolean' ? patch.isEnabled : current.isEnabled;
+    const nextStatus = current.isDemo
+      ? nextEnabled
+        ? 'active'
+        : 'paused'
+      : !nextCreds.allCredentialsConfigured
+        ? 'awaiting_credentials'
+        : nextEnabled
+          ? 'active'
+          : 'paused';
+
+    const updated: InternationalSupplier = {
+      ...current,
+      endpointUrl: patch.endpointUrl !== undefined ? patch.endpointUrl.trim() : current.endpointUrl,
+      isEnabled: nextEnabled,
+      status: nextStatus,
+      statusNote: patch.statusNote !== undefined ? patch.statusNote.trim() : current.statusNote,
+      credentialConfig: nextCreds,
+      lastError: !current.isDemo && !nextCreds.allCredentialsConfigured
+        ? `Missing server environment variables: ${nextCreds.missingEnvVars.join(', ')}`
+        : nextEnabled
+          ? null
+          : current.lastError,
+    };
+
+    this.state.suppliers[idx] = updated;
+    this.persist();
+    return this.getSupplierById(id) ?? updated;
+  }
+
+  createCategory(input: { name: string; aliexpressCategoryId?: string }): InternationalCategory {
+    const cleanName = input.name.trim();
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const existing = this.state.categories.find((c) => c.slug === slug);
+    if (existing) {
+      throw new Error(`International category "${cleanName}" already exists.`);
+    }
+    const created: InternationalCategory = {
+      id: `icat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      slug,
+      name: cleanName,
+      aliexpressCategoryId: input.aliexpressCategoryId?.trim() || null,
+      isActive: true,
+      displayOrder: this.state.categories.length + 1,
+    };
+    this.state.categories.push(created);
+    this.persist();
+    return created;
+  }
+
+  updateCategory(
+    id: string,
+    patch: { name?: string; isActive?: boolean; aliexpressCategoryId?: string | null },
+  ): InternationalCategory | null {
+    const idx = this.state.categories.findIndex((c) => c.id === id);
+    if (idx === -1) return null;
+    const cur = this.state.categories[idx];
+    const updated: InternationalCategory = {
+      ...cur,
+      name: patch.name !== undefined && patch.name.trim().length >= 2 ? patch.name.trim() : cur.name,
+      isActive: typeof patch.isActive === 'boolean' ? patch.isActive : cur.isActive,
+      aliexpressCategoryId:
+        patch.aliexpressCategoryId !== undefined
+          ? patch.aliexpressCategoryId?.trim() || null
+          : cur.aliexpressCategoryId,
+    };
+    this.state.categories[idx] = updated;
+    this.persist();
+    return updated;
+  }
+
+  updateCountryConfig(
+    code: string,
+    patch: Partial<
+      Pick<
+        InternationalCountryImportConfig,
+        | 'isEnabled'
+        | 'importDutyPercent'
+        | 'vatPercent'
+        | 'otherFeesUsd'
+        | 'otherFeesLabel'
+        | 'deMinimisThresholdUsd'
+        | 'taxAuthorityLabel'
+        | 'customsNotes'
+      >
+    >,
+  ): InternationalCountryImportConfig | null {
+    const upper = code.trim().toUpperCase();
+    if (!isEastAfricaImportCountry(upper)) return null;
+    const idx = this.state.countryConfigs.findIndex((c) => c.countryCode === upper);
+    if (idx === -1) return null;
+    const cur = this.state.countryConfigs[idx];
+
+    const updated: InternationalCountryImportConfig = {
+      ...cur,
+      isEnabled: typeof patch.isEnabled === 'boolean' ? patch.isEnabled : cur.isEnabled,
+      importDutyPercent:
+        patch.importDutyPercent !== undefined && Number.isFinite(patch.importDutyPercent)
+          ? Math.max(0, Math.min(100, Number(patch.importDutyPercent)))
+          : cur.importDutyPercent,
+      vatPercent:
+        patch.vatPercent !== undefined && Number.isFinite(patch.vatPercent)
+          ? Math.max(0, Math.min(100, Number(patch.vatPercent)))
+          : cur.vatPercent,
+      otherFeesUsd:
+        patch.otherFeesUsd !== undefined && Number.isFinite(patch.otherFeesUsd)
+          ? Math.max(0, Math.min(500, Number(patch.otherFeesUsd)))
+          : cur.otherFeesUsd,
+      otherFeesLabel:
+        patch.otherFeesLabel !== undefined && patch.otherFeesLabel.trim()
+          ? patch.otherFeesLabel.trim().slice(0, 120)
+          : cur.otherFeesLabel,
+      deMinimisThresholdUsd:
+        patch.deMinimisThresholdUsd !== undefined && Number.isFinite(patch.deMinimisThresholdUsd)
+          ? Math.max(0, Math.min(1000, Number(patch.deMinimisThresholdUsd)))
+          : cur.deMinimisThresholdUsd,
+      taxAuthorityLabel:
+        patch.taxAuthorityLabel !== undefined && patch.taxAuthorityLabel.trim()
+          ? patch.taxAuthorityLabel.trim().slice(0, 120)
+          : cur.taxAuthorityLabel,
+      customsNotes:
+        patch.customsNotes !== undefined ? patch.customsNotes.trim().slice(0, 400) : cur.customsNotes,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.countryConfigs[idx] = updated;
+    this.persist();
+    return updated;
+  }
+
+  async testSupplierAdapter(
+    supplierId: string,
+    destinationCountry: EastAfricaImportCountry,
+    actorEmail: string,
+  ): Promise<{
+    supplier: InternationalSupplier;
+    passed: boolean;
+    credentialsConfigured: boolean;
+    missingEnvVars: string[];
+    message: string;
+    log: InternationalSyncLog;
+  }> {
+    const supplier = this.getSupplierById(supplierId);
+    if (!supplier) {
+      throw new Error('International supplier not found.');
+    }
+
+    const now = new Date().toISOString();
+    let passed = false;
+    let message = '';
+
+    if (supplier.supplierType === 'aliexpress_iop') {
+      const selfTest = runAliExpressAdapterSelfTest(destinationCountry);
+      passed = selfTest.passed;
+      message = supplier.credentialConfig.allCredentialsConfigured
+        ? `${selfTest.message} Credentials are configured in server environment.`
+        : `${selfTest.message} Missing credentials: ${supplier.credentialConfig.missingEnvVars.join(', ')}.`;
+    } else if (supplier.supplierType === 'demo_reference') {
+      const count = this.state.products.filter(
+        (p) => p.supplierId === supplier.id && p.shippingOptions[destinationCountry]?.shipsToDestination,
+      ).length;
+      passed = count > 0;
+      message = `DEMO reference supplier healthy: ${count} sample product(s) with shipping rules for ${destinationCountry}.`;
+    } else {
+      passed = Boolean(supplier.endpointUrl && supplier.credentialConfig.allCredentialsConfigured);
+      message = passed
+        ? 'Authorised international partner feed endpoint and credentials are configured.'
+        : 'Configure an authorised HTTPS partner feed URL and INTL_PARTNER_FEED_TOKEN before enabling.';
+    }
+
+    const log: InternationalSyncLog = {
+      id: `isync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      destinationCountry,
+      status: 'dry_run',
+      productsSynced: 0,
+      message,
+      actorEmail,
+      createdAt: now,
+    };
+    this.state.syncLogs.unshift(log);
+    this.state.syncLogs = this.state.syncLogs.slice(0, 60);
+    this.persist();
+
+    return {
+      supplier: this.getSupplierById(supplierId) ?? supplier,
+      passed,
+      credentialsConfigured: supplier.credentialConfig.allCredentialsConfigured,
+      missingEnvVars: supplier.credentialConfig.missingEnvVars,
+      message,
+      log,
+    };
+  }
+
+  async syncSupplier(input: {
+    supplierId: string;
+    destinationCountry: EastAfricaImportCountry;
+    keywords?: string;
+    categoryId?: string;
+    actorEmail: string;
+  }): Promise<{
+    supplier: InternationalSupplier;
+    log: InternationalSyncLog;
+    syncedCount: number;
+    missingEnvVars: string[];
+  }> {
+    const idx = this.state.suppliers.findIndex((s) => s.id === input.supplierId);
+    if (idx === -1) {
+      throw new Error('International supplier not found.');
+    }
+    const supplier = this.getSupplierById(input.supplierId)!;
+    const now = new Date().toISOString();
+
+    if (supplier.supplierType === 'demo_reference') {
+      const demoCount = this.state.products.filter((p) => p.supplierId === supplier.id).length;
+      this.state.suppliers[idx] = {
+        ...this.state.suppliers[idx],
+        lastSyncAt: now,
+        lastSuccessAt: now,
+        lastError: null,
+      };
+      const log: InternationalSyncLog = {
+        id: `isync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        supplierId: supplier.id,
+        supplierName: supplier.name,
+        destinationCountry: input.destinationCountry,
+        status: 'completed',
+        productsSynced: demoCount,
+        message: `Verified ${demoCount} DEMO reference international products (marked DEMO sample data).`,
+        actorEmail: input.actorEmail,
+        createdAt: now,
+      };
+      this.state.syncLogs.unshift(log);
+      this.persist();
+      return {
+        supplier: this.getSupplierById(supplier.id)!,
+        log,
+        syncedCount: demoCount,
+        missingEnvVars: [],
+      };
+    }
+
+    if (supplier.supplierType === 'aliexpress_iop') {
+      const cat =
+        this.state.categories.find((c) => c.id === input.categoryId) ?? this.state.categories[0];
+      const result = await syncAliExpressProductsForCountry({
+        supplier,
+        destinationCountry: input.destinationCountry,
+        keywords: input.keywords || 'electronics',
+        categoryId: cat.id,
+        categorySlug: cat.slug,
+        categoryName: cat.name,
+      });
+
+      if (result.ok && result.products.length > 0) {
+        // Merge destination-verified shipping entries into existing or new products
+        for (const incoming of result.products) {
+          const existingIdx = this.state.products.findIndex((p) => p.id === incoming.id);
+          if (existingIdx >= 0) {
+            const existing = this.state.products[existingIdx];
+            this.state.products[existingIdx] = {
+              ...incoming,
+              shippingOptions: {
+                ...existing.shippingOptions,
+                ...incoming.shippingOptions,
+              },
+            };
+          } else {
+            this.state.products.push(incoming);
+          }
+        }
+      }
+
+      this.state.suppliers[idx] = {
+        ...this.state.suppliers[idx],
+        lastSyncAt: now,
+        lastSuccessAt: result.ok ? now : this.state.suppliers[idx].lastSuccessAt,
+        lastError: result.ok ? null : result.message,
+        status:
+          result.status === 'missing_credentials'
+            ? 'awaiting_credentials'
+            : result.ok
+              ? 'active'
+              : 'error',
+      };
+
+      const log: InternationalSyncLog = {
+        id: `isync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        supplierId: supplier.id,
+        supplierName: supplier.name,
+        destinationCountry: input.destinationCountry,
+        status: result.status,
+        productsSynced: result.products.length,
+        message: result.message,
+        actorEmail: input.actorEmail,
+        createdAt: now,
+      };
+      this.state.syncLogs.unshift(log);
+      this.state.syncLogs = this.state.syncLogs.slice(0, 60);
+      this.persist();
+
+      return {
+        supplier: this.getSupplierById(supplier.id)!,
+        log,
+        syncedCount: result.products.length,
+        missingEnvVars: result.missingEnvVars,
+      };
+    }
+
+    // Generic authorised partner feed
+    const missing = supplier.credentialConfig.missingEnvVars;
+    const msg =
+      missing.length > 0 || !supplier.endpointUrl
+        ? `Authorised international feed not configured. Provide an HTTPS feed endpoint and ${missing.join(', ') || 'server token'}.`
+        : 'Authorised international partner feed sync requires a configured JSON/XML partner endpoint.';
+    const log: InternationalSyncLog = {
+      id: `isync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      destinationCountry: input.destinationCountry,
+      status: 'missing_credentials',
+      productsSynced: 0,
+      message: msg,
+      actorEmail: input.actorEmail,
+      createdAt: now,
+    };
+    this.state.suppliers[idx] = {
+      ...this.state.suppliers[idx],
+      lastSyncAt: now,
+      lastError: msg,
+    };
+    this.state.syncLogs.unshift(log);
+    this.persist();
+
+    return {
+      supplier: this.getSupplierById(supplier.id)!,
+      log,
+      syncedCount: 0,
+      missingEnvVars: missing,
+    };
+  }
+}
+
+let activeImportsStore: InternationalImportsStore | null = null;
+
+export function getInternationalImportsStore(): InternationalImportsStore {
+  if (!activeImportsStore) {
+    activeImportsStore = new InternationalImportsStore();
+  }
+  return activeImportsStore;
+}
+
+export function setInternationalImportsStoreForTest(store: InternationalImportsStore | null): void {
+  activeImportsStore = store;
+}

@@ -239,37 +239,63 @@ export class PostgresRepository implements MarketHubRepository {
              COALESCE(mc.endpoint_url, '') AS endpoint_url, m.country_code, m.access_mode,
              mc.last_health_status AS status, COALESCE(m.status_note, '') AS status_note,
              m.robots_txt_respected, mc.scan_interval_minutes, mc.max_products_per_scan,
-             mc.max_requests_per_minute, mc.auto_retry, mc.is_enabled, mc.last_scan_at,
-             mc.auth_config_json, mc.extraction_config_json, mc.last_success_at, mc.last_error,
-             mc.consecutive_failures
+             mc.max_requests_per_minute, mc.auto_retry,
+             COALESCE(mc.max_retries, 3) AS max_retries,
+             COALESCE(mc.retry_backoff_seconds, 15) AS retry_backoff_seconds,
+             mc.is_enabled,
+             COALESCE(mc.is_demo_source, FALSE) AS is_demo_source,
+             mc.last_scan_at,
+             mc.auth_config_json, mc.extraction_config_json, mc.compliance_json,
+             mc.last_success_at, mc.last_tested_at, COALESCE(mc.last_test_passed, FALSE) AS last_test_passed,
+             mc.last_error, mc.consecutive_failures,
+             (
+               SELECT COUNT(*)::int FROM product_listings pl
+               WHERE pl.deleted_at IS NULL AND pl.marketplace_id = m.id
+             ) AS imported_product_count
       FROM marketplace_connectors mc
       JOIN marketplaces m ON m.id = mc.marketplace_id
       ORDER BY mc.id
     `;
     const res = client ? await client.query(sql) : await pgQuery(sql);
-    return res.rows.map((r) => ({
-      id: String(r.ext_id),
-      slug: String(r.slug),
-      name: String(r.name),
-      baseUrl: String(r.base_url),
-      endpointUrl: String(r.endpoint_url),
-      countryCode: r.country_code as CountryCode,
-      accessMode: r.access_mode,
-      status: r.status,
-      statusNote: String(r.status_note),
-      robotsTxtRespected: Boolean(r.robots_txt_respected),
-      scanIntervalMinutes: Number(r.scan_interval_minutes),
-      maxProductsPerScan: Number(r.max_products_per_scan),
-      maxRequestsPerMinute: Number(r.max_requests_per_minute),
-      autoRetry: Boolean(r.auto_retry),
-      isEnabled: Boolean(r.is_enabled),
-      authConfig: (r.auth_config_json as MarketplaceConnector['authConfig']) ?? { type: 'none' },
-      extractionConfig: (r.extraction_config_json as MarketplaceConnector['extractionConfig']) ?? { format: 'json_feed' },
-      lastScanAt: r.last_scan_at ? iso(r.last_scan_at) : null,
-      lastSuccessAt: r.last_success_at ? iso(r.last_success_at) : null,
-      lastError: r.last_error ? String(r.last_error) : null,
-      consecutiveFailures: Number(r.consecutive_failures ?? 0),
-    }));
+    return res.rows.map((r) => {
+      const authConfig = (r.auth_config_json as MarketplaceConnector['authConfig']) ?? { type: 'none' };
+      return {
+        id: String(r.ext_id),
+        slug: String(r.slug),
+        name: String(r.name),
+        baseUrl: String(r.base_url),
+        endpointUrl: String(r.endpoint_url),
+        countryCode: r.country_code as CountryCode,
+        accessMode: r.access_mode,
+        status: r.status,
+        statusNote: String(r.status_note),
+        robotsTxtRespected: Boolean(r.robots_txt_respected),
+        scanIntervalMinutes: Number(r.scan_interval_minutes),
+        maxProductsPerScan: Number(r.max_products_per_scan),
+        maxRequestsPerMinute: Number(r.max_requests_per_minute),
+        autoRetry: Boolean(r.auto_retry),
+        maxRetries: Number(r.max_retries ?? 3),
+        retryBackoffSeconds: Number(r.retry_backoff_seconds ?? 15),
+        isEnabled: Boolean(r.is_enabled),
+        isDemoSource: Boolean(r.is_demo_source),
+        importedProductCount: Number(r.imported_product_count ?? 0),
+        authConfig: {
+          ...authConfig,
+          configured:
+            authConfig.type === 'none'
+              ? true
+              : Boolean(authConfig.envVarName && process.env[authConfig.envVarName]?.trim()),
+        },
+        extractionConfig: (r.extraction_config_json as MarketplaceConnector['extractionConfig']) ?? { format: 'json_feed' },
+        compliance: (r.compliance_json as MarketplaceConnector['compliance']) ?? undefined,
+        lastScanAt: r.last_scan_at ? iso(r.last_scan_at) : null,
+        lastSuccessAt: r.last_success_at ? iso(r.last_success_at) : null,
+        lastTestedAt: r.last_tested_at ? iso(r.last_tested_at) : null,
+        lastTestPassed: Boolean(r.last_test_passed),
+        lastError: r.last_error ? String(r.last_error) : null,
+        consecutiveFailures: Number(r.consecutive_failures ?? 0),
+      };
+    });
   }
 
   private async getProductsTx(onlyApproved = false, client?: PoolClient): Promise<Product[]> {
@@ -1648,16 +1674,26 @@ export class PostgresRepository implements MarketHubRepository {
     return withTransaction(async (client) => {
       const extId = `con-${Date.now()}`;
       const slug = `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`;
-      const status = input.endpointUrl ? 'paused' : 'unavailable';
-      const statusNote = input.endpointUrl ? 'Configured by administrator. Ready for authorized test scan.' : 'Awaiting authorized feed or API endpoint.';
+      const isPortal = input.accessMode === 'vendor_portal';
+      const status = isPortal ? 'active' : input.endpointUrl ? 'paused' : 'unavailable';
+      const statusNote = isPortal
+        ? 'Direct merchant portal active.'
+        : input.endpointUrl
+          ? 'Configured by administrator. Test with authorised data before enabling.'
+          : 'Awaiting written authorisation and feed/API endpoint.';
       const mRes = await client.query<{ id: number }>(
         `INSERT INTO marketplaces (slug, name, base_url, country_code, access_mode, status, status_note, robots_txt_respected)
          VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE) RETURNING id`,
         [slug, input.name, input.baseUrl, input.countryCode, input.accessMode, status, statusNote],
       );
       await client.query(
-        `INSERT INTO marketplace_connectors (external_id, marketplace_id, connector_key, endpoint_url, scan_interval_minutes, max_products_per_scan, max_requests_per_minute, auto_retry, is_enabled, last_health_status, auth_config_json, extraction_config_json)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, $9, $10::jsonb, $11::jsonb)`,
+        `INSERT INTO marketplace_connectors (
+           external_id, marketplace_id, connector_key, endpoint_url, scan_interval_minutes,
+           max_products_per_scan, max_requests_per_minute, auto_retry, max_retries, retry_backoff_seconds,
+           is_enabled, is_demo_source, last_health_status, auth_config_json, extraction_config_json,
+           compliance_json, last_test_passed
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17)`,
         [
           extId,
           mRes.rows[0].id,
@@ -1666,10 +1702,16 @@ export class PostgresRepository implements MarketHubRepository {
           input.scanIntervalMinutes ?? 1440,
           input.maxProductsPerScan ?? 100,
           input.maxRequestsPerMinute ?? 10,
-          Boolean(input.endpointUrl),
+          input.autoRetry ?? true,
+          input.maxRetries ?? 3,
+          input.retryBackoffSeconds ?? 15,
+          isPortal,
+          Boolean(input.isDemoSource),
           status,
           JSON.stringify(input.authConfig ?? { type: 'none' }),
           JSON.stringify(input.extractionConfig ?? { format: 'json_feed' }),
+          input.compliance ? JSON.stringify(input.compliance) : null,
+          isPortal,
         ],
       );
       await this.insertAuditTx(client, input.actorEmail, 'ADD_CONNECTOR', 'connector', extId, `Added marketplace connector "${input.name}".`);
@@ -1681,26 +1723,65 @@ export class PostgresRepository implements MarketHubRepository {
   async updateConnector(connectorId: string, actorEmail: string, patch: Parameters<MarketHubRepository['updateConnector']>[2]) {
     return withTransaction(async (client) => {
       const cRes = await client.query(
-        `SELECT mc.*, m.slug FROM marketplace_connectors mc JOIN marketplaces m ON m.id = mc.marketplace_id WHERE mc.external_id = $1 OR mc.id::text = $1`,
+        `SELECT mc.*, m.slug, m.id AS mkt_id FROM marketplace_connectors mc JOIN marketplaces m ON m.id = mc.marketplace_id WHERE mc.external_id = $1 OR mc.id::text = $1`,
         [connectorId],
       );
       if (!cRes.rowCount) return null;
       const cur = cRes.rows[0];
       const nextEndpoint = patch.endpointUrl !== undefined && cur.slug !== 'rwanda-partner-feed' ? patch.endpointUrl : cur.endpoint_url;
+      const nextCompliance = patch.compliance
+        ? { ...(cur.compliance_json || {}), ...patch.compliance, lastReviewedAt: new Date().toISOString() }
+        : null;
       await client.query(
-        `UPDATE marketplace_connectors SET endpoint_url = $2, is_enabled = COALESCE($3, is_enabled), scan_interval_minutes = COALESCE($4, scan_interval_minutes), max_products_per_scan = COALESCE($5, max_products_per_scan), max_requests_per_minute = COALESCE($6, max_requests_per_minute), auth_config_json = COALESCE($7::jsonb, auth_config_json), extraction_config_json = COALESCE($8::jsonb, extraction_config_json), updated_at = NOW() WHERE id = $1`,
+        `UPDATE marketplace_connectors
+         SET endpoint_url = $2,
+             is_enabled = COALESCE($3, is_enabled),
+             last_health_status = COALESCE($4, last_health_status),
+             scan_interval_minutes = COALESCE($5, scan_interval_minutes),
+             max_products_per_scan = COALESCE($6, max_products_per_scan),
+             max_requests_per_minute = COALESCE($7, max_requests_per_minute),
+             auto_retry = COALESCE($8, auto_retry),
+             max_retries = COALESCE($9, max_retries),
+             retry_backoff_seconds = COALESCE($10, retry_backoff_seconds),
+             is_demo_source = COALESCE($11, is_demo_source),
+             auth_config_json = COALESCE($12::jsonb, auth_config_json),
+             extraction_config_json = COALESCE($13::jsonb, extraction_config_json),
+             compliance_json = COALESCE($14::jsonb, compliance_json),
+             last_tested_at = COALESCE($15, last_tested_at),
+             last_test_passed = COALESCE($16, last_test_passed),
+             last_error = CASE WHEN $17::boolean THEN $18 ELSE last_error END,
+             updated_at = NOW()
+         WHERE id = $1`,
         [
           cur.id,
           nextEndpoint,
           patch.isEnabled ?? null,
+          patch.status ?? null,
           patch.scanIntervalMinutes ?? null,
           patch.maxProductsPerScan ?? null,
           patch.maxRequestsPerMinute ?? null,
+          patch.autoRetry ?? null,
+          patch.maxRetries ?? null,
+          patch.retryBackoffSeconds ?? null,
+          patch.isDemoSource ?? null,
           patch.authConfig ? JSON.stringify(patch.authConfig) : null,
           patch.extractionConfig ? JSON.stringify(patch.extractionConfig) : null,
+          nextCompliance ? JSON.stringify(nextCompliance) : null,
+          patch.lastTestedAt ?? null,
+          patch.lastTestPassed ?? null,
+          patch.lastError !== undefined,
+          patch.lastError ?? null,
         ],
       );
-      await this.insertAuditTx(client, actorEmail, 'UPDATE_CONNECTOR', 'connector', connectorId, `Updated connector configuration.`);
+      if (patch.statusNote !== undefined || patch.status !== undefined) {
+        await client.query(
+          `UPDATE marketplaces SET status = COALESCE($2, status), status_note = COALESCE($3, status_note), updated_at = NOW() WHERE id = $1`,
+          [cur.mkt_id, patch.status ?? null, patch.statusNote ?? null],
+        );
+      }
+      if (!actorEmail.startsWith('system:')) {
+        await this.insertAuditTx(client, actorEmail, 'UPDATE_CONNECTOR', 'connector', connectorId, `Updated connector configuration.`);
+      }
       return (await this.getConnectorsTx(client)).find((c) => c.id === connectorId) ?? null;
     });
   }

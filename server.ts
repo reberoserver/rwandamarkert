@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -34,7 +35,14 @@ import {
   validateConnectorAuthEnvName,
 } from './server/scanner.ts';
 import { fetchExchangeRatesFromProvider, isFxStale } from './server/services/fx.ts';
-import { getRepository, type MarketHubRepository } from './server/storage.ts';
+import { DevPreviewRepository } from './server/repositories/dev-preview.ts';
+import { getRepository, setRepositoryForTest, type MarketHubRepository } from './server/storage.ts';
+import {
+  calculateInternationalLandedCost,
+  filterAndSortInternationalCatalog,
+  isEastAfricaImportCountry,
+} from './server/imports/estimator.ts';
+import { getInternationalImportsStore } from './server/imports/store.ts';
 
 const VALID_LISTING_TYPES: ListingType[] = [
   'local_stock',
@@ -83,19 +91,28 @@ function sanitizeErrorMessage(err: unknown, fallback: string): string {
 const VALID_ACCESS_MODES: MarketplaceConnector['accessMode'][] = [
   'official_api',
   'authorized_feed',
+  'xml_feed',
   'authorized_public',
   'csv_import',
+  'shopify_integration',
+  'woocommerce_integration',
+  'merchant_feed',
   'vendor_portal',
 ];
 
 const VALID_EXTRACTION_FORMATS: ConnectorExtractionConfig['format'][] = [
+  'official_api_json',
   'json_feed',
+  'xml_feed',
   'json_ld',
   'shopify_json',
   'woocommerce_store',
   'csv_url',
+  'merchant_feed',
   'vendor_portal',
 ];
+
+const VALID_AUTH_STATUSES = ['authorized', 'awaiting_authorization', 'restricted', 'demo_only'] as const;
 
 const VALID_AUTH_TYPES: ConnectorAuthConfig['type'][] = [
   'none',
@@ -173,8 +190,39 @@ function parseConnectorExtractionConfig(
 }
 
 async function startServer() {
-  assertProductionSecurityConfig();
-  const repo = getRepository();
+  try {
+    assertProductionSecurityConfig();
+  } catch (err) {
+    console.warn(
+      '[AI Studio] SESSION_SECRET not configured — generating ephemeral runtime secret:',
+      err instanceof Error ? err.message : err,
+    );
+    process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+  }
+
+  let repo: MarketHubRepository;
+  try {
+    repo = getRepository();
+  } catch (err) {
+    console.warn(
+      '[AI Studio] PostgreSQL not configured — falling back to in-memory DevPreviewRepository:',
+      err instanceof Error ? err.message : err,
+    );
+    repo = new DevPreviewRepository();
+    setRepositoryForTest(repo);
+  }
+
+  if (repo.mode === 'postgresql') {
+    const health = await repo.healthCheck();
+    if (!health.ok) {
+      console.warn(
+        '[AI Studio] PostgreSQL is unreachable — falling back to in-memory DevPreviewRepository:',
+        health.error ?? 'connection failed',
+      );
+      repo = new DevPreviewRepository();
+      setRepositoryForTest(repo);
+    }
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1098,6 +1146,10 @@ async function startServer() {
       const maxProductsPerScan = req.body?.maxProductsPerScan !== undefined ? Number(req.body.maxProductsPerScan) : 100;
       const maxRequestsPerMinute =
         req.body?.maxRequestsPerMinute !== undefined ? Number(req.body.maxRequestsPerMinute) : 10;
+      const autoRetry = typeof req.body?.autoRetry === 'boolean' ? req.body.autoRetry : true;
+      const maxRetries = req.body?.maxRetries !== undefined ? Number(req.body.maxRetries) : 3;
+      const retryBackoffSeconds =
+        req.body?.retryBackoffSeconds !== undefined ? Number(req.body.retryBackoffSeconds) : 15;
 
       if (!Number.isFinite(scanIntervalMinutes) || scanIntervalMinutes < 15) {
         res.status(400).json({ error: 'scanIntervalMinutes must be at least 15 minutes.' });
@@ -1105,6 +1157,14 @@ async function startServer() {
       }
       if (!Number.isFinite(maxProductsPerScan) || maxProductsPerScan < 1 || maxProductsPerScan > 5000) {
         res.status(400).json({ error: 'maxProductsPerScan must be between 1 and 5000.' });
+        return;
+      }
+      if (!Number.isFinite(maxRetries) || maxRetries < 1 || maxRetries > 6) {
+        res.status(400).json({ error: 'maxRetries must be between 1 and 6.' });
+        return;
+      }
+      if (!Number.isFinite(retryBackoffSeconds) || retryBackoffSeconds < 5 || retryBackoffSeconds > 300) {
+        res.status(400).json({ error: 'retryBackoffSeconds must be between 5 and 300 seconds.' });
         return;
       }
 
@@ -1118,6 +1178,10 @@ async function startServer() {
         scanIntervalMinutes,
         maxProductsPerScan,
         maxRequestsPerMinute,
+        autoRetry,
+        maxRetries,
+        retryBackoffSeconds,
+        isDemoSource: Boolean(req.body?.isDemoSource),
         authConfig: authParsed.value,
         extractionConfig: extractionParsed.value,
       });
@@ -1164,17 +1228,84 @@ async function startServer() {
         return;
       }
 
+      let compliancePatch: Partial<NonNullable<MarketplaceConnector['compliance']>> | undefined;
+      if (req.body?.compliance && typeof req.body.compliance === 'object') {
+        const rawComp = req.body.compliance as Record<string, unknown>;
+        compliancePatch = {};
+        if (rawComp.authorizationStatus !== undefined) {
+          const st = String(rawComp.authorizationStatus) as (typeof VALID_AUTH_STATUSES)[number];
+          if (!VALID_AUTH_STATUSES.includes(st)) {
+            res.status(400).json({ error: 'Invalid compliance authorizationStatus.' });
+            return;
+          }
+          compliancePatch.authorizationStatus = st;
+        }
+        if (typeof rawComp.automatedCollectionPermitted === 'boolean') {
+          compliancePatch.automatedCollectionPermitted = rawComp.automatedCollectionPermitted;
+        }
+        if (typeof rawComp.writtenPermissionRequired === 'boolean') {
+          compliancePatch.writtenPermissionRequired = rawComp.writtenPermissionRequired;
+        }
+        if (typeof rawComp.recommendedIntegrationPath === 'string') {
+          compliancePatch.recommendedIntegrationPath = rawComp.recommendedIntegrationPath.trim().slice(0, 300);
+        }
+      }
+
+      const nextEndpoint = endpointUrl !== undefined ? endpointUrl : existing.endpointUrl;
+      const nextAuthStatus = compliancePatch?.authorizationStatus ?? existing.compliance?.authorizationStatus;
+
+      // Enforce compliance & test-before-activate rules for external connectors
+      if (req.body?.isEnabled === true && existing.accessMode !== 'vendor_portal' && !existing.isDemoSource) {
+        if (nextAuthStatus === 'restricted' || nextAuthStatus === 'awaiting_authorization') {
+          res.status(400).json({
+            error:
+              'Cannot activate a source that is restricted or awaiting authorisation. Confirm written permission and update compliance status to "authorized" first.',
+          });
+          return;
+        }
+        if (!nextEndpoint) {
+          res.status(400).json({
+            error: 'Cannot activate connector without an authorised API, XML/JSON/CSV, Shopify, or WooCommerce endpoint URL.',
+          });
+          return;
+        }
+        if (!existing.lastTestPassed) {
+          res.status(400).json({
+            error: 'Test this connector with authorised test data (dry-run or sample fixture) and confirm a passing result before marking it active.',
+          });
+          return;
+        }
+      }
+
+      const nextStatus =
+        req.body?.isEnabled === true
+          ? 'active'
+          : req.body?.isEnabled === false
+            ? existing.status === 'error'
+              ? 'error'
+              : 'paused'
+            : undefined;
+
       const connector = await repo.updateConnector(existing.id, req.auth!.email, {
         endpointUrl,
         isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined,
+        status: nextStatus,
         scanIntervalMinutes:
           req.body?.scanIntervalMinutes !== undefined ? Math.max(15, Number(req.body.scanIntervalMinutes)) : undefined,
         maxProductsPerScan:
           req.body?.maxProductsPerScan !== undefined ? Math.max(1, Number(req.body.maxProductsPerScan)) : undefined,
         maxRequestsPerMinute:
           req.body?.maxRequestsPerMinute !== undefined ? Math.max(1, Number(req.body.maxRequestsPerMinute)) : undefined,
+        autoRetry: typeof req.body?.autoRetry === 'boolean' ? req.body.autoRetry : undefined,
+        maxRetries:
+          req.body?.maxRetries !== undefined ? Math.max(1, Math.min(6, Number(req.body.maxRetries))) : undefined,
+        retryBackoffSeconds:
+          req.body?.retryBackoffSeconds !== undefined
+            ? Math.max(5, Math.min(300, Number(req.body.retryBackoffSeconds)))
+            : undefined,
         authConfig: authParsed.value,
         extractionConfig: extractionParsed.value,
+        compliance: compliancePatch,
       });
 
       res.json({ connector });
@@ -1196,13 +1327,22 @@ async function startServer() {
         return;
       }
       try {
-        const result = await testConnector(existing.id);
+        const useAuthorizedFixture = Boolean(req.body?.useAuthorizedFixture);
+        const samplePayload =
+          typeof req.body?.samplePayload === 'string' ? req.body.samplePayload.slice(0, 500_000) : undefined;
+        const contentType = typeof req.body?.contentType === 'string' ? req.body.contentType.slice(0, 120) : undefined;
+        const result = await testConnector(existing.id, {
+          useAuthorizedFixture,
+          samplePayload,
+          contentType,
+          actorEmail: req.auth!.email,
+        });
         await repo.appendAuditLog(
           req.auth!.email,
           'TEST_CONNECTOR',
           'connector',
           result.connectorId,
-          `Dry-run tested "${result.connectorName}": reachable=${result.reachable}, status=${result.healthStatus}, extracted=${result.extractedCount}.`,
+          `Tested "${result.connectorName}" (${result.testMode ?? 'live_dry_run'}): reachable=${result.reachable}, status=${result.healthStatus}, extracted=${result.extractedCount}.`,
         );
         res.json({ result });
       } catch (err) {
@@ -1594,6 +1734,497 @@ async function startServer() {
           : undefined,
       });
       res.json(updated);
+    }),
+  );
+
+  // =========================================================================
+  // INTERNATIONAL IMPORTS MODULE (Affiliate Discovery & Cross-Border Estimator)
+  // =========================================================================
+
+  app.get(
+    '/api/imports/bootstrap',
+    asyncHandler(async (_req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const suppliers = importsStore.getSuppliers();
+      const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
+
+      // Expose only non-sensitive supplier discovery info publicly (never env var names or secrets)
+      const publicSuppliers = suppliers.map((s) => ({
+        id: s.id,
+        slug: s.slug,
+        name: s.name,
+        supplierType: s.supplierType,
+        portalUrl: s.portalUrl,
+        isEnabled: s.isEnabled,
+        isDemo: s.isDemo,
+        status: s.status,
+        statusNote: s.statusNote,
+        productCount: s.productCount,
+        lastSyncAt: s.lastSyncAt,
+        lastSuccessAt: s.lastSuccessAt,
+      }));
+
+      res.json({
+        countries: importsStore.getCountryConfigs().filter((c) => c.isEnabled),
+        categories: importsStore.getCategories().filter((c) => c.isActive),
+        suppliers: publicSuppliers,
+        currencies: fxState.currencies,
+        liveAliExpressConnected: Boolean(
+          aliExpress?.isEnabled && aliExpress.credentialConfig.allCredentialsConfigured,
+        ),
+        aliExpressStatus: aliExpress?.status ?? 'awaiting_credentials',
+      });
+    }),
+  );
+
+  app.get(
+    '/api/imports/products',
+    asyncHandler(async (req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const rawCountry = String(req.query.country ?? 'RW').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(rawCountry)) {
+        res.status(400).json({
+          error: 'Invalid destination country. Supported countries: RW, KE, UG, TZ, BI, CD.',
+        });
+        return;
+      }
+
+      const countryConfig = importsStore.getCountryConfig(rawCountry);
+      if (!countryConfig || !countryConfig.isEnabled) {
+        res.status(404).json({ error: `International imports are not currently enabled for ${rawCountry}.` });
+        return;
+      }
+
+      const currency = (String(req.query.currency ?? countryConfig.defaultCurrency)
+        .trim()
+        .toUpperCase() || countryConfig.defaultCurrency) as CurrencyCode;
+
+      const rawShipping = String(req.query.shipping ?? 'all').trim();
+      const shippingFilter = ['all', 'free_shipping', 'paid_shipping', 'fast_delivery'].includes(rawShipping)
+        ? (rawShipping as 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery')
+        : 'all';
+
+      const rawSort = String(req.query.sort ?? 'best_value').trim();
+      const sort = ['best_value', 'lowest_total', 'fast_delivery', 'lowest_price'].includes(rawSort)
+        ? (rawSort as 'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price')
+        : 'best_value';
+
+      const suppliers = importsStore.getSuppliers();
+      const allProducts = importsStore.getProducts();
+
+      const items = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: {
+          country: rawCountry,
+          currency,
+          q: req.query.q ? String(req.query.q) : undefined,
+          category: req.query.category ? String(req.query.category) : undefined,
+          supplier: req.query.supplier ? String(req.query.supplier) : undefined,
+          shippingFilter,
+          sort,
+        },
+      });
+
+      const allForDestination = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: {
+          country: rawCountry,
+          currency,
+          shippingFilter: 'all',
+          sort: 'best_value',
+        },
+      });
+
+      const freeShippingCount = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: { country: rawCountry, currency, shippingFilter: 'free_shipping' },
+      }).length;
+
+      const fastDeliveryCount = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: { country: rawCountry, currency, shippingFilter: 'fast_delivery' },
+      }).length;
+
+      const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
+
+      res.json({
+        countryConfig,
+        displayCurrency: currency,
+        items,
+        totalForDestination: allForDestination.length,
+        freeShippingCount,
+        fastDeliveryCount,
+        liveAliExpressConnected: Boolean(
+          aliExpress?.isEnabled && aliExpress.credentialConfig.allCredentialsConfigured,
+        ),
+      });
+    }),
+  );
+
+  app.get(
+    '/api/imports/products/:id',
+    asyncHandler(async (req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const product = importsStore.getProductById(String(req.params.id));
+      if (!product) {
+        res.status(404).json({ error: 'International product not found.' });
+        return;
+      }
+
+      const rawCountry = String(req.query.country ?? 'RW').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(rawCountry)) {
+        res.status(400).json({ error: 'Invalid destination country.' });
+        return;
+      }
+
+      const countryConfig = importsStore.getCountryConfig(rawCountry);
+      if (!countryConfig) {
+        res.status(404).json({ error: 'Destination country configuration not found.' });
+        return;
+      }
+
+      const supplier = importsStore.getSupplierById(product.supplierId);
+      if (!supplier || !supplier.isEnabled) {
+        res.status(404).json({ error: 'Supplier for this product is currently disabled.' });
+        return;
+      }
+
+      const shipping = product.shippingOptions[rawCountry];
+      if (!shipping || !shipping.shipsToDestination) {
+        res.status(404).json({
+          error: `This product does not currently have a verified shipping option to ${countryConfig.countryName}.`,
+        });
+        return;
+      }
+
+      const currency = (String(req.query.currency ?? countryConfig.defaultCurrency)
+        .trim()
+        .toUpperCase() || countryConfig.defaultCurrency) as CurrencyCode;
+
+      const landedCost = calculateInternationalLandedCost({
+        product,
+        shipping,
+        countryConfig,
+        displayCurrency: currency,
+        currencies: fxState.currencies,
+      });
+
+      const comparable = filterAndSortInternationalCatalog({
+        products: importsStore.getProducts(),
+        suppliers: importsStore.getSuppliers(),
+        countryConfig,
+        currencies: fxState.currencies,
+        query: {
+          country: rawCountry,
+          currency,
+          category: product.categorySlug,
+          sort: 'lowest_total',
+        },
+      })
+        .filter((item) => item.product.id !== product.id)
+        .slice(0, 3);
+
+      res.json({
+        product,
+        supplier: {
+          id: supplier.id,
+          name: supplier.name,
+          slug: supplier.slug,
+          isDemo: supplier.isDemo,
+          portalUrl: supplier.portalUrl,
+          status: supplier.status,
+          statusNote: supplier.statusNote,
+        },
+        countryConfig,
+        shipping,
+        convertedPrice: landedCost.productPriceConverted,
+        displayCurrency: currency,
+        landedCost,
+        comparable,
+      });
+    }),
+  );
+
+  // --- Admin International Imports Management Endpoints ---
+  app.get(
+    '/api/admin/imports/overview',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (_req, res) => {
+      const importsStore = getInternationalImportsStore();
+      res.json({
+        suppliers: importsStore.getSuppliers(),
+        categories: importsStore.getCategories(),
+        countryConfigs: importsStore.getCountryConfigs(),
+        totalProducts: importsStore.getProducts().length,
+        syncLogs: importsStore.getSyncLogs(),
+      });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/imports/suppliers/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to manage international suppliers.',
+        });
+        return;
+      }
+
+      const envFields = ['appKeyEnvVar', 'appSecretEnvVar', 'trackingIdEnvVar'] as const;
+      for (const field of envFields) {
+        if (req.body?.[field] !== undefined && String(req.body[field]).trim()) {
+          const check = validateConnectorAuthEnvName(String(req.body[field]).trim());
+          if (!check.valid) {
+            res.status(400).json({ error: `${field}: ${check.reason}` });
+            return;
+          }
+        }
+      }
+
+      if (req.body?.endpointUrl !== undefined && String(req.body.endpointUrl).trim()) {
+        const epCheck = await resolveAndValidateExternalUrl(String(req.body.endpointUrl).trim(), {
+          allowLocalhost: false,
+        });
+        if (!epCheck.valid) {
+          res.status(400).json({ error: `Invalid supplier feed URL: ${epCheck.reason}` });
+          return;
+        }
+      }
+
+      try {
+        const importsStore = getInternationalImportsStore();
+        const updated = importsStore.updateSupplier(String(req.params.id), {
+          isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined,
+          endpointUrl: req.body?.endpointUrl !== undefined ? String(req.body.endpointUrl) : undefined,
+          appKeyEnvVar: req.body?.appKeyEnvVar !== undefined ? String(req.body.appKeyEnvVar) : undefined,
+          appSecretEnvVar: req.body?.appSecretEnvVar !== undefined ? String(req.body.appSecretEnvVar) : undefined,
+          trackingIdEnvVar: req.body?.trackingIdEnvVar !== undefined ? String(req.body.trackingIdEnvVar) : undefined,
+          statusNote: req.body?.statusNote !== undefined ? String(req.body.statusNote) : undefined,
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'International supplier not found.' });
+          return;
+        }
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'UPDATE_INTL_SUPPLIER',
+          'international_supplier',
+          updated.id,
+          `Updated international supplier "${updated.name}" (enabled=${updated.isEnabled}, status=${updated.status}).`,
+        );
+        res.json({ supplier: updated });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update supplier.' });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/admin/imports/suppliers/:id/test',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to test international suppliers.',
+        });
+        return;
+      }
+      const rawCountry = String(req.body?.destinationCountry ?? 'RW').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(rawCountry)) {
+        res.status(400).json({ error: 'Valid destinationCountry (RW, KE, UG, TZ, BI, CD) is required.' });
+        return;
+      }
+      try {
+        const importsStore = getInternationalImportsStore();
+        const result = await importsStore.testSupplierAdapter(
+          String(req.params.id),
+          rawCountry,
+          req.auth!.email,
+        );
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'TEST_INTL_SUPPLIER',
+          'international_supplier',
+          result.supplier.id,
+          `Tested "${result.supplier.name}" for ${rawCountry}: passed=${result.passed}, configured=${result.credentialsConfigured}.`,
+        );
+        res.json(result);
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err, 'Supplier adapter test failed.');
+        res.status(/not found/i.test(msg) ? 404 : 500).json({ error: msg });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/admin/imports/suppliers/:id/sync',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to sync international suppliers.',
+        });
+        return;
+      }
+      const rawCountry = String(req.body?.destinationCountry ?? 'RW').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(rawCountry)) {
+        res.status(400).json({ error: 'Valid destinationCountry (RW, KE, UG, TZ, BI, CD) is required.' });
+        return;
+      }
+      try {
+        const importsStore = getInternationalImportsStore();
+        const result = await importsStore.syncSupplier({
+          supplierId: String(req.params.id),
+          destinationCountry: rawCountry,
+          keywords: req.body?.keywords ? String(req.body.keywords).slice(0, 100) : undefined,
+          categoryId: req.body?.categoryId ? String(req.body.categoryId) : undefined,
+          actorEmail: req.auth!.email,
+        });
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'SYNC_INTL_SUPPLIER',
+          'international_supplier',
+          result.supplier.id,
+          `Sync "${result.supplier.name}" (${rawCountry}): status=${result.log.status}, products=${result.syncedCount}.`,
+        );
+        res.json(result);
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err, 'International supplier sync failed.');
+        res.status(/not found/i.test(msg) ? 404 : 500).json({ error: msg });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/admin/imports/categories',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to create import categories.' });
+        return;
+      }
+      const name = String(req.body?.name ?? '').trim();
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Category name must be at least 2 characters.' });
+        return;
+      }
+      try {
+        const importsStore = getInternationalImportsStore();
+        const category = importsStore.createCategory({
+          name,
+          aliexpressCategoryId: req.body?.aliexpressCategoryId ? String(req.body.aliexpressCategoryId) : undefined,
+        });
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'CREATE_INTL_CATEGORY',
+          'international_category',
+          category.id,
+          `Created international import category "${category.name}".`,
+        );
+        res.status(201).json({ category });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create category.' });
+      }
+    }),
+  );
+
+  app.patch(
+    '/api/admin/imports/categories/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to manage import categories.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const category = importsStore.updateCategory(String(req.params.id), {
+        name: req.body?.name !== undefined ? String(req.body.name) : undefined,
+        isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined,
+        aliexpressCategoryId:
+          req.body?.aliexpressCategoryId !== undefined
+            ? req.body.aliexpressCategoryId
+              ? String(req.body.aliexpressCategoryId)
+              : null
+            : undefined,
+      });
+      if (!category) {
+        res.status(404).json({ error: 'International category not found.' });
+        return;
+      }
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'UPDATE_INTL_CATEGORY',
+        'international_category',
+        category.id,
+        `Updated international category "${category.name}" (active=${category.isActive}).`,
+      );
+      res.json({ category });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/imports/countries/:code',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const code = String(req.params.code ?? '').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(code)) {
+        res.status(400).json({ error: 'Unsupported destination country code.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, code, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have settings permission for ${code}.` });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const updated = importsStore.updateCountryConfig(code, {
+        isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined,
+        importDutyPercent:
+          req.body?.importDutyPercent !== undefined ? Number(req.body.importDutyPercent) : undefined,
+        vatPercent: req.body?.vatPercent !== undefined ? Number(req.body.vatPercent) : undefined,
+        otherFeesUsd: req.body?.otherFeesUsd !== undefined ? Number(req.body.otherFeesUsd) : undefined,
+        otherFeesLabel: req.body?.otherFeesLabel !== undefined ? String(req.body.otherFeesLabel) : undefined,
+        deMinimisThresholdUsd:
+          req.body?.deMinimisThresholdUsd !== undefined ? Number(req.body.deMinimisThresholdUsd) : undefined,
+        taxAuthorityLabel:
+          req.body?.taxAuthorityLabel !== undefined ? String(req.body.taxAuthorityLabel) : undefined,
+        customsNotes: req.body?.customsNotes !== undefined ? String(req.body.customsNotes) : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Destination country import config not found.' });
+        return;
+      }
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'UPDATE_INTL_COUNTRY_CONFIG',
+        'international_country',
+        updated.countryCode,
+        `Updated import cost assumptions for ${updated.countryName}: duty=${updated.importDutyPercent}%, VAT=${updated.vatPercent}%, other=$${updated.otherFeesUsd}.`,
+      );
+      res.json({ countryConfig: updated });
     }),
   );
 

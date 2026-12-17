@@ -4,6 +4,7 @@ import type {
   Category,
   ConnectorAccessMode,
   ConnectorAuthConfig,
+  ConnectorComplianceAudit,
   ConnectorExtractionConfig,
   ConnectorHealthStatus,
   CountryCode,
@@ -316,8 +317,13 @@ export interface MarketHubRepository {
     scanIntervalMinutes?: number;
     maxProductsPerScan?: number;
     maxRequestsPerMinute?: number;
+    autoRetry?: boolean;
+    maxRetries?: number;
+    retryBackoffSeconds?: number;
+    isDemoSource?: boolean;
     authConfig?: ConnectorAuthConfig;
     extractionConfig?: ConnectorExtractionConfig;
+    compliance?: ConnectorComplianceAudit;
   }): Promise<MarketplaceConnector>;
   updateConnector(
     connectorId: string,
@@ -325,11 +331,21 @@ export interface MarketHubRepository {
     patch: Partial<{
       endpointUrl: string;
       isEnabled: boolean;
+      status: ConnectorHealthStatus;
+      statusNote: string;
       scanIntervalMinutes: number;
       maxProductsPerScan: number;
       maxRequestsPerMinute: number;
+      autoRetry: boolean;
+      maxRetries: number;
+      retryBackoffSeconds: number;
+      isDemoSource: boolean;
       authConfig: ConnectorAuthConfig;
       extractionConfig: ConnectorExtractionConfig;
+      compliance: Partial<ConnectorComplianceAudit>;
+      lastTestedAt: string | null;
+      lastTestPassed: boolean;
+      lastError: string | null;
     }>,
   ): Promise<MarketplaceConnector | null>;
   createScanJob(input: {

@@ -542,6 +542,8 @@ export function MarketplaceView({
             const isFav = favoriteIds.includes(product.id);
             const isCmp = compareIds.includes(product.id);
             const localCount = analytics.localOfferCount ?? 0;
+            const hasDemoListing = listings.some((l) => l.dataProvenance === 'demo_catalog');
+            const allDemoListings = listings.length > 0 && listings.every((l) => l.dataProvenance === 'demo_catalog');
 
             return (
               <article
@@ -549,7 +551,7 @@ export function MarketplaceView({
                 className="border border-slate-200 bg-white rounded-xl overflow-hidden flex flex-col justify-between hover:-translate-y-0.5 hover:shadow-md transition-all duration-150"
               >
                 <div>
-                  <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
+                  <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden">
                     <ProductVisual
                       src={product.images[0]}
                       alt={product.name}
@@ -557,6 +559,18 @@ export function MarketplaceView({
                       modelCode={product.modelCode}
                       className="w-full h-full"
                     />
+                    {hasDemoListing ? (
+                      <span
+                        title={
+                          allDemoListings
+                            ? 'Demonstration catalog listing — not scraped from live third-party marketplaces.'
+                            : 'Includes demonstration catalog offers alongside verified listings.'
+                        }
+                        className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[10px] font-mono font-bold tracking-wider uppercase bg-amber-100 text-amber-900 border border-amber-300 rounded"
+                      >
+                        {allDemoListings ? 'DEMO' : 'Includes DEMO'}
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="p-5 space-y-2.5">

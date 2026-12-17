@@ -27,8 +27,9 @@ import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { MarketplaceView, type CatalogItem } from './components/MarketplaceView.tsx';
 import { ProductDetailView } from './components/ProductDetailModal.tsx';
 import { TrendsView } from './components/TrendsView.tsx';
+import { InternationalImportsView } from './components/InternationalImportsView.tsx';
 
-type MainNav = 'explore' | 'compare' | 'trends' | 'stores' | 'workspace';
+type MainNav = 'explore' | 'imports' | 'compare' | 'trends' | 'stores' | 'workspace';
 type WorkspaceTab = 'customer' | 'vendor' | 'admin';
 
 export default function App() {
@@ -387,9 +388,9 @@ export default function App() {
           <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
             {([
               { id: 'explore', label: 'Explore' },
-              { id: 'compare', label: 'Compare Prices' },
-              { id: 'trends', label: 'Market Trends' },
-              { id: 'stores', label: 'Stores' },
+              { id: 'imports', label: 'Imports' },
+              { id: 'compare', label: 'Compare' },
+              { id: 'trends', label: 'Trends' },
               { id: 'workspace', label: 'Workspace' },
             ] as const).map((link) => (
               <button
@@ -435,9 +436,9 @@ export default function App() {
           <div className="flex md:hidden items-center gap-3 overflow-x-auto text-xs font-medium">
             {([
               { id: 'explore', label: 'Explore' },
+              { id: 'imports', label: 'Imports' },
               { id: 'compare', label: 'Compare' },
               { id: 'trends', label: 'Trends' },
-              { id: 'stores', label: 'Stores' },
               { id: 'workspace', label: 'Workspace' },
             ] as const).map((link) => (
               <button
@@ -521,6 +522,13 @@ export default function App() {
             onAddToCart={addToCart}
             onReportListing={reportListing}
             onRequireAuth={() => setAuthModalOpen(true)}
+          />
+        ) : nav === 'imports' ? (
+          <InternationalImportsView
+            initialCountry={selectedCountry || 'RW'}
+            displayCurrency={selectedCurrency}
+            currencies={currencies}
+            onCurrencyChange={setSelectedCurrency}
           />
         ) : nav === 'trends' ? (
           <TrendsView

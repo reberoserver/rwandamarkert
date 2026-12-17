@@ -27,6 +27,7 @@ import {
   formatDateShort,
   formatListingTypeLabel,
   formatMoney,
+  formatProvenance,
   getCountryName,
   safeExternalHref,
 } from '../utils/format.ts';
@@ -438,11 +439,19 @@ export function ProductDetailView({
                 return (
                   <tr key={listing.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-900">
-                        {listing.sellerName} · {sellerCountry}
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                        <span>
+                          {listing.sellerName} · {sellerCountry}
+                        </span>
+                        {listing.dataProvenance === 'demo_catalog' ? (
+                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase bg-amber-100 text-amber-900 border border-amber-300 rounded">
+                            DEMO
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-xs text-slate-500">
-                        {listing.sellerLocation} · Verified {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
+                        {listing.sellerLocation} · {formatProvenance(listing.dataProvenance)} · Verified{' '}
+                        {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600">

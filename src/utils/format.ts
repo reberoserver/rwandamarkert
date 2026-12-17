@@ -56,8 +56,36 @@ export function formatProvenance(provenance: DataProvenance): string {
     case 'authorized_feed':
       return 'Authorized Feed';
     case 'demo_catalog':
-      return 'Demo Catalog';
+      return 'DEMO Catalog';
   }
+}
+
+export function formatDataFreshness(
+  lastSuccessAt: string | null | undefined,
+  scanIntervalMinutes = 360,
+): { label: string; tone: 'fresh' | 'aging' | 'stale' | 'never'; ageText: string } {
+  if (!lastSuccessAt) {
+    return { label: 'Never Synced', tone: 'never', ageText: 'No completed sync yet' };
+  }
+  const ts = new Date(lastSuccessAt).getTime();
+  if (Number.isNaN(ts)) {
+    return { label: 'Unknown', tone: 'never', ageText: 'Invalid timestamp' };
+  }
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60_000));
+  const ageText =
+    diffMin < 1
+      ? 'Just now'
+      : diffMin < 60
+        ? `${diffMin}m ago`
+        : diffMin < 1440
+          ? `${Math.round(diffMin / 60)}h ago`
+          : `${Math.round(diffMin / 1440)}d ago`;
+
+  const freshThreshold = Math.max(scanIntervalMinutes * 1.5, 120);
+  const agingThreshold = Math.max(scanIntervalMinutes * 3, 1440);
+  if (diffMin <= freshThreshold) return { label: 'Fresh', tone: 'fresh', ageText };
+  if (diffMin <= agingThreshold) return { label: 'Aging', tone: 'aging', ageText };
+  return { label: 'Stale', tone: 'stale', ageText };
 }
 
 export function formatListingTypeLabel(type?: ListingType): string {
