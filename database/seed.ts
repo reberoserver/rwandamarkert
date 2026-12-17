@@ -270,6 +270,16 @@ export function buildCoreReferenceData() {
     { id: 'cat-energy', slug: 'solar-energy', name: 'Solar & Backup Power', sortOrder: 4 },
     { id: 'cat-coffee', slug: 'rwanda-origin', name: 'Rwanda Origin & Food', sortOrder: 5 },
     { id: 'cat-appliances', slug: 'home-appliances', name: 'Home & Display Tech', sortOrder: 6 },
+    { id: 'cat-fashion', slug: 'fashion-clothing', name: 'Fashion & Clothing', sortOrder: 7 },
+    { id: 'cat-shoes', slug: 'shoes-accessories', name: 'Shoes & Accessories', sortOrder: 8 },
+    { id: 'cat-beauty', slug: 'beauty-personal-care', name: 'Beauty & Personal Care', sortOrder: 9 },
+    { id: 'cat-baby', slug: 'baby-childrens-products', name: "Baby & Children's Products", sortOrder: 10 },
+    { id: 'cat-sports', slug: 'sports-outdoor', name: 'Sports & Outdoor', sortOrder: 11 },
+    { id: 'cat-automotive', slug: 'automotive-accessories', name: 'Automotive Accessories', sortOrder: 12 },
+    { id: 'cat-tools', slug: 'tools-hardware', name: 'Tools & Hardware', sortOrder: 13 },
+    { id: 'cat-toys', slug: 'toys-hobbies', name: 'Toys & Hobbies', sortOrder: 14 },
+    { id: 'cat-office', slug: 'office-supplies', name: 'Office Supplies', sortOrder: 15 },
+    { id: 'cat-pets', slug: 'pet-supplies', name: 'Pet Supplies', sortOrder: 16 },
   ];
 
   const subscriptionPlans: SubscriptionPlan[] = [

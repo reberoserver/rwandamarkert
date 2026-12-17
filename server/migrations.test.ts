@@ -320,3 +320,51 @@ test('migration 007 safely handles fresh DBs, legacy column renames, repeated ru
     /CHECK\s*\(\s*last_status\s+IN\s*\('never_synced',\s*'ok',\s*'configured',\s*'synced',\s*'error',\s*'dry_run'\)\s*\)/,
   );
 });
+
+test('migration 008 creates idempotent Product Sweep tables, defaults to 15% markup and MANUAL_APPROVAL, and enforces Rwanda shipping statuses', () => {
+  const sql008 = fs.readFileSync(
+    path.resolve(process.cwd(), 'database/migrations/008_product_sweep_autopublish.sql'),
+    'utf8',
+  );
+
+  for (const table of [
+    'sweep_settings',
+    'sweep_jobs',
+    'sweep_imported_products',
+    'sweep_price_history',
+    'sweep_monitor_alerts',
+  ]) {
+    assert.match(sql008, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`, 'i'));
+  }
+
+  assert.match(sql008, /default_markup_percent\s+NUMERIC\(6,\s*2\)\s+NOT NULL\s+DEFAULT\s+15\.00/i);
+  assert.match(sql008, /publishing_mode\s+TEXT\s+NOT NULL\s+DEFAULT\s+'MANUAL_APPROVAL'/i);
+  assert.match(sql008, /ON CONFLICT\s*\(id\)\s*DO NOTHING/i);
+  assert.match(
+    sql008,
+    /CHECK\s*\(\s*rwanda_shipping_status\s+IN\s*\('FREE_TO_RWANDA',\s*'PAID_SHIPPING',\s*'SHIPPING_UNAVAILABLE',\s*'SHIPPING_UNVERIFIED'\)\s*\)/,
+  );
+  assert.match(sql008, /ALTER TABLE international_products ADD COLUMN IF NOT EXISTS displayed_price/i);
+  assert.match(sql008, /CREATE INDEX IF NOT EXISTS idx_sweep_items_status/i);
+});
+
+test('migration 009 configures autonomous AliExpress discovery tables, 13 seeded categories, single-runner lock index, and unified listing columns', () => {
+  const sql009 = fs.readFileSync(
+    path.resolve(process.cwd(), 'database/migrations/009_autonomous_aliexpress_discovery.sql'),
+    'utf8',
+  );
+
+  assert.equal(findTopLevelTransactionStatements(sql009).length, 0);
+  assert.match(sql009, /CREATE TABLE IF NOT EXISTS discovery_categories\b/i);
+  assert.match(sql009, /CREATE TABLE IF NOT EXISTS discovery_runs\b/i);
+  assert.match(sql009, /CREATE UNIQUE INDEX IF NOT EXISTS idx_discovery_single_running_lock\b/i);
+  assert.match(sql009, /WHERE status = 'running'/i);
+  assert.match(sql009, /'dcat-phones-electronics'/);
+  assert.match(sql009, /'dcat-pet-supplies'/);
+  assert.match(sql009, /publishing_mode = 'AUTO_PUBLISH'/);
+  assert.match(sql009, /auto_publish_require_free_rwanda = TRUE/);
+  assert.match(sql009, /ALTER TABLE product_listings ADD COLUMN IF NOT EXISTS free_shipping_eligible/i);
+  assert.match(sql009, /ALTER TABLE sweep_imported_products ADD COLUMN IF NOT EXISTS shipping_evidence_json/i);
+});
+
+

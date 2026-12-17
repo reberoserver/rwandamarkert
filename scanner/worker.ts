@@ -9,9 +9,13 @@
  *   npx tsx scanner/worker.ts --daemon
  */
 import 'dotenv/config';
+import os from 'node:os';
 import { closePool } from '../server/db/pool.ts';
 import { getInternationalImportsStore } from '../server/imports/store.ts';
-import { runSweepMonitoringCycle } from '../server/imports/sweep-service.ts';
+import {
+  runAutonomousDiscoveryCycle,
+  runSweepMonitoringCycle,
+} from '../server/imports/sweep-service.ts';
 import { processScanJob } from '../server/scanner.ts';
 import { getRepository } from '../server/storage.ts';
 
@@ -100,10 +104,34 @@ export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boo
     await Promise.all(poolWorkers);
   }
 
-  // Reuse worker cycle for Product Sweep availability, price & free-shipping-to-Rwanda monitoring
+  // Autonomous AliExpress Discovery Cycle (when running/due) + Sweep Monitoring Cycle
   try {
     const boot = await repo.getBootstrapData();
     const importsStore = getInternationalImportsStore();
+    const sweepConfig = importsStore.getSweepConfig();
+    const nextDiscoveryMs = sweepConfig.nextDiscoveryAt ? Date.parse(sweepConfig.nextDiscoveryAt) : 0;
+    const isDue = !nextDiscoveryMs || Date.now() >= nextDiscoveryMs;
+
+    if (
+      (sweepConfig.engineStatus === 'RUNNING' && isDue) ||
+      (Boolean(options.includeEnabledEvenIfRecent) && sweepConfig.engineStatus !== 'PAUSED')
+    ) {
+      const discoverySummary = await runAutonomousDiscoveryCycle({
+        store: importsStore,
+        currencies: boot.currencies,
+        workerId: `worker-${os.hostname()}-${process.pid}`,
+        triggerSource: 'worker',
+        force: Boolean(options.includeEnabledEvenIfRecent),
+        onAdminNotification: async (alert) => {
+          await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+        },
+      });
+      console.log(
+        `[Worker] Autonomous discovery -> status="${discoverySummary.status}" ` +
+          `(discovered=${discoverySummary.discoveredCount}, freeRW=${discoverySummary.freeRwandaCount}, published=${discoverySummary.publishedCount}, exceptions=${discoverySummary.exceptionCount}, rejectedShipping=${discoverySummary.rejectedShippingCount}).`,
+      );
+    }
+
     const sweepSummary = await runSweepMonitoringCycle({
       store: importsStore,
       currencies: boot.currencies,
@@ -119,7 +147,7 @@ export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boo
       );
     }
   } catch (err) {
-    console.warn('[Worker] Product Sweep monitoring pass failed:', err instanceof Error ? err.message : err);
+    console.warn('[Worker] Autonomous Product Sweep cycle failed:', err instanceof Error ? err.message : err);
   }
 
   return processed;

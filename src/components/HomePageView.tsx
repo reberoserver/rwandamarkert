@@ -20,7 +20,12 @@ import type {
   Store,
 } from '../../shared/types.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
-import { convertAmount, formatMoney, getCountryName } from '../utils/format.ts';
+import {
+  convertAmount,
+  extractProductCardTelemetry,
+  formatMoney,
+  getCountryName,
+} from '../utils/format.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { ProductCard } from './ProductCard.tsx';
 import { ProductVisual } from './ProductVisual.tsx';
@@ -605,24 +610,31 @@ export function HomePageView({
             leftPrefix={copy.scrollLeftAriaPrefix}
             rightPrefix={copy.scrollRightAriaPrefix}
           >
-            {dealsItems.map((item) => (
-              <ProductCard
-                key={item.product.id}
-                layout="rail"
-                language={language}
-                product={item.product}
-                listings={item.listings}
-                analytics={item.analytics}
-                selectedCurrency={selectedCurrency}
-                selectedCountry={selectedCountry}
-                currencies={currencies}
-                isFavorited={favoriteIds.includes(item.product.id)}
-                isCompared={compareIds.includes(item.product.id)}
-                onSelectProduct={onSelectProduct}
-                onToggleFavorite={onToggleFavorite}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
+            {dealsItems.map((item) => {
+              const cardMeta = extractProductCardTelemetry(item.listings, language);
+              return (
+                <ProductCard
+                  key={item.product.id}
+                  layout="rail"
+                  language={language}
+                  product={item.product}
+                  listings={item.listings}
+                  analytics={item.analytics}
+                  selectedCurrency={selectedCurrency}
+                  selectedCountry={selectedCountry}
+                  currencies={currencies}
+                  freeShippingVerified={cardMeta.freeShippingVerified}
+                  deliveryLabel={cardMeta.deliveryLabel}
+                  genuineRating={cardMeta.genuineRating}
+                  genuineReviewCount={cardMeta.genuineReviewCount}
+                  isFavorited={favoriteIds.includes(item.product.id)}
+                  isCompared={compareIds.includes(item.product.id)}
+                  onSelectProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onToggleCompare={onToggleCompare}
+                />
+              );
+            })}
           </ScrollableRail>
         )}
       </section>
@@ -665,24 +677,31 @@ export function HomePageView({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {popularInCountryItems.slice(0, 8).map((item) => (
-              <ProductCard
-                key={item.product.id}
-                layout="grid"
-                language={language}
-                product={item.product}
-                listings={item.listings}
-                analytics={item.analytics}
-                selectedCurrency={selectedCurrency}
-                selectedCountry={selectedCountry}
-                currencies={currencies}
-                isFavorited={favoriteIds.includes(item.product.id)}
-                isCompared={compareIds.includes(item.product.id)}
-                onSelectProduct={onSelectProduct}
-                onToggleFavorite={onToggleFavorite}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
+            {popularInCountryItems.slice(0, 8).map((item) => {
+              const cardMeta = extractProductCardTelemetry(item.listings, language);
+              return (
+                <ProductCard
+                  key={item.product.id}
+                  layout="grid"
+                  language={language}
+                  product={item.product}
+                  listings={item.listings}
+                  analytics={item.analytics}
+                  selectedCurrency={selectedCurrency}
+                  selectedCountry={selectedCountry}
+                  currencies={currencies}
+                  freeShippingVerified={cardMeta.freeShippingVerified}
+                  deliveryLabel={cardMeta.deliveryLabel}
+                  genuineRating={cardMeta.genuineRating}
+                  genuineReviewCount={cardMeta.genuineReviewCount}
+                  isFavorited={favoriteIds.includes(item.product.id)}
+                  isCompared={compareIds.includes(item.product.id)}
+                  onSelectProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onToggleCompare={onToggleCompare}
+                />
+              );
+            })}
           </div>
         )}
       </section>
@@ -938,24 +957,31 @@ export function HomePageView({
             leftPrefix={copy.scrollLeftAriaPrefix}
             rightPrefix={copy.scrollRightAriaPrefix}
           >
-            {trendingEastAfrica.map((item) => (
-              <ProductCard
-                key={item.product.id}
-                layout="rail"
-                language={language}
-                product={item.product}
-                listings={item.listings}
-                analytics={item.analytics}
-                selectedCurrency={selectedCurrency}
-                selectedCountry={selectedCountry}
-                currencies={currencies}
-                isFavorited={favoriteIds.includes(item.product.id)}
-                isCompared={compareIds.includes(item.product.id)}
-                onSelectProduct={onSelectProduct}
-                onToggleFavorite={onToggleFavorite}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
+            {trendingEastAfrica.map((item) => {
+              const cardMeta = extractProductCardTelemetry(item.listings, language);
+              return (
+                <ProductCard
+                  key={item.product.id}
+                  layout="rail"
+                  language={language}
+                  product={item.product}
+                  listings={item.listings}
+                  analytics={item.analytics}
+                  selectedCurrency={selectedCurrency}
+                  selectedCountry={selectedCountry}
+                  currencies={currencies}
+                  freeShippingVerified={cardMeta.freeShippingVerified}
+                  deliveryLabel={cardMeta.deliveryLabel}
+                  genuineRating={cardMeta.genuineRating}
+                  genuineReviewCount={cardMeta.genuineReviewCount}
+                  isFavorited={favoriteIds.includes(item.product.id)}
+                  isCompared={compareIds.includes(item.product.id)}
+                  onSelectProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onToggleCompare={onToggleCompare}
+                />
+              );
+            })}
           </ScrollableRail>
         )}
       </section>
@@ -975,24 +1001,31 @@ export function HomePageView({
             leftPrefix={copy.scrollLeftAriaPrefix}
             rightPrefix={copy.scrollRightAriaPrefix}
           >
-            {recommendedItems.map((item) => (
-              <ProductCard
-                key={item.product.id}
-                layout="rail"
-                language={language}
-                product={item.product}
-                listings={item.listings}
-                analytics={item.analytics}
-                selectedCurrency={selectedCurrency}
-                selectedCountry={selectedCountry}
-                currencies={currencies}
-                isFavorited={favoriteIds.includes(item.product.id)}
-                isCompared={compareIds.includes(item.product.id)}
-                onSelectProduct={onSelectProduct}
-                onToggleFavorite={onToggleFavorite}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
+            {recommendedItems.map((item) => {
+              const cardMeta = extractProductCardTelemetry(item.listings, language);
+              return (
+                <ProductCard
+                  key={item.product.id}
+                  layout="rail"
+                  language={language}
+                  product={item.product}
+                  listings={item.listings}
+                  analytics={item.analytics}
+                  selectedCurrency={selectedCurrency}
+                  selectedCountry={selectedCountry}
+                  currencies={currencies}
+                  freeShippingVerified={cardMeta.freeShippingVerified}
+                  deliveryLabel={cardMeta.deliveryLabel}
+                  genuineRating={cardMeta.genuineRating}
+                  genuineReviewCount={cardMeta.genuineReviewCount}
+                  isFavorited={favoriteIds.includes(item.product.id)}
+                  isCompared={compareIds.includes(item.product.id)}
+                  onSelectProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onToggleCompare={onToggleCompare}
+                />
+              );
+            })}
           </ScrollableRail>
         ) : (
           <div className="py-4 px-4 bg-[#f7f8f8] border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1033,24 +1066,31 @@ export function HomePageView({
             leftPrefix={copy.scrollLeftAriaPrefix}
             rightPrefix={copy.scrollRightAriaPrefix}
           >
-            {newArrivals.map((item) => (
-              <ProductCard
-                key={item.product.id}
-                layout="rail"
-                language={language}
-                product={item.product}
-                listings={item.listings}
-                analytics={item.analytics}
-                selectedCurrency={selectedCurrency}
-                selectedCountry={selectedCountry}
-                currencies={currencies}
-                isFavorited={favoriteIds.includes(item.product.id)}
-                isCompared={compareIds.includes(item.product.id)}
-                onSelectProduct={onSelectProduct}
-                onToggleFavorite={onToggleFavorite}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
+            {newArrivals.map((item) => {
+              const cardMeta = extractProductCardTelemetry(item.listings, language);
+              return (
+                <ProductCard
+                  key={item.product.id}
+                  layout="rail"
+                  language={language}
+                  product={item.product}
+                  listings={item.listings}
+                  analytics={item.analytics}
+                  selectedCurrency={selectedCurrency}
+                  selectedCountry={selectedCountry}
+                  currencies={currencies}
+                  freeShippingVerified={cardMeta.freeShippingVerified}
+                  deliveryLabel={cardMeta.deliveryLabel}
+                  genuineRating={cardMeta.genuineRating}
+                  genuineReviewCount={cardMeta.genuineReviewCount}
+                  isFavorited={favoriteIds.includes(item.product.id)}
+                  isCompared={compareIds.includes(item.product.id)}
+                  onSelectProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onToggleCompare={onToggleCompare}
+                />
+              );
+            })}
           </ScrollableRail>
         )}
       </section>

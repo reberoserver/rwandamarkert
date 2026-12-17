@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Edit3,
   ExternalLink,
+  FolderTree,
   Package,
+  Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
+  Settings,
+  ShieldAlert,
   Trash2,
   Truck,
   Upload,
@@ -16,7 +25,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AvailabilityStatus,
+  Category,
   CurrencyInfo,
+  DiscoveryCategoryConfig,
+  DiscoveryEngineStatus,
+  DiscoveryRunRecord,
   InternationalCategory,
   RwandaShippingStatus,
   SweepAnalyticsSummary,
@@ -30,6 +44,24 @@ import type {
 import { formatDateShort, formatMoney, safeExternalHref } from '../utils/format.ts';
 import { useDialogFocus } from '../utils/useDialogFocus.ts';
 
+interface MarketplaceProductRef {
+  id: string;
+  name: string;
+  brand: string;
+  categoryId: string;
+}
+
+interface CredentialStatusSummary {
+  hasAppKey: boolean;
+  hasAppSecret: boolean;
+  hasTrackingId: boolean;
+  allCredentialsConfigured: boolean;
+  missingEnvVars: string[];
+  gatewayUrl: string;
+  portalUrl: string;
+  openPlatformUrl: string;
+}
+
 interface SweepOverviewResponse {
   config: SweepConfig;
   analytics: SweepAnalyticsSummary;
@@ -37,6 +69,11 @@ interface SweepOverviewResponse {
   items: SweepImportedProduct[];
   alerts: SweepMonitorAlert[];
   categories: InternationalCategory[];
+  canonicalCategories?: Category[];
+  marketplaceProducts?: MarketplaceProductRef[];
+  discoveryCategories?: DiscoveryCategoryConfig[];
+  discoveryRuns?: DiscoveryRunRecord[];
+  credentialStatus?: CredentialStatusSummary;
 }
 
 interface AdminProductSweepPanelProps {
@@ -46,6 +83,14 @@ interface AdminProductSweepPanelProps {
   onError: (msg: string) => void;
   onRefreshStorefront: () => Promise<void>;
 }
+
+type AdminSweepTab =
+  | 'catalog'
+  | 'exceptions'
+  | 'rejected_shipping'
+  | 'categories'
+  | 'config'
+  | 'runs';
 
 const SHIPPING_BADGE_MAP: Record<
   RwandaShippingStatus,
@@ -69,6 +114,24 @@ const SHIPPING_BADGE_MAP: Record<
   },
 };
 
+const ENGINE_STATUS_BADGE: Record<
+  DiscoveryEngineStatus,
+  { label: string; className: string }
+> = {
+  RUNNING: {
+    label: 'RUNNING AUTONOMOUSLY',
+    className: 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  },
+  PAUSED: {
+    label: 'PAUSED',
+    className: 'bg-amber-50 text-amber-900 border-amber-300',
+  },
+  NEEDS_CONFIGURATION: {
+    label: 'NEEDS API CONFIGURATION',
+    className: 'bg-red-50 text-red-800 border-red-300',
+  },
+};
+
 export function AdminProductSweepPanel({
   authToken,
   currencies,
@@ -78,26 +141,53 @@ export function AdminProductSweepPanel({
 }: AdminProductSweepPanelProps) {
   const [overview, setOverview] = useState<SweepOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sweeping, setSweeping] = useState(false);
+  const [activeTab, setActiveTab] = useState<AdminSweepTab>('catalog');
+  const [engineBusy, setEngineBusy] = useState(false);
+  const [runningDiscovery, setRunningDiscovery] = useState(false);
   const [monitoring, setMonitoring] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionItemId, setActionItemId] = useState<string | null>(null);
+  const [showManualSweep, setShowManualSweep] = useState(false);
 
-  // Sweep Launcher Inputs
+  // Manual Sweep Secondary Tool Inputs
   const [urlsText, setUrlsText] = useState('');
   const [categoryOverride, setCategoryOverride] = useState('');
   const [markupOverride, setMarkupOverride] = useState('');
+  const [sweepingManual, setSweepingManual] = useState(false);
 
-  // Queue Filters
+  // Catalog Filters
   const [searchQ, setSearchQ] = useState('');
   const [shippingFilter, setShippingFilter] = useState<'' | RwandaShippingStatus>('');
   const [statusFilter, setStatusFilter] = useState('');
 
-  // Pricing & Publishing Config Draft
+  // Exception Resolution Drafts per item ID
+  const [exceptionDrafts, setExceptionDrafts] = useState<
+    Record<string, { categoryId: string; matchProductId: string }>
+  >({});
+
+  // Category Management Drafts
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catKeywordsDraft, setCatKeywordsDraft] = useState('');
+  const [catAliIdDraft, setCatAliIdDraft] = useState('');
+  const [catTargetSlugDraft, setCatTargetSlugDraft] = useState('');
+  const [showAddCategory, setShowAddCategory] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatSlug, setNewCatSlug] = useState('');
+  const [newCatAliId, setNewCatAliId] = useState('');
+  const [newCatKeywords, setNewCatKeywords] = useState('');
+
+  // One-Time Autonomous & Markup Configuration Draft
   const [defaultMarkupInput, setDefaultMarkupInput] = useState('15');
   const [roundingMode, setRoundingMode] = useState<SweepRoundingMode>('none');
-  const [publishingMode, setPublishingMode] = useState<SweepPublishMode>('MANUAL_APPROVAL');
-  const [requireFreeRwanda, setRequireFreeRwanda] = useState(false);
+  const [publishingMode, setPublishingMode] = useState<SweepPublishMode>('AUTO_PUBLISH');
+  const [requireFreeRwanda, setRequireFreeRwanda] = useState(true);
+  const [discoveryInterval, setDiscoveryInterval] = useState('180');
+  const [productsPerRun, setProductsPerRun] = useState('25');
+  const [minPriceUsd, setMinPriceUsd] = useState('');
+  const [maxPriceUsd, setMaxPriceUsd] = useState('');
+  const [minSellerRating, setMinSellerRating] = useState('');
+  const [minReviewCount, setMinReviewCount] = useState('');
+  const [maxDeliveryDays, setMaxDeliveryDays] = useState('');
   const [monitorInterval, setMonitorInterval] = useState('360');
   const [maxRpm, setMaxRpm] = useState('12');
   const [recalcExisting, setRecalcExisting] = useState(false);
@@ -105,7 +195,7 @@ export function AdminProductSweepPanel({
   const [catOverridePct, setCatOverridePct] = useState('');
   const [catOverrides, setCatOverrides] = useState<Record<string, number>>({});
 
-  // Edit Modal State
+  // Edit Item Modal State
   const [editingItem, setEditingItem] = useState<SweepImportedProduct | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
@@ -118,6 +208,8 @@ export function AdminProductSweepPanel({
   const [editFreeEligible, setEditFreeEligible] = useState(false);
   const [editShipsToRwanda, setEditShipsToRwanda] = useState(true);
   const [editMethod, setEditMethod] = useState('');
+  const [editAvailability, setEditAvailability] = useState<AvailabilityStatus>('in_stock');
+  const [editAffiliateUrl, setEditAffiliateUrl] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
   const editDialogRef = useRef<HTMLDivElement>(null);
@@ -142,19 +234,27 @@ export function AdminProductSweepPanel({
         headers: { Authorization: `Bearer ${authToken}` },
       });
       const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Failed to load Product Sweep console.');
+      if (!resp.ok) throw new Error(json.error || 'Failed to load Autonomous Product Sweep console.');
       const payload = json as SweepOverviewResponse;
       setOverview(payload);
 
-      setDefaultMarkupInput(String(payload.config.defaultMarkupPercent));
-      setRoundingMode(payload.config.roundingMode);
-      setPublishingMode(payload.config.publishingMode);
-      setRequireFreeRwanda(payload.config.autoPublishRequireFreeRwanda);
-      setMonitorInterval(String(payload.config.monitorIntervalMinutes));
-      setMaxRpm(String(payload.config.maxRequestsPerMinute));
-      setCatOverrides(payload.config.categoryMarkupOverrides ?? {});
+      const cfg = payload.config;
+      setDefaultMarkupInput(String(cfg.defaultMarkupPercent));
+      setRoundingMode(cfg.roundingMode);
+      setPublishingMode(cfg.publishingMode);
+      setRequireFreeRwanda(cfg.autoPublishRequireFreeRwanda);
+      setDiscoveryInterval(String(cfg.discoveryIntervalMinutes ?? 180));
+      setProductsPerRun(String(cfg.productsPerRun ?? 25));
+      setMinPriceUsd(cfg.minSupplierPriceUsd != null ? String(cfg.minSupplierPriceUsd) : '');
+      setMaxPriceUsd(cfg.maxSupplierPriceUsd != null ? String(cfg.maxSupplierPriceUsd) : '');
+      setMinSellerRating(cfg.minSellerRating != null ? String(cfg.minSellerRating) : '');
+      setMinReviewCount(cfg.minReviewCount != null ? String(cfg.minReviewCount) : '');
+      setMaxDeliveryDays(cfg.maxDeliveryDays != null ? String(cfg.maxDeliveryDays) : '');
+      setMonitorInterval(String(cfg.monitorIntervalMinutes));
+      setMaxRpm(String(cfg.maxRequestsPerMinute));
+      setCatOverrides(cfg.categoryMarkupOverrides ?? {});
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to load Product Sweep data.');
+      onError(err instanceof Error ? err.message : 'Unable to load Autonomous Product Sweep data.');
     } finally {
       setLoading(false);
     }
@@ -164,85 +264,60 @@ export function AdminProductSweepPanel({
     void loadOverview();
   }, [loadOverview]);
 
-  async function handleSaveConfig(e: React.FormEvent) {
-    e.preventDefault();
-    setSavingConfig(true);
+  async function handleEngineAction(action: 'start' | 'pause' | 'resume') {
+    setEngineBusy(true);
     try {
-      const resp = await fetch('/api/admin/sweep/config', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          defaultMarkupPercent: Number(defaultMarkupInput),
-          roundingMode,
-          publishingMode,
-          autoPublishRequireFreeRwanda: requireFreeRwanda,
-          monitorIntervalMinutes: Number(monitorInterval),
-          maxRequestsPerMinute: Number(maxRpm),
-          categoryMarkupOverrides: catOverrides,
-          recalculateExisting: recalcExisting,
-        }),
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Failed to save Product Sweep configuration.');
-      onFeedback(
-        `Saved Product Sweep policy (${json.config.defaultMarkupPercent}% default markup, mode: ${json.config.publishingMode}${
-          json.recalculatedCount > 0 ? `, recalculated ${json.recalculatedCount} item(s)` : ''
-        }).`,
-      );
-      setRecalcExisting(false);
-      await loadOverview();
-      await onRefreshStorefront();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to update sweep configuration.');
-    } finally {
-      setSavingConfig(false);
-    }
-  }
-
-  async function handleRunSweep(e: React.FormEvent) {
-    e.preventDefault();
-    if (!urlsText.trim()) {
-      onError('Paste at least one HTTPS product, store, category, collection, or authorized feed URL.');
-      return;
-    }
-    setSweeping(true);
-    try {
-      const resp = await fetch('/api/admin/sweep/run', {
+      const resp = await fetch(`/api/admin/sweep/engine/${action}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({
-          urlsText,
-          categoryId: categoryOverride || undefined,
-          overrideMarkupPercent: markupOverride.trim() ? Number(markupOverride) : undefined,
-        }),
+        body: JSON.stringify({ runNow: false }),
       });
       const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'Sweep execution failed.');
+      if (!resp.ok) throw new Error(json.error || `Failed to ${action} discovery engine.`);
+      onFeedback(
+        action === 'pause'
+          ? 'Autonomous AliExpress discovery engine paused.'
+          : 'Autonomous AliExpress discovery engine is now RUNNING.',
+      );
+      await loadOverview();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : `Unable to ${action} discovery engine.`);
+      await loadOverview();
+    } finally {
+      setEngineBusy(false);
+    }
+  }
 
-      const importedCount = Array.isArray(json.importedItems) ? json.importedItems.length : 0;
-      const dups = Number(json.duplicatesSkipped ?? 0);
-      const failed = Number(json.failedCount ?? 0);
-      const firstErr = json.jobs?.find((j: SweepJob) => j.errorMessage)?.errorMessage;
-
-      if (importedCount === 0 && failed > 0 && firstErr) {
-        onError(firstErr);
+  async function handleRunAutonomousDiscovery() {
+    setRunningDiscovery(true);
+    try {
+      const resp = await fetch('/api/admin/sweep/discovery/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Discovery cycle failed.');
+      if (json.status === 'awaiting_credentials') {
+        onError(json.message || 'AliExpress Affiliate API credentials are required before running live discovery.');
       } else {
         onFeedback(
-          `Sweep complete: ${importedCount} item(s) extracted, ${dups} duplicate(s) skipped, ${failed} failed/blocked.`,
+          json.message ||
+            `Discovery run complete: ${json.discoveredCount} discovered, ${json.freeRwandaCount} free to RW, ${json.publishedCount} published.`,
         );
       }
       await loadOverview();
       await onRefreshStorefront();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Product sweep request failed.');
+      onError(err instanceof Error ? err.message : 'Unable to trigger discovery cycle.');
     } finally {
-      setSweeping(false);
+      setRunningDiscovery(false);
     }
   }
 
@@ -264,6 +339,96 @@ export function AdminProductSweepPanel({
       onError(err instanceof Error ? err.message : 'Unable to execute monitoring pass.');
     } finally {
       setMonitoring(false);
+    }
+  }
+
+  async function handleSaveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      const resp = await fetch('/api/admin/sweep/config', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          defaultMarkupPercent: Number(defaultMarkupInput),
+          roundingMode,
+          publishingMode,
+          autoPublishRequireFreeRwanda: requireFreeRwanda,
+          discoveryIntervalMinutes: Number(discoveryInterval),
+          productsPerRun: Number(productsPerRun),
+          destinationCountry: 'RW',
+          minSupplierPriceUsd: minPriceUsd.trim() ? Number(minPriceUsd) : null,
+          maxSupplierPriceUsd: maxPriceUsd.trim() ? Number(maxPriceUsd) : null,
+          minSellerRating: minSellerRating.trim() ? Number(minSellerRating) : null,
+          minReviewCount: minReviewCount.trim() ? Number(minReviewCount) : null,
+          maxDeliveryDays: maxDeliveryDays.trim() ? Number(maxDeliveryDays) : null,
+          monitorIntervalMinutes: Number(monitorInterval),
+          maxRequestsPerMinute: Number(maxRpm),
+          categoryMarkupOverrides: catOverrides,
+          recalculateExisting: recalcExisting,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to save Autonomous Sweep configuration.');
+      onFeedback(
+        `Saved Autonomous Discovery & Pricing configuration (+${json.config.defaultMarkupPercent}% markup, ${json.config.publishingMode}${
+          json.recalculatedCount > 0 ? `, recalculated ${json.recalculatedCount} item(s)` : ''
+        }).`,
+      );
+      setRecalcExisting(false);
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update configuration.');
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  async function handleManualUrlSweep(e: React.FormEvent) {
+    e.preventDefault();
+    if (!urlsText.trim()) {
+      onError('Paste at least one HTTPS product, store, category, collection, or authorized feed URL.');
+      return;
+    }
+    setSweepingManual(true);
+    try {
+      const resp = await fetch('/api/admin/sweep/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          urlsText,
+          categoryId: categoryOverride || undefined,
+          overrideMarkupPercent: markupOverride.trim() ? Number(markupOverride) : undefined,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Manual sweep failed.');
+
+      const importedCount = Array.isArray(json.importedItems) ? json.importedItems.length : 0;
+      const dups = Number(json.duplicatesSkipped ?? 0);
+      const failed = Number(json.failedCount ?? 0);
+      const firstErr = json.jobs?.find((j: SweepJob) => j.errorMessage)?.errorMessage;
+
+      if (importedCount === 0 && failed > 0 && firstErr) {
+        onError(firstErr);
+      } else {
+        onFeedback(
+          `Manual URL Sweep complete: ${importedCount} extracted, ${dups} duplicate(s) skipped, ${failed} failed/blocked.`,
+        );
+      }
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Manual URL sweep request failed.');
+    } finally {
+      setSweepingManual(false);
     }
   }
 
@@ -299,6 +464,118 @@ export function AdminProductSweepPanel({
     }
   }
 
+  async function handleResolveException(
+    item: SweepImportedProduct,
+    action: 'approve_publish' | 'reject',
+  ) {
+    setActionItemId(item.id);
+    try {
+      const draft = exceptionDrafts[item.id];
+      const resp = await fetch(
+        `/api/admin/sweep/items/${encodeURIComponent(item.id)}/resolve-exception`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            action,
+            categoryId: draft?.categoryId || item.categoryId,
+            matchProductId:
+              draft?.matchProductId || item.candidateMatchProductId || 'new',
+          }),
+        },
+      );
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to resolve exception item.');
+      onFeedback(
+        action === 'reject'
+          ? `Rejected "${item.title}" from Exception Queue.`
+          : `Resolved & published "${item.title}" to MarketHub catalog.`,
+      );
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to resolve exception item.');
+    } finally {
+      setActionItemId(null);
+    }
+  }
+
+  async function toggleDiscoveryCategory(cat: DiscoveryCategoryConfig) {
+    try {
+      const resp = await fetch(`/api/admin/sweep/categories/${encodeURIComponent(cat.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ isEnabled: !cat.isEnabled }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to toggle discovery category.');
+      onFeedback(`${cat.name} ${json.category.isEnabled ? 'enabled' : 'disabled'} for autonomous discovery.`);
+      await loadOverview();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update discovery category.');
+    }
+  }
+
+  async function saveCategoryEdit(catId: string) {
+    try {
+      const resp = await fetch(`/api/admin/sweep/categories/${encodeURIComponent(catId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          keywords: catKeywordsDraft,
+          aliexpressCategoryId: catAliIdDraft.trim() || null,
+          markethubCategorySlug: catTargetSlugDraft,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to update discovery category.');
+      onFeedback(`Updated discovery category "${json.category.name}".`);
+      setEditingCatId(null);
+      await loadOverview();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update discovery category.');
+    }
+  }
+
+  async function handleAddDiscoveryCategory(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const resp = await fetch('/api/admin/sweep/categories', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          name: newCatName,
+          markethubCategorySlug: newCatSlug || 'electronics',
+          aliexpressCategoryId: newCatAliId.trim() || null,
+          keywords: newCatKeywords,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Unable to add discovery category.');
+      onFeedback(`Added discovery category "${json.category.name}".`);
+      setShowAddCategory(false);
+      setNewCatName('');
+      setNewCatSlug('');
+      setNewCatAliId('');
+      setNewCatKeywords('');
+      await loadOverview();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to add discovery category.');
+    }
+  }
+
   function openEditModal(item: SweepImportedProduct) {
     setEditingItem(item);
     setEditTitle(item.title);
@@ -314,6 +591,8 @@ export function AdminProductSweepPanel({
     setEditFreeEligible(item.freeShippingEligible);
     setEditShipsToRwanda(item.rwandaShippingStatus !== 'SHIPPING_UNAVAILABLE');
     setEditMethod(item.shippingMethod);
+    setEditAvailability(item.availability);
+    setEditAffiliateUrl(item.affiliateUrl);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
@@ -339,6 +618,8 @@ export function AdminProductSweepPanel({
           freeShippingEligible: editFreeEligible,
           shipsToRwanda: editShipsToRwanda,
           shippingMethod: editMethod,
+          availability: editAvailability,
+          affiliateUrl: editAffiliateUrl,
         }),
       });
       const json = await resp.json();
@@ -360,11 +641,9 @@ export function AdminProductSweepPanel({
         method: 'POST',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      if (resp.ok) {
-        await loadOverview();
-      }
+      if (resp.ok) await loadOverview();
     } catch {
-      // ignore non-fatal dismiss
+      // non-fatal dismiss
     }
   }
 
@@ -372,97 +651,202 @@ export function AdminProductSweepPanel({
     return <div className="h-64 bg-slate-200 rounded-xl animate-pulse" />;
   }
 
+  const config = overview?.config;
   const analytics = overview?.analytics;
+  const creds = overview?.credentialStatus;
+  const allItems = overview?.items ?? [];
   const unresolvedAlerts = (overview?.alerts ?? []).filter((a) => !a.resolved);
+  const discoveryCategories = overview?.discoveryCategories ?? [];
+  const canonicalCategories = overview?.canonicalCategories ?? [];
+  const marketplaceProducts = overview?.marketplaceProducts ?? [];
+  const discoveryRuns = overview?.discoveryRuns ?? [];
+
+  const exceptionItems = allItems.filter((i) => i.importStatus === 'exception_review');
+  const rejectedShippingItems = allItems.filter((i) => i.importStatus === 'rejected_shipping');
+  const catalogQueueItems = allItems.filter(
+    (i) => i.importStatus !== 'exception_review' && i.importStatus !== 'rejected_shipping',
+  );
+
+  const engineBadge = ENGINE_STATUS_BADGE[config?.engineStatus ?? 'NEEDS_CONFIGURATION'];
 
   return (
     <div className="space-y-6">
-      {/* Analytics Overview */}
-      {analytics ? (
-        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Product Sweep & Auto-Publishing Analytics
+      {/* 1. Autonomous Engine Control & Health Banner */}
+      <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-base font-bold text-[#0f1111]">
+                Autonomous AliExpress Discovery & Publishing Engine
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {analytics.theoreticalMarkupDisclaimer}
-              </p>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold border rounded ${engineBadge.className}`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                {engineBadge.label}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={handleRunMonitor}
-              disabled={monitoring}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${monitoring ? 'animate-spin' : ''}`} />
-              {monitoring ? 'Checking Suppliers...' : 'Run Price & Shipping Check'}
-            </button>
+            <p className="text-xs text-slate-600 max-w-3xl">
+              Autonomously discovers AliExpress catalog items by category, strictly verifies <strong>FREE SHIPPING TO RWANDA</strong> ($0 freight), applies MarketHub’s <strong>+{config?.defaultMarkupPercent ?? 15}%</strong> markup, classifies & deduplicates against local vendors, and auto-publishes qualifying listings.
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-0.5">
+              <span className="inline-flex items-center gap-1">
+                <Clock className="w-3 h-3" />
+                Last Discovery: <strong>{config?.lastDiscoveryAt ? formatDateShort(config.lastDiscoveryAt) : 'Not yet run'}</strong>
+              </span>
+              <span>
+                Next Scheduled: <strong>{config?.nextDiscoveryAt ? formatDateShort(config.nextDiscoveryAt) : 'Pending configuration'}</strong>
+              </span>
+              <span>
+                Mode: <strong>{config?.publishingMode ?? 'AUTO_PUBLISH'}</strong>
+              </span>
+              {config?.apiQuotaRemaining != null ? (
+                <span>
+                  API Quota Remaining: <strong className="tabular-nums">{config.apiQuotaRemaining}</strong>
+                </span>
+              ) : null}
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Total Swept</p>
-              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">{analytics.totalSwept}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {config?.engineStatus === 'RUNNING' ? (
+              <button
+                type="button"
+                disabled={engineBusy}
+                onClick={() => handleEngineAction('pause')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg disabled:opacity-50"
+              >
+                <Pause className="w-3.5 h-3.5" />
+                Pause Engine
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={engineBusy}
+                onClick={() => handleEngineAction(config?.engineStatus === 'PAUSED' ? 'resume' : 'start')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded-lg disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {config?.engineStatus === 'PAUSED' ? 'Resume Engine' : 'Start Autonomous Engine'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={runningDiscovery}
+              onClick={handleRunAutonomousDiscovery}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${runningDiscovery ? 'animate-spin' : ''}`} />
+              {runningDiscovery ? 'Discovering...' : 'Run Discovery Now'}
+            </button>
+            <button
+              type="button"
+              disabled={monitoring}
+              onClick={handleRunMonitor}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              {monitoring ? 'Checking RW...' : 'Verify Prices & RW Shipping'}
+            </button>
+          </div>
+        </div>
+
+        {/* Missing Official AliExpress API Credentials Warning */}
+        {creds && !creds.allCredentialsConfigured ? (
+          <div className="border border-red-200 bg-red-50/70 rounded-lg p-4 text-xs space-y-2">
+            <div className="flex items-center gap-2 font-bold text-red-900">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-red-700" />
+              Official AliExpress Affiliate API Credentials Required
             </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Successfully Imported</p>
-              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">{analytics.successfullyImported}</p>
+            <p className="text-red-800">
+              Live discovery is cleanly halted (no synthetic or simulated products will be generated). Set the following server environment variables in your VPS/cPanel or `.env` configuration and restart:
+            </p>
+            <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+              {creds.missingEnvVars.map((envName) => (
+                <span key={envName} className="px-2 py-1 bg-white border border-red-200 rounded text-red-900 font-semibold">
+                  {envName}
+                </span>
+              ))}
             </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Awaiting Approval</p>
-              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.awaitingApproval}</p>
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px]">
+              <a
+                href={creds.portalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#007185] hover:underline"
+              >
+                AliExpress Affiliate Portal
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
+                href={creds.openPlatformUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#007185] hover:underline"
+              >
+                AliExpress Open Platform Console
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
+          </div>
+        ) : null}
+
+        {config?.lastDiscoveryError && creds?.allCredentialsConfigured ? (
+          <div className="border border-amber-200 bg-amber-50 rounded-lg px-3.5 py-2.5 text-xs text-amber-900">
+            Last Cycle Notice: {config.lastDiscoveryError}
+          </div>
+        ) : null}
+
+        {/* KPI Cards */}
+        {analytics ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs pt-1">
             <div className="border border-slate-200 rounded-lg p-3">
+              <p className="text-slate-500">Discovered Total</p>
+              <p className="text-lg font-bold text-[#0f1111] tabular-nums mt-0.5">{analytics.discoveredTotal}</p>
+            </div>
+            <div className="border border-emerald-200 bg-emerald-50/50 rounded-lg p-3">
+              <p className="text-emerald-800 font-medium">Verified Free RW</p>
+              <p className="text-lg font-bold text-emerald-800 tabular-nums mt-0.5">{analytics.freeToRwandaCount}</p>
+            </div>
+            <div className="border border-red-200 bg-red-50/40 rounded-lg p-3">
+              <p className="text-red-800 font-medium">Rejected Shipping</p>
+              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.rejectedShippingCount}</p>
+            </div>
+            <div className="border border-emerald-200 rounded-lg p-3">
               <p className="text-slate-500">Published Live</p>
               <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">{analytics.published}</p>
             </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Duplicates Blocked</p>
-              <p className="text-lg font-bold text-slate-700 tabular-nums mt-0.5">{analytics.duplicatesDetected}</p>
-            </div>
-            <div className="border border-emerald-200 bg-emerald-50/50 rounded-lg p-3">
-              <p className="text-emerald-800 font-medium">Free to Rwanda</p>
-              <p className="text-lg font-bold text-emerald-800 tabular-nums mt-0.5">{analytics.freeToRwandaCount}</p>
+            <div className="border border-amber-200 bg-amber-50/40 rounded-lg p-3">
+              <p className="text-amber-900 font-medium">Exception Queue</p>
+              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.exceptionReviewCount}</p>
             </div>
             <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Paid Shipping</p>
-              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">{analytics.paidShippingCount}</p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Failed Imports</p>
-              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.failedImportsCount}</p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Avg Supplier / Display</p>
-              <p className="text-sm font-bold text-slate-900 tabular-nums mt-1">
-                ${analytics.averageSupplierPriceUsd.toFixed(2)} / ${analytics.averageDisplayedPriceUsd.toFixed(2)}
-              </p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Theoretical Markup Value</p>
-              <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+              <p className="text-slate-500">Theoretical Markup (+{config?.defaultMarkupPercent ?? 15}%)</p>
+              <p className="text-lg font-bold text-[#0f1111] tabular-nums mt-0.5">
                 ${analytics.totalTheoreticalMarkupUsd.toFixed(2)}
               </p>
             </div>
           </div>
-        </section>
-      ) : null}
+        ) : null}
+        {analytics ? (
+          <p className="text-[11px] text-slate-500">{analytics.theoreticalMarkupDisclaimer}</p>
+        ) : null}
+      </section>
 
       {/* Monitoring Alerts */}
       {unresolvedAlerts.length > 0 ? (
-        <section className="border border-amber-200 bg-amber-50/70 rounded-xl p-4 space-y-2.5">
+        <section className="border border-amber-200 bg-amber-50/70 rounded-xl p-4 space-y-2">
           <p className="text-xs font-semibold text-amber-950 flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-amber-700" />
-            Monitoring Alerts ({unresolvedAlerts.length})
+            Shipping & Availability Monitoring Alerts ({unresolvedAlerts.length})
           </p>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {unresolvedAlerts.slice(0, 6).map((alert) => (
               <div
                 key={alert.id}
                 className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2 text-xs"
               >
-                <div className="space-y-0.5">
+                <div>
                   <span className="font-semibold text-slate-900">{alert.alertType.replace(/_/g, ' ')}</span>
                   <span className="mx-1.5 text-slate-400">·</span>
                   <span className="text-slate-700">{alert.message}</span>
@@ -480,97 +864,613 @@ export function AdminProductSweepPanel({
         </section>
       ) : null}
 
-      {/* Sweep Launcher & Pricing Config */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <form
-          onSubmit={handleRunSweep}
-          className="xl:col-span-7 border border-slate-200 bg-white rounded-xl p-5 space-y-4"
-        >
+      {/* Primary Autonomous Tabs */}
+      <nav aria-label="Autonomous Discovery Sections" className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+        {(
+          [
+            { id: 'catalog', label: `Live & Pending Catalog (${catalogQueueItems.length})` },
+            { id: 'exceptions', label: `Exception Review Queue (${exceptionItems.length})` },
+            { id: 'rejected_shipping', label: `Rejected Shipping (${rejectedShippingItems.length})` },
+            { id: 'categories', label: `Discovery Categories (${discoveryCategories.length})` },
+            { id: 'config', label: 'One-Time Configuration' },
+            { id: 'runs', label: `Runs & Audit Logs (${discoveryRuns.length})` },
+          ] as Array<{ id: AdminSweepTab; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+              activeTab === tab.id
+                ? 'bg-[#0f1111] text-white border-[#0f1111]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      {/* TAB 1: Live & Pending Catalog */}
+      {activeTab === 'catalog' ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#0f1111]">
+                Catalog Queue ({catalogQueueItems.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Auto-published and manually reviewed AliExpress & partner listings synced into unified MarketHub search and International Imports.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Search discovered products"
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  placeholder="Search title, SKU, seller..."
+                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setShippingFilter((prev) => (prev === 'FREE_TO_RWANDA' ? '' : 'FREE_TO_RWANDA'))
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                  shippingFilter === 'FREE_TO_RWANDA'
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Truck className="w-3.5 h-3.5" />
+                Free to Rwanda Only
+              </button>
+              <select
+                aria-label="Filter by import status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">All Catalog Statuses</option>
+                <option value="published">Published Live</option>
+                <option value="pending_review">Pending Review</option>
+                <option value="approved">Approved</option>
+                <option value="unavailable">Unavailable</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </div>
+          </div>
+
+          {catalogQueueItems.length === 0 ? (
+            <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+              No discovered catalog products match the active filter yet. Configure AliExpress Affiliate credentials and start the Autonomous Engine, or use the optional Manual URL Sweep below.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {catalogQueueItems.map((item) => {
+                const badge = SHIPPING_BADGE_MAP[item.rwandaShippingStatus];
+                const sourceHref = safeExternalHref(item.affiliateUrl || item.sourceUrl);
+                const busy = actionItemId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row gap-4 justify-between"
+                  >
+                    <div className="flex gap-3.5 min-w-0">
+                      <div className="w-20 h-20 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Package className="w-6 h-6 text-slate-400" />
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold border rounded ${badge.className}`}
+                          >
+                            <Truck className="w-3 h-3" />
+                            {badge.label}
+                          </span>
+                          <span className="px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded uppercase">
+                            {item.importStatus.replace(/_/g, ' ')}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {item.categoryName} · {item.sellerName || item.supplierPlatform}
+                          </span>
+                        </div>
+
+                        <h4 className="text-sm font-semibold text-[#0f1111] line-clamp-2">
+                          {item.title}
+                        </h4>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+                          <span className="text-slate-600">
+                            Supplier:{' '}
+                            <strong className="text-[#0f1111] font-mono">
+                              {formatMoney(item.supplierPrice, item.supplierCurrency, currencies)}
+                            </strong>
+                          </span>
+                          <span className="text-emerald-800">
+                            MarketHub (+{item.markupPercent}%):{' '}
+                            <strong className="font-mono">
+                              {formatMoney(item.displayedPrice, item.displayedCurrency, currencies)}
+                            </strong>
+                          </span>
+                          {item.estimatedDeliveryMinDays != null ? (
+                            <span className="text-slate-500">
+                              ETA: {item.estimatedDeliveryMinDays}-{item.estimatedDeliveryMaxDays ?? item.estimatedDeliveryMinDays}d ({item.shippingMethod})
+                            </span>
+                          ) : null}
+                          {item.sellerRating != null ? (
+                            <span className="text-slate-600">
+                              Rating: {item.sellerRating.toFixed(1)}
+                              {item.reviewCount != null ? ` (${item.reviewCount})` : ''}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {sourceHref ? (
+                          <a
+                            href={sourceHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-[#007185] hover:underline"
+                          >
+                            Supplier / Affiliate Listing
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap lg:flex-col items-start lg:items-end justify-end gap-1.5 shrink-0">
+                      <div className="flex flex-wrap gap-1.5">
+                        {item.importStatus === 'pending_review' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runItemAction(item.id, 'approve')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            Approve
+                          </button>
+                        ) : null}
+                        {item.importStatus !== 'published' && item.availability !== 'unavailable' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runItemAction(item.id, 'publish')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            Publish
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 rounded-lg">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Live
+                          </span>
+                        )}
+                        {item.importStatus !== 'rejected' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runItemAction(item.id, 'reject')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-200 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => openEditModal(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runItemAction(item.id, 'delete')}
+                          aria-label={`Delete ${item.title}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
+                        </button>
+                      </div>
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        Verified {formatDateShort(item.lastCheckedAt)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* TAB 2: Exception Review Queue */}
+      {activeTab === 'exceptions' ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Sweep Supplier & Product URLs
+            <h3 className="text-sm font-bold text-[#0f1111]">
+              Exception Review Queue ({exceptionItems.length})
             </h3>
-            <p className="text-xs text-slate-600 mt-1">
-              Paste individual product URLs, supplier store URLs, category URLs, collection URLs, or authorized HTTPS JSON/XML supplier feed URLs (one per line). MarketHub uses official AliExpress Affiliate IOP APIs or authorized partner feeds and never bypasses CAPTCHAs or login gates.
+            <p className="text-xs text-slate-500">
+              Products held for admin confirmation due to uncertain category classification or mid-confidence canonical product matching (0.45–0.79).
             </p>
           </div>
 
+          {exceptionItems.length === 0 ? (
+            <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+              No items require exception review right now. High-confidence matches and clean categories publish automatically.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {exceptionItems.map((item) => {
+                const draft = exceptionDrafts[item.id] ?? {
+                  categoryId: item.categoryId,
+                  matchProductId: item.candidateMatchProductId || 'new',
+                };
+                const busy = actionItemId === item.id;
+                return (
+                  <div key={item.id} className="border border-amber-200 bg-amber-50/30 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-900 font-semibold rounded">
+                            EXCEPTION REVIEW
+                          </span>
+                          {item.classificationConfidence != null ? (
+                            <span className="text-slate-600">
+                              Category Confidence: <strong>{(item.classificationConfidence * 100).toFixed(0)}%</strong>
+                            </span>
+                          ) : null}
+                          {item.matchConfidence != null ? (
+                            <span className="text-slate-600">
+                              Product Match Score: <strong>{(item.matchConfidence * 100).toFixed(0)}%</strong>
+                            </span>
+                          ) : null}
+                        </div>
+                        <h4 className="text-sm font-semibold text-[#0f1111]">{item.title}</h4>
+                        <p className="text-xs text-amber-900">
+                          Reason: {item.exceptionReason || 'Manual verification requested before publishing.'}
+                        </p>
+                        <p className="text-xs text-slate-600 tabular-nums">
+                          Supplier: {formatMoney(item.supplierPrice, item.supplierCurrency, currencies)} →{' '}
+                          <strong>MarketHub (+{item.markupPercent}%): {formatMoney(item.displayedPrice, item.displayedCurrency, currencies)}</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Assign Canonical MarketHub Category
+                        </label>
+                        <select
+                          value={draft.categoryId}
+                          onChange={(e) =>
+                            setExceptionDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: { ...draft, categoryId: e.target.value },
+                            }))
+                          }
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                        >
+                          {canonicalCategories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Canonical Product Matching
+                        </label>
+                        <select
+                          value={draft.matchProductId}
+                          onChange={(e) =>
+                            setExceptionDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: { ...draft, matchProductId: e.target.value },
+                            }))
+                          }
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                        >
+                          <option value="new">Create Separate Canonical Product</option>
+                          {marketplaceProducts.map((mp) => (
+                            <option key={mp.id} value={mp.id}>
+                              Attach to: {mp.brand} — {mp.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 justify-end">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleResolveException(item, 'reject')}
+                        className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg disabled:opacity-50"
+                      >
+                        Reject Item
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleResolveException(item, 'approve_publish')}
+                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+                      >
+                        Approve & Publish
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* TAB 3: Rejected Shipping */}
+      {activeTab === 'rejected_shipping' ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
           <div>
-            <label htmlFor="sweep-urls-input" className="block text-xs font-medium text-slate-700 mb-1">
-              Target URLs (HTTPS)
-            </label>
-            <textarea
-              id="sweep-urls-input"
-              rows={4}
-              value={urlsText}
-              onChange={(e) => setUrlsText(e.target.value)}
-              placeholder={`https://www.aliexpress.com/item/1005006888999.html\nhttps://www.aliexpress.com/category/509/power-banks.html\nhttps://partner.example.com/feeds/markethub.json`}
-              className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
-            />
+            <h3 className="text-sm font-bold text-[#0f1111]">
+              Rejected Non-Free / Unverified Rwanda Shipping ({rejectedShippingItems.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Audit trail of discovered AliExpress products blocked from publishing because shipping to Rwanda (`RW`) was paid, unavailable, or lacked authoritative zero-cost verification.
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {rejectedShippingItems.length === 0 ? (
+            <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+              No rejected shipping items recorded.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {rejectedShippingItems.map((item) => {
+                const badge = SHIPPING_BADGE_MAP[item.rwandaShippingStatus];
+                const ev = item.shippingEvidence;
+                return (
+                  <div key={item.id} className="border border-red-200 bg-red-50/25 rounded-xl p-4 flex flex-col md:flex-row justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-2 py-0.5 text-[10px] font-semibold border rounded ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {item.categoryName} · ID: {item.supplierProductId}
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-semibold text-[#0f1111]">{item.title}</h4>
+                      <p className="text-xs text-red-800">
+                        {item.validationErrors.join(' ') || 'Did not meet FREE_TO_RWANDA requirements.'}
+                      </p>
+                      {ev ? (
+                        <p className="text-[11px] text-slate-600 font-mono">
+                          Evidence: dest={ev.destinationCountry} · carrier={ev.shippingMethod} · fee=
+                          {ev.shippingCost != null ? `${ev.shippingCost} ${ev.shippingCurrency}` : 'unverified'} · checked=
+                          {formatDateShort(ev.checkedAt)}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex items-start gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(item)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                      >
+                        Inspect / Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => runItemAction(item.id, 'delete')}
+                        className="px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* TAB 4: Discovery Categories */}
+      {activeTab === 'categories' ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <label htmlFor="sweep-cat-override" className="block text-xs font-medium text-slate-700 mb-1">
-                Category Override (Optional)
-              </label>
+              <h3 className="text-sm font-bold text-[#0f1111] flex items-center gap-1.5">
+                <FolderTree className="w-4 h-4 text-[#007185]" />
+                Configured Discovery Categories ({discoveryCategories.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Category-scoped discovery targets across phones, computing, home & kitchen, fashion, beauty, baby, sports, automotive, tools, toys, office, and pet supplies.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddCategory((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Category
+            </button>
+          </div>
+
+          {showAddCategory ? (
+            <form onSubmit={handleAddDiscoveryCategory} className="border border-slate-200 bg-[#f7f8f8] rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+              <input
+                required
+                placeholder="Category Display Name"
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              />
               <select
-                id="sweep-cat-override"
-                value={categoryOverride}
-                onChange={(e) => setCategoryOverride(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                value={newCatSlug}
+                onChange={(e) => setNewCatSlug(e.target.value)}
+                className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="">Auto-detect from source</option>
-                {(overview?.categories ?? []).map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
+                <option value="">Target MarketHub Category...</option>
+                {canonicalCategories.map((cc) => (
+                  <option key={cc.id} value={cc.slug}>
+                    {cc.name}
                   </option>
                 ))}
               </select>
-            </div>
-            <div>
-              <label htmlFor="sweep-markup-override" className="block text-xs font-medium text-slate-700 mb-1">
-                Batch Markup % Override (Optional)
-              </label>
               <input
-                id="sweep-markup-override"
-                type="number"
-                min="0"
-                max="500"
-                step="0.5"
-                value={markupOverride}
-                onChange={(e) => setMarkupOverride(e.target.value)}
-                placeholder={`Default (${defaultMarkupInput}%)`}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                placeholder="AliExpress Category ID (optional)"
+                value={newCatAliId}
+                onChange={(e) => setNewCatAliId(e.target.value)}
+                className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
               />
-            </div>
-          </div>
+              <div className="flex gap-2">
+                <input
+                  required
+                  placeholder="Keywords (comma separated)"
+                  value={newCatKeywords}
+                  onChange={(e) => setNewCatKeywords(e.target.value)}
+                  className="flex-1 px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span className="text-[11px] text-slate-500">
-              Destination verification target: <strong>Rwanda (RW)</strong>
-            </span>
-            <button
-              type="submit"
-              disabled={sweeping}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {sweeping ? 'Sweeping...' : 'Sweep'}
-            </button>
-          </div>
-        </form>
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+            {discoveryCategories.map((cat) => {
+              const isEditing = editingCatId === cat.id;
+              return (
+                <div key={cat.id} className="p-3.5 text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-2 font-semibold text-[#0f1111] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cat.isEnabled}
+                            onChange={() => toggleDiscoveryCategory(cat)}
+                            className="rounded border-slate-300 text-emerald-700"
+                          />
+                          {cat.name}
+                        </label>
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded font-mono text-[10px]">
+                          MarketHub: {cat.markethubCategorySlug}
+                        </span>
+                        {cat.aliexpressCategoryId ? (
+                          <span className="px-2 py-0.5 bg-sky-50 text-sky-800 rounded font-mono text-[10px]">
+                            AliExpress ID: {cat.aliexpressCategoryId}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Keywords: {cat.keywords || '—'} · Last Run: {cat.lastItemCount} found ({cat.lastFreeRwandaCount} free to RW)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isEditing) {
+                          setEditingCatId(null);
+                        } else {
+                          setEditingCatId(cat.id);
+                          setCatKeywordsDraft(cat.keywords);
+                          setCatAliIdDraft(cat.aliexpressCategoryId ?? '');
+                          setCatTargetSlugDraft(cat.markethubCategorySlug);
+                        }
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                    >
+                      {isEditing ? 'Cancel' : 'Edit Mapping'}
+                    </button>
+                  </div>
 
-        {/* Pricing & Publishing Rules */}
+                  {isEditing ? (
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-2 pt-2">
+                      <select
+                        value={catTargetSlugDraft}
+                        onChange={(e) => setCatTargetSlugDraft(e.target.value)}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {canonicalCategories.map((cc) => (
+                          <option key={cc.id} value={cc.slug}>
+                            {cc.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        placeholder="AliExpress Category ID"
+                        value={catAliIdDraft}
+                        onChange={(e) => setCatAliIdDraft(e.target.value)}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        placeholder="Keywords (comma separated)"
+                        value={catKeywordsDraft}
+                        onChange={(e) => setCatKeywordsDraft(e.target.value)}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveCategoryEdit(cat.id)}
+                        className="px-3 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                      >
+                        Update Category
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {/* TAB 5: One-Time Configuration */}
+      {activeTab === 'config' ? (
         <form
           onSubmit={handleSaveConfig}
-          className="xl:col-span-5 border border-slate-200 bg-white rounded-xl p-5 space-y-4"
+          className="border border-slate-200 bg-white rounded-xl p-5 space-y-5"
         >
-          <h3 className="text-sm font-semibold text-slate-900">
-            15% Markup & Publishing Policy
-          </h3>
+          <div className="flex items-center gap-2">
+            <Settings className="w-4 h-4 text-[#007185]" />
+            <h3 className="text-sm font-bold text-[#0f1111]">
+              One-Time Autonomous Discovery, 15% Markup & Quality Policy
+            </h3>
+          </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div>
               <label htmlFor="sweep-default-markup" className="block font-medium text-slate-700 mb-1">
                 Default Markup (%)
@@ -613,13 +1513,130 @@ export function AdminProductSweepPanel({
                 onChange={(e) => setPublishingMode(e.target.value as SweepPublishMode)}
                 className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="MANUAL_APPROVAL">Manual Approval (Default)</option>
                 <option value="AUTO_PUBLISH">Auto-Publish (Strict Validation)</option>
+                <option value="MANUAL_APPROVAL">Manual Approval Queue</option>
               </select>
             </div>
             <div>
+              <label htmlFor="sweep-discovery-interval" className="block font-medium text-slate-700 mb-1">
+                Discovery Interval (minutes)
+              </label>
+              <input
+                id="sweep-discovery-interval"
+                type="number"
+                min="15"
+                max="10080"
+                value={discoveryInterval}
+                onChange={(e) => setDiscoveryInterval(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="sweep-products-per-run" className="block font-medium text-slate-700 mb-1">
+                Target Products Per Run
+              </label>
+              <input
+                id="sweep-products-per-run"
+                type="number"
+                min="1"
+                max="200"
+                value={productsPerRun}
+                onChange={(e) => setProductsPerRun(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-min-price" className="block font-medium text-slate-700 mb-1">
+                Min Supplier Price (USD)
+              </label>
+              <input
+                id="sweep-min-price"
+                type="number"
+                min="0"
+                step="0.5"
+                placeholder="Optional"
+                value={minPriceUsd}
+                onChange={(e) => setMinPriceUsd(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-max-price" className="block font-medium text-slate-700 mb-1">
+                Max Supplier Price (USD)
+              </label>
+              <input
+                id="sweep-max-price"
+                type="number"
+                min="0"
+                step="1"
+                placeholder="Optional"
+                value={maxPriceUsd}
+                onChange={(e) => setMaxPriceUsd(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-min-rating" className="block font-medium text-slate-700 mb-1">
+                Min Seller Rating (0–5)
+              </label>
+              <input
+                id="sweep-min-rating"
+                type="number"
+                min="0"
+                max="5"
+                step="0.1"
+                placeholder="Optional"
+                value={minSellerRating}
+                onChange={(e) => setMinSellerRating(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="sweep-min-reviews" className="block font-medium text-slate-700 mb-1">
+                Min Review Count
+              </label>
+              <input
+                id="sweep-min-reviews"
+                type="number"
+                min="0"
+                placeholder="Optional"
+                value={minReviewCount}
+                onChange={(e) => setMinReviewCount(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-max-delivery" className="block font-medium text-slate-700 mb-1">
+                Max Delivery Days to RW
+              </label>
+              <input
+                id="sweep-max-delivery"
+                type="number"
+                min="1"
+                placeholder="Optional"
+                value={maxDeliveryDays}
+                onChange={(e) => setMaxDeliveryDays(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-monitor-interval" className="block font-medium text-slate-700 mb-1">
+                Price Monitor Interval (min)
+              </label>
+              <input
+                id="sweep-monitor-interval"
+                type="number"
+                min="15"
+                value={monitorInterval}
+                onChange={(e) => setMonitorInterval(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
               <label htmlFor="sweep-max-rpm" className="block font-medium text-slate-700 mb-1">
-                Rate Limit (req/min)
+                API Rate Limit (req/min)
               </label>
               <input
                 id="sweep-max-rpm"
@@ -633,18 +1650,18 @@ export function AdminProductSweepPanel({
             </div>
           </div>
 
-          {/* Category-specific markup override quick builder */}
+          {/* Category Markup Overrides */}
           <div className="border-t border-slate-100 pt-3 space-y-2">
-            <p className="text-[11px] font-medium text-slate-700">Category Markup Overrides</p>
-            <div className="flex flex-wrap gap-2 text-xs">
+            <p className="text-xs font-medium text-slate-700">Category-Specific Markup Overrides</p>
+            <div className="flex flex-wrap gap-2 text-xs max-w-xl">
               <select
                 aria-label="Category for markup override"
                 value={catOverrideSlug}
                 onChange={(e) => setCatOverrideSlug(e.target.value)}
-                className="flex-1 min-w-[140px] px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                className="flex-1 min-w-[160px] px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
               >
                 <option value="">Select category...</option>
-                {(overview?.categories ?? []).map((cat) => (
+                {canonicalCategories.map((cat) => (
                   <option key={cat.id} value={cat.slug}>
                     {cat.name}
                   </option>
@@ -659,7 +1676,7 @@ export function AdminProductSweepPanel({
                 aria-label="Category override percentage"
                 value={catOverridePct}
                 onChange={(e) => setCatOverridePct(e.target.value)}
-                className="w-20 px-2 py-1.5 border border-slate-300 rounded-lg"
+                className="w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg"
               />
               <button
                 type="button"
@@ -671,9 +1688,9 @@ export function AdminProductSweepPanel({
                   }));
                   setCatOverridePct('');
                 }}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-medium"
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-medium"
               >
-                Add
+                Add Override
               </button>
             </div>
             {Object.keys(catOverrides).length > 0 ? (
@@ -686,7 +1703,6 @@ export function AdminProductSweepPanel({
                     {slug}: {pct}%
                     <button
                       type="button"
-                      aria-label={`Remove ${slug} override`}
                       onClick={() =>
                         setCatOverrides((prev) => {
                           const next = { ...prev };
@@ -712,7 +1728,7 @@ export function AdminProductSweepPanel({
                 onChange={(e) => setRequireFreeRwanda(e.target.checked)}
                 className="rounded border-slate-300 text-emerald-700"
               />
-              Require verified FREE_TO_RWANDA for Auto-Publish
+              Strictly require verified FREE_TO_RWANDA before auto-publishing
             </label>
             <label className="flex items-center gap-2">
               <input
@@ -728,266 +1744,147 @@ export function AdminProductSweepPanel({
           <button
             type="submit"
             disabled={savingConfig}
-            className="w-full px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
+            className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
           >
-            {savingConfig ? 'Saving Policy...' : 'Save Pricing & Publishing Policy'}
+            {savingConfig ? 'Saving...' : 'Save Configuration'}
           </button>
         </form>
-      </div>
+      ) : null}
 
-      {/* Review & Publishing Queue */}
-      <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">
-              Import Review & Publishing Queue ({overview?.items.length ?? 0})
-            </h3>
-            <p className="text-xs text-slate-500">
-              Review supplier base prices, MarketHub +{defaultMarkupInput}% prices, and verified Rwanda shipping eligibility before publishing.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                aria-label="Search swept products"
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search title, SKU, seller..."
-                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-              />
+      {/* TAB 6: Discovery Runs & Audit History */}
+      {activeTab === 'runs' ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+          <h3 className="text-sm font-bold text-[#0f1111]">
+            Autonomous Discovery Run History ({discoveryRuns.length})
+          </h3>
+
+          {discoveryRuns.length === 0 ? (
+            <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+              No autonomous discovery runs have completed yet.
             </div>
-            <select
-              aria-label="Filter by Rwanda shipping status"
-              value={shippingFilter}
-              onChange={(e) => setShippingFilter(e.target.value as '' | RwandaShippingStatus)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="">All Shipping Statuses</option>
-              <option value="FREE_TO_RWANDA">Free Shipping to Rwanda (Verified)</option>
-              <option value="PAID_SHIPPING">Paid Shipping</option>
-              <option value="SHIPPING_UNVERIFIED">Shipping Unverified</option>
-              <option value="SHIPPING_UNAVAILABLE">Shipping Unavailable</option>
-            </select>
-            <select
-              aria-label="Filter by import status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="">All Import Statuses</option>
-              <option value="pending_review">Pending Review</option>
-              <option value="approved">Approved</option>
-              <option value="published">Published</option>
-              <option value="rejected">Rejected</option>
-              <option value="unavailable">Unavailable</option>
-            </select>
-          </div>
-        </div>
-
-        {(overview?.items.length ?? 0) === 0 ? (
-          <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
-            No swept products match the current filter. Paste AliExpress Affiliate or authorized HTTPS feed URLs above to start sweeping.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {(overview?.items ?? []).map((item) => {
-              const badge = SHIPPING_BADGE_MAP[item.rwandaShippingStatus];
-              const sourceHref = safeExternalHref(item.sourceUrl);
-              const busy = actionItemId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className="border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row gap-4 justify-between"
-                >
-                  <div className="flex gap-3.5 min-w-0">
-                    <div className="w-20 h-20 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
-                      {item.imageUrl ? (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Package className="w-6 h-6 text-slate-400" />
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold border rounded ${badge.className}`}
-                        >
-                          <Truck className="w-3 h-3" />
-                          {badge.label}
-                        </span>
-                        <span className="px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded uppercase">
-                          {item.importStatus.replace(/_/g, ' ')}
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          {item.categoryName} · {item.sellerName || item.supplierPlatform}
-                        </span>
-                      </div>
-
-                      <h4 className="text-sm font-semibold text-slate-900 line-clamp-2">
-                        {item.title}
-                      </h4>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
-                        <span className="text-slate-600">
-                          Supplier:{' '}
-                          <strong className="text-slate-900 font-mono">
-                            {formatMoney(item.supplierPrice, item.supplierCurrency, currencies)}
-                          </strong>
-                        </span>
-                        <span className="text-emerald-800">
-                          MarketHub (+{item.markupPercent}%):{' '}
-                          <strong className="font-mono">
-                            {formatMoney(item.displayedPrice, item.displayedCurrency, currencies)}
-                          </strong>
-                        </span>
-                        <span className="text-slate-500">
-                          Shipping:{' '}
-                          {item.rwandaShippingStatus === 'FREE_TO_RWANDA'
-                            ? 'Verified $0.00'
-                            : item.shippingCost !== null
-                              ? `${item.shippingCost} ${item.shippingCurrency}`
-                              : 'Unverified'}
-                        </span>
-                        {item.sku ? <span className="text-slate-500">SKU: {item.sku}</span> : null}
-                      </div>
-
-                      {item.availableSizes.length > 0 || item.availableColors.length > 0 ? (
-                        <p className="text-[11px] text-slate-500">
-                          {item.availableSizes.length > 0 ? `Sizes: ${item.availableSizes.join(', ')} ` : ''}
-                          {item.availableColors.length > 0 ? `· Colors: ${item.availableColors.join(', ')}` : ''}
-                        </p>
-                      ) : null}
-
-                      {item.validationErrors.length > 0 ? (
-                        <p className="text-[11px] text-amber-800">
-                          Notes: {item.validationErrors.join(' ')}
-                        </p>
-                      ) : null}
-
-                      {sourceHref ? (
-                        <a
-                          href={sourceHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] text-emerald-700 hover:text-emerald-800"
-                        >
-                          Original Supplier Listing
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {/* Queue Item Actions */}
-                  <div className="flex flex-wrap lg:flex-col items-start lg:items-end justify-end gap-1.5 shrink-0">
-                    <div className="flex flex-wrap gap-1.5">
-                      {item.importStatus === 'pending_review' ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => runItemAction(item.id, 'approve')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 disabled:opacity-50"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Approve
-                        </button>
-                      ) : null}
-                      {item.importStatus !== 'published' && item.availability !== 'unavailable' ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => runItemAction(item.id, 'publish')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          Publish
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 rounded-lg">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Live
-                        </span>
-                      )}
-                      {item.importStatus !== 'rejected' ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => runItemAction(item.id, 'reject')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-200 disabled:opacity-50"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          Reject
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => openEditModal(item)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
+          ) : (
+            <div className="divide-y divide-slate-100 text-xs">
+              {discoveryRuns.map((run) => (
+                <div key={run.id} className="py-3 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-slate-900">{run.id}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px]">
+                        {run.triggerSource} · worker: {run.workerId}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                          run.status === 'completed'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : run.status === 'rate_limited'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-red-50 text-red-700'
+                        }`}
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => runItemAction(item.id, 'delete')}
-                        aria-label={`Delete ${item.title}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Delete
-                      </button>
+                        {run.status}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-slate-400 tabular-nums">
-                      Checked {formatDateShort(item.lastCheckedAt)}
-                    </span>
+                    <span className="text-slate-500">{formatDateShort(run.startedAt)}</span>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Recent Sweep Jobs */}
-      {(overview?.jobs.length ?? 0) > 0 ? (
-        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-slate-900">Recent Sweep Jobs</h3>
-          <div className="divide-y divide-slate-100 text-xs">
-            {(overview?.jobs ?? []).slice(0, 12).map((job) => (
-              <div key={job.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
-                  <p className="font-mono text-slate-800 truncate">{job.sourceUrl}</p>
-                  <p className="text-slate-500">
-                    Platform: <strong>{job.sourcePlatform}</strong> ({job.sourceType}) · Found: {job.itemsFound} · Imported: {job.itemsImported} · Duplicates: {job.duplicatesDetected} · Free RW: {job.freeRwandaCount}
-                    {job.errorMessage ? ` · ${job.errorMessage}` : ''}
+                  <p className="text-slate-600 tabular-nums">
+                    Categories: {run.categoriesCompleted}/{run.categoriesTotal} · Discovered: {run.discoveredCount} · Free RW: {run.freeRwandaCount} · Rejected Shipping: {run.rejectedShippingCount} · Published: {run.publishedCount} · Exceptions: {run.exceptionCount} · Duplicates: {run.duplicateCount}
                   </p>
+                  {run.errorMessage ? <p className="text-red-700">{run.errorMessage}</p> : null}
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded font-medium shrink-0 self-start ${
-                    job.status === 'completed'
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : job.status === 'awaiting_credentials'
-                        ? 'bg-amber-50 text-amber-800'
-                        : 'bg-red-50 text-red-700'
-                  }`}
-                >
-                  {job.status}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
+
+      {/* Secondary Optional Tool: Manual URL Sweep (Collapsed by default) */}
+      <section className="border border-slate-200 bg-white rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowManualSweep((prev) => !prev)}
+          className="w-full px-5 py-3.5 flex items-center justify-between text-left bg-[#f7f8f8] hover:bg-slate-100 transition-colors"
+        >
+          <div>
+            <span className="text-xs font-bold text-[#0f1111]">
+              Optional Secondary Tool: Manual URL Sweep
+            </span>
+            <p className="text-[11px] text-slate-500">
+              Ad-hoc import for individual AliExpress product URLs or authorized HTTPS partner feeds outside scheduled autonomous discovery.
+            </p>
+          </div>
+          {showManualSweep ? (
+            <ChevronDown className="w-4 h-4 text-slate-600" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-slate-600" />
+          )}
+        </button>
+
+        {showManualSweep ? (
+          <form onSubmit={handleManualUrlSweep} className="p-5 space-y-4 border-t border-slate-200">
+            <div>
+              <label htmlFor="sweep-urls-input" className="block text-xs font-medium text-slate-700 mb-1">
+                Target URLs (HTTPS, one per line)
+              </label>
+              <textarea
+                id="sweep-urls-input"
+                rows={3}
+                value={urlsText}
+                onChange={(e) => setUrlsText(e.target.value)}
+                placeholder="https://www.aliexpress.com/item/1005006888999.html"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="sweep-cat-override" className="block text-xs font-medium text-slate-700 mb-1">
+                  Category Override (Optional)
+                </label>
+                <select
+                  id="sweep-cat-override"
+                  value={categoryOverride}
+                  onChange={(e) => setCategoryOverride(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Auto-detect from source</option>
+                  {canonicalCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="sweep-markup-override" className="block text-xs font-medium text-slate-700 mb-1">
+                  Batch Markup % Override (Optional)
+                </label>
+                <input
+                  id="sweep-markup-override"
+                  type="number"
+                  min="0"
+                  max="500"
+                  step="0.5"
+                  value={markupOverride}
+                  onChange={(e) => setMarkupOverride(e.target.value)}
+                  placeholder={`Default (${defaultMarkupInput}%)`}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={sweepingManual}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {sweepingManual ? 'Sweeping...' : 'Run Manual URL Sweep'}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </section>
 
       {/* Edit Swept Item Accessible Modal */}
       {editingItem ? (
@@ -1004,7 +1901,7 @@ export function AdminProductSweepPanel({
           >
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
               <h3 id="sweep-edit-title" className="text-base font-semibold text-slate-900">
-                Edit Swept Product
+                Edit Discovered Product
               </h3>
               <button
                 ref={editCloseBtnRef}
@@ -1086,7 +1983,7 @@ export function AdminProductSweepPanel({
                     onChange={(e) => setEditCategoryId(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
-                    {(overview?.categories ?? []).map((c) => (
+                    {canonicalCategories.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
@@ -1121,15 +2018,45 @@ export function AdminProductSweepPanel({
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-sw-method" className="block font-medium text-slate-700 mb-1">
+                    Shipping Carrier / Method
+                  </label>
+                  <input
+                    id="edit-sw-method"
+                    value={editMethod}
+                    onChange={(e) => setEditMethod(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-sw-avail" className="block font-medium text-slate-700 mb-1">
+                    Stock Availability
+                  </label>
+                  <select
+                    id="edit-sw-avail"
+                    value={editAvailability}
+                    onChange={(e) => setEditAvailability(e.target.value as AvailabilityStatus)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="in_stock">In Stock</option>
+                    <option value="low_stock">Low Stock</option>
+                    <option value="out_of_stock">Out of Stock</option>
+                    <option value="unavailable">Unavailable</option>
+                  </select>
+                </div>
+              </div>
               <div>
-                <label htmlFor="edit-sw-method" className="block font-medium text-slate-700 mb-1">
-                  Shipping Carrier / Method
+                <label htmlFor="edit-sw-aff" className="block font-medium text-slate-700 mb-1">
+                  Affiliate / Purchase URL (HTTPS)
                 </label>
                 <input
-                  id="edit-sw-method"
-                  value={editMethod}
-                  onChange={(e) => setEditMethod(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  id="edit-sw-aff"
+                  type="url"
+                  value={editAffiliateUrl}
+                  onChange={(e) => setEditAffiliateUrl(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
               <div className="space-y-1.5 pt-1">

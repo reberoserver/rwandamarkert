@@ -515,7 +515,11 @@ export function ProductDetailView({
                     <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
                     <span>
                       {copy.etaLabel}: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> ·{' '}
-                      {formatMoney(activeOfferLanded.shippingFeeDisplay, selectedCurrency, currencies)}
+                      {activeOfferLanded.verifiedFreeToRwanda ? (
+                        <strong className="text-[#007600]">{copy.verifiedFreeShipping}</strong>
+                      ) : (
+                        formatMoney(activeOfferLanded.shippingFeeDisplay, selectedCurrency, currencies)
+                      )}
                     </span>
                   </p>
                   <p className="text-[11px] text-slate-600 tabular-nums">
@@ -563,7 +567,7 @@ export function ProductDetailView({
                   </button>
                 ) : (
                   <a
-                    href={safeExternalHref(activeOffer.productUrl)}
+                    href={safeExternalHref(activeOffer.affiliateUrl || activeOffer.productUrl)}
                     target="_blank"
                     rel="noopener noreferrer sponsored"
                     onClick={() => {

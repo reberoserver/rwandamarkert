@@ -358,6 +358,19 @@ export interface ProductListing {
   clickCount?: number;
   searchAppearances?: number;
   variants?: ProductVariantOption[];
+  freeShippingEligible?: boolean;
+  rwandaShippingStatus?: RwandaShippingStatus;
+  shippingCost?: number | null;
+  shippingCurrency?: CurrencyCode;
+  shippingVerifiedAt?: string;
+  affiliateUrl?: string;
+  supplierPrice?: number;
+  supplierCurrency?: CurrencyCode;
+  markupPercent?: number;
+  estimatedDeliveryMinDays?: number | null;
+  estimatedDeliveryMaxDays?: number | null;
+  sellerRating?: number | null;
+  reviewCount?: number | null;
   lastVerifiedAt: string;
   lastScannedAt: string;
   createdAt: string;
@@ -1523,10 +1536,25 @@ export type SweepSourcePlatform = 'aliexpress' | 'authorized_feed' | 'unsupporte
 
 export type SweepSourceType = 'product' | 'store' | 'category' | 'collection' | 'feed' | 'monitor';
 
+export type DiscoveryEngineStatus = 'RUNNING' | 'PAUSED' | 'NEEDS_CONFIGURATION';
+
+export type DiscoveryRunTrigger = 'scheduler' | 'worker' | 'admin_manual' | 'api_retry';
+
+export type DiscoveryRunStatus =
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'awaiting_credentials'
+  | 'rate_limited'
+  | 'paused';
+
 export type SweepImportStatus =
   | 'pending_review'
   | 'approved'
   | 'rejected'
+  | 'rejected_shipping'
+  | 'exception_review'
   | 'published'
   | 'unavailable';
 
@@ -1539,6 +1567,74 @@ export type SweepJobStatus =
   | 'awaiting_credentials'
   | 'blocked';
 
+export interface RwandaShippingEvidence {
+  destinationCountry: EastAfricaImportCountry;
+  shipsToRwanda: boolean;
+  shippingVerified: boolean;
+  freeShippingEligible: boolean;
+  shippingCost: number | null;
+  shippingCurrency: CurrencyCode;
+  shippingMethod: string;
+  minOrderAmountUsd: number | null;
+  minQuantity: number | null;
+  variantEligible: boolean;
+  estimatedDeliveryMinDays: number | null;
+  estimatedDeliveryMaxDays: number | null;
+  restrictions: string | null;
+  verificationSource: 'aliexpress_shipping_api' | 'authorized_feed' | 'manual_url_check';
+  checkedAt: string;
+  reason: string;
+}
+
+export interface DiscoveryCategoryConfig {
+  id: string;
+  slug: string;
+  name: string;
+  aliexpressCategoryId: string;
+  markethubCategorySlug: string;
+  keywords: string;
+  isEnabled: boolean;
+  sortOrder: number;
+  lastDiscoveredAt: string | null;
+  lastItemCount: number;
+  lastFreeRwandaCount: number;
+}
+
+export interface DiscoveryRunRecord {
+  id: string;
+  workerId: string;
+  triggerSource: DiscoveryRunTrigger;
+  idempotencyKey: string;
+  status: DiscoveryRunStatus;
+  lockExpiresAt: string;
+  categoriesTotal: number;
+  categoriesCompleted: number;
+  discoveredCount: number;
+  freeRwandaCount: number;
+  rejectedShippingCount: number;
+  importedCount: number;
+  publishedCount: number;
+  updatedCount: number;
+  unavailableCount: number;
+  exceptionCount: number;
+  duplicateCount: number;
+  failedCount: number;
+  errorMessage: string | null;
+  logs: SweepJobLogEntry[];
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ClassificationResult {
+  categoryId: string;
+  categorySlug: string;
+  categoryName: string;
+  confidence: number;
+  method: 'supplier_mapping' | 'exact_taxonomy' | 'deterministic_rules' | 'gemini_ai' | 'uncertain';
+  reason: string;
+  uncertain: boolean;
+}
+
 export interface SweepConfig {
   defaultMarkupPercent: number;
   roundingMode: SweepRoundingMode;
@@ -1547,6 +1643,21 @@ export interface SweepConfig {
   autoPublishRequireFreeRwanda: boolean;
   monitorIntervalMinutes: number;
   maxRequestsPerMinute: number;
+  engineStatus: DiscoveryEngineStatus;
+  discoveryIntervalMinutes: number;
+  productsPerRun: number;
+  destinationCountry: EastAfricaImportCountry;
+  minSupplierPriceUsd: number | null;
+  maxSupplierPriceUsd: number | null;
+  minSellerRating: number | null;
+  minReviewCount: number | null;
+  maxDeliveryDays: number | null;
+  lastDiscoveryAt: string | null;
+  nextDiscoveryAt: string | null;
+  lastDiscoveryError: string | null;
+  apiQuotaRemaining: number | null;
+  apiQuotaResetAt: string | null;
+  schedulerHeartbeatAt: string | null;
   updatedBy: string;
   updatedAt: string;
 }
@@ -1583,6 +1694,8 @@ export interface SweepJob {
 export interface SweepImportedProduct {
   id: string;
   sweepJobId: string;
+  discoveryRunId?: string | null;
+  discoveryCategorySlug?: string | null;
   supplierId: string;
   supplierPlatform: SweepSourcePlatform;
   supplierProductId: string;
@@ -1608,6 +1721,7 @@ export interface SweepImportedProduct {
   roundingRule: SweepRoundingMode;
   sellerName: string | null;
   sellerRating: number | null;
+  reviewCount?: number | null;
   sourceUrl: string;
   affiliateUrl: string;
   availability: AvailabilityStatus;
@@ -1624,12 +1738,20 @@ export interface SweepImportedProduct {
   deliveryRestrictions: string | null;
   estimatedDeliveryMinDays: number | null;
   estimatedDeliveryMaxDays: number | null;
+  shippingEvidence?: RwandaShippingEvidence | null;
   importStatus: SweepImportStatus;
   isPublished: boolean;
   isDuplicate: boolean;
   duplicateOfId: string | null;
   validationErrors: string[];
   failureReason: string | null;
+  rejectionReason?: string | null;
+  exceptionReason?: string | null;
+  candidateMatchProductId?: string | null;
+  matchConfidence?: number | null;
+  classificationConfidence?: number | null;
+  markethubProductId?: string | null;
+  markethubListingId?: string | null;
   lastCheckedAt: string;
   publishedProductId: string | null;
   createdAt: string;
@@ -1663,9 +1785,14 @@ export interface SweepMonitorAlert {
 
 export interface SweepAnalyticsSummary {
   totalSwept: number;
+  discoveredTotal: number;
   successfullyImported: number;
   awaitingApproval: number;
+  exceptionReviewCount: number;
+  rejectedShippingCount: number;
   published: number;
+  updatedCount: number;
+  unavailableCount: number;
   duplicatesDetected: number;
   freeToRwandaCount: number;
   paidShippingCount: number;
@@ -1676,6 +1803,20 @@ export interface SweepAnalyticsSummary {
   averageDisplayedPriceUsd: number;
   totalTheoreticalMarkupUsd: number;
   theoreticalMarkupDisclaimer: string;
+}
+
+export interface AutonomousDiscoveryOverview {
+  config: SweepConfig;
+  analytics: SweepAnalyticsSummary;
+  discoveryCategories: DiscoveryCategoryConfig[];
+  discoveryRuns: DiscoveryRunRecord[];
+  jobs: SweepJob[];
+  items: SweepImportedProduct[];
+  alerts: SweepMonitorAlert[];
+  history: SweepPriceHistoryEntry[];
+  credentialStatus: InternationalSupplierCredentialStatus;
+  categories: Category[];
+  marketplaceProducts: Array<{ id: string; name: string; brand: string; categoryId: string }>;
 }
 
 

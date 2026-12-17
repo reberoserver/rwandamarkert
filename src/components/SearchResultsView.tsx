@@ -16,7 +16,13 @@ import type {
   DeliveryDestination,
 } from '../../shared/types.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
-import { convertAmount, estimateLandedCostClient, formatMoney, getCountryName } from '../utils/format.ts';
+import {
+  convertAmount,
+  estimateLandedCostClient,
+  extractProductCardTelemetry,
+  formatMoney,
+  getCountryName,
+} from '../utils/format.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { useDialogFocus } from '../utils/useDialogFocus.ts';
 import { ProductCard } from './ProductCard.tsx';
@@ -226,7 +232,8 @@ export function SearchResultsView({
       }
 
       if (ratingFilter === '4plus') {
-        return false;
+        const hasFourPlus = item.listings.some((l) => l.sellerRating != null && l.sellerRating >= 4);
+        if (!hasFourPlus) return false;
       }
 
       return true;
@@ -803,45 +810,59 @@ export function SearchResultsView({
             </div>
           ) : viewMode === 'grid' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-              {pageItems.map((item) => (
-                <ProductCard
-                  key={item.product.id}
-                  layout="grid"
-                  language={language}
-                  product={item.product}
-                  listings={item.listings}
-                  analytics={item.analytics}
-                  selectedCurrency={selectedCurrency}
-                  selectedCountry={selectedCountry}
-                  currencies={currencies}
-                  isFavorited={favoriteIds.includes(item.product.id)}
-                  isCompared={compareIds.includes(item.product.id)}
-                  onSelectProduct={onSelectProduct}
-                  onToggleFavorite={onToggleFavorite}
-                  onToggleCompare={onToggleCompare}
-                />
-              ))}
+              {pageItems.map((item) => {
+                const cardMeta = extractProductCardTelemetry(item.listings, language);
+                return (
+                  <ProductCard
+                    key={item.product.id}
+                    layout="grid"
+                    language={language}
+                    product={item.product}
+                    listings={item.listings}
+                    analytics={item.analytics}
+                    selectedCurrency={selectedCurrency}
+                    selectedCountry={selectedCountry}
+                    currencies={currencies}
+                    freeShippingVerified={cardMeta.freeShippingVerified}
+                    deliveryLabel={cardMeta.deliveryLabel}
+                    genuineRating={cardMeta.genuineRating}
+                    genuineReviewCount={cardMeta.genuineReviewCount}
+                    isFavorited={favoriteIds.includes(item.product.id)}
+                    isCompared={compareIds.includes(item.product.id)}
+                    onSelectProduct={onSelectProduct}
+                    onToggleFavorite={onToggleFavorite}
+                    onToggleCompare={onToggleCompare}
+                  />
+                );
+              })}
             </div>
           ) : (
             <div className="space-y-3">
-              {pageItems.map((item) => (
-                <ProductCard
-                  key={item.product.id}
-                  layout="list"
-                  language={language}
-                  product={item.product}
-                  listings={item.listings}
-                  analytics={item.analytics}
-                  selectedCurrency={selectedCurrency}
-                  selectedCountry={selectedCountry}
-                  currencies={currencies}
-                  isFavorited={favoriteIds.includes(item.product.id)}
-                  isCompared={compareIds.includes(item.product.id)}
-                  onSelectProduct={onSelectProduct}
-                  onToggleFavorite={onToggleFavorite}
-                  onToggleCompare={onToggleCompare}
-                />
-              ))}
+              {pageItems.map((item) => {
+                const cardMeta = extractProductCardTelemetry(item.listings, language);
+                return (
+                  <ProductCard
+                    key={item.product.id}
+                    layout="list"
+                    language={language}
+                    product={item.product}
+                    listings={item.listings}
+                    analytics={item.analytics}
+                    selectedCurrency={selectedCurrency}
+                    selectedCountry={selectedCountry}
+                    currencies={currencies}
+                    freeShippingVerified={cardMeta.freeShippingVerified}
+                    deliveryLabel={cardMeta.deliveryLabel}
+                    genuineRating={cardMeta.genuineRating}
+                    genuineReviewCount={cardMeta.genuineReviewCount}
+                    isFavorited={favoriteIds.includes(item.product.id)}
+                    isCompared={compareIds.includes(item.product.id)}
+                    onSelectProduct={onSelectProduct}
+                    onToggleFavorite={onToggleFavorite}
+                    onToggleCompare={onToggleCompare}
+                  />
+                );
+              })}
             </div>
           )}
 

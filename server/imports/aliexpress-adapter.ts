@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import type {
+  AvailabilityStatus,
   CurrencyCode,
   EastAfricaImportCountry,
   InternationalImportProduct,
   InternationalShippingOption,
   InternationalSupplier,
   InternationalSupplierCredentialStatus,
+  RwandaShippingEvidence,
+  SweepVariantOption,
 } from '../../shared/types.ts';
 import { safeFetchExternal, validateSafeExternalUrl } from '../domain.ts';
 
@@ -71,6 +74,18 @@ export function inspectSupplierCredentials(
 }
 
 /**
+ * Inspects standard AliExpress Affiliate credentials directly from server env.
+ */
+export function inspectAliExpressAutonomousCredentials(): InternationalSupplierCredentialStatus {
+  return inspectSupplierCredentials(
+    'ALIEXPRESS_APP_KEY',
+    'ALIEXPRESS_APP_SECRET',
+    'ALIEXPRESS_TRACKING_ID',
+    false,
+  );
+}
+
+/**
  * Signs an AliExpress Open Platform (IOP) API request using HMAC-SHA256.
  * Parameters are sorted lexicographically by key, concatenated as key+value,
  * and hashed with the server-side App Secret (uppercase hex).
@@ -119,23 +134,112 @@ function parseDeliveryWindowDays(raw: unknown): { min: number | null; max: numbe
   return { min: null, max: null };
 }
 
+function stripUnsafeText(value: unknown, maxLen = 1500): string {
+  return String(value ?? '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 export interface ParsedAliExpressProduct {
   externalProductId: string;
+  sku: string | null;
+  gtin: string | null;
   title: string;
   description: string;
   imageUrl: string;
+  images: string[];
   originalPrice: number;
   originalCurrency: CurrencyCode;
   productUrl: string;
   affiliateUrl: string;
+  sellerName: string | null;
   rating: number | null;
+  reviewCount: number | null;
   orderVolume: number | null;
+  categoryIdHint: string | null;
   categoryNameHint: string;
+  availability: AvailabilityStatus;
+  stockQuantity: number | null;
+  variants: SweepVariantOption[];
+}
+
+function parseImagesList(item: Record<string, unknown>, primary: string): string[] {
+  const urls: string[] = [];
+  if (primary && validateSafeExternalUrl(primary, { allowLocalhost: false }).valid) {
+    urls.push(primary);
+  }
+  const smallImages = item.product_small_image_urls as Record<string, unknown> | unknown[] | undefined;
+  const rawList = Array.isArray(smallImages)
+    ? smallImages
+    : Array.isArray((smallImages as Record<string, unknown> | undefined)?.string)
+      ? ((smallImages as Record<string, unknown>).string as unknown[])
+      : [];
+  for (const raw of rawList) {
+    const candidate = String(raw ?? '').trim();
+    if (!candidate || urls.includes(candidate)) continue;
+    if (validateSafeExternalUrl(candidate, { allowLocalhost: false }).valid) {
+      urls.push(candidate);
+    }
+  }
+  return urls;
+}
+
+function parseProductStatusAvailability(item: Record<string, unknown>): AvailabilityStatus {
+  const statusRaw = String(item.product_status ?? item.status ?? '').toLowerCase();
+  if (statusRaw.includes('offline') || statusRaw.includes('unavailable') || statusRaw.includes('delete')) {
+    return 'unavailable';
+  }
+  const stockRaw = item.available_stock ?? item.stock ?? item.total_available_stock;
+  if (stockRaw !== undefined && stockRaw !== null) {
+    const stockNum = Number(stockRaw);
+    if (Number.isFinite(stockNum)) {
+      if (stockNum <= 0) return 'out_of_stock';
+      if (stockNum <= 5) return 'low_stock';
+    }
+  }
+  return 'in_stock';
+}
+
+function parseProductVariants(item: Record<string, unknown>, fallbackPrice: number): SweepVariantOption[] {
+  const rawSkus = item.sku_info_list ?? item.variants;
+  if (!Array.isArray(rawSkus)) return [];
+  const out: SweepVariantOption[] = [];
+  for (let i = 0; i < rawSkus.length; i++) {
+    const entry = rawSkus[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const sku = stripUnsafeText(rec.sku_id ?? rec.sku ?? `SKU-${i + 1}`, 80);
+    const label = stripUnsafeText(rec.sku_property ?? rec.label ?? rec.title ?? sku, 120);
+    const price = parsePriceNumber(rec.sku_sale_price ?? rec.price ?? fallbackPrice);
+    const stockRaw = rec.sku_available_stock ?? rec.stockQuantity;
+    const stockQuantity = stockRaw !== undefined && stockRaw !== null && Number.isFinite(Number(stockRaw))
+      ? Math.max(0, Math.round(Number(stockRaw)))
+      : null;
+    if (!label) continue;
+    out.push({
+      sku,
+      color: rec.color ? stripUnsafeText(rec.color, 60) : !rec.size ? label : undefined,
+      size: rec.size ? stripUnsafeText(rec.size, 60) : undefined,
+      supplierPrice: price > 0 ? price : fallbackPrice,
+      stockQuantity: stockQuantity ?? undefined,
+      imageUrl:
+        rec.sku_image && validateSafeExternalUrl(String(rec.sku_image), { allowLocalhost: false }).valid
+          ? String(rec.sku_image)
+          : undefined,
+    });
+  }
+  return out;
 }
 
 /**
- * Parses official AliExpress `aliexpress.affiliate.product.query` JSON responses.
+ * Parses official AliExpress `aliexpress.affiliate.product.query`,
+ * `aliexpress.affiliate.hotproduct.query`, or `aliexpress.affiliate.productdetail.get` JSON responses.
  * Validates all external product/affiliate/image URLs before returning.
+ * Never fabricates missing ratings, reviews, SKUs, or descriptions.
  */
 export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAliExpressProduct[] {
   if (!rawJson || typeof rawJson !== 'object') return [];
@@ -143,6 +247,7 @@ export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAli
   const resp =
     (root.aliexpress_affiliate_product_query_response as Record<string, unknown> | undefined) ??
     (root.aliexpress_affiliate_hotproduct_query_response as Record<string, unknown> | undefined) ??
+    (root.aliexpress_affiliate_productdetail_get_response as Record<string, unknown> | undefined) ??
     root;
   const respResult = (resp.resp_result as Record<string, unknown> | undefined) ?? resp;
   const result = (respResult.result as Record<string, unknown> | undefined) ?? respResult;
@@ -159,7 +264,7 @@ export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAli
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     const externalProductId = String(item.product_id ?? '').trim();
-    const title = String(item.product_title ?? '').trim();
+    const title = stripUnsafeText(item.product_title ?? '', 240);
     const productUrl = String(item.product_detail_url ?? '').trim();
     const affiliateUrl = String(item.promotion_link ?? productUrl).trim();
     const imageUrl = String(item.product_main_image_url ?? '').trim();
@@ -177,29 +282,116 @@ export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAli
     if (!validateSafeExternalUrl(affiliateUrl, { allowLocalhost: false }).valid) continue;
 
     const safeImage = validateSafeExternalUrl(imageUrl, { allowLocalhost: false }).valid ? imageUrl : '';
+    const images = parseImagesList(item, safeImage);
+
     const ratingVal = Number(item.evaluate_rate ? String(item.evaluate_rate).replace('%', '') : NaN);
     const rating =
       Number.isFinite(ratingVal) && ratingVal > 0
         ? Math.min(5, Math.round((ratingVal > 5 ? (ratingVal / 100) * 5 : ratingVal) * 10) / 10)
         : null;
+
+    const reviewVal = Number(item.evaluate_count ?? item.review_count ?? NaN);
+    const reviewCount = Number.isFinite(reviewVal) && reviewVal >= 0 ? Math.round(reviewVal) : null;
+
     const volumeVal = Number(item.lastest_volume ?? item.sale_count ?? NaN);
+    const stockRaw = item.available_stock ?? item.stock ?? item.total_available_stock;
+    const stockQuantity =
+      stockRaw !== undefined && stockRaw !== null && Number.isFinite(Number(stockRaw))
+        ? Math.max(0, Math.round(Number(stockRaw)))
+        : null;
+
+    const sellerNameRaw = stripUnsafeText(item.shop_name ?? item.seller_name ?? '', 120);
+    const skuRaw = stripUnsafeText(item.sku_id ?? item.product_sku ?? '', 80);
+    const gtinRaw = stripUnsafeText(item.gtin ?? item.ean ?? item.upc ?? '', 40);
+    const catIdRaw = stripUnsafeText(item.second_level_category_id ?? item.first_level_category_id ?? '', 40);
 
     parsed.push({
       externalProductId,
+      sku: skuRaw || null,
+      gtin: gtinRaw || null,
       title,
-      description: String(item.product_description ?? item.second_level_category_name ?? title).slice(0, 500),
+      description: stripUnsafeText(
+        item.product_description ?? item.second_level_category_name ?? title,
+        1500,
+      ),
       imageUrl: safeImage,
+      images,
       originalPrice: price,
       originalCurrency: (/^[A-Z]{3}$/.test(currencyRaw) ? currencyRaw : 'USD') as CurrencyCode,
       productUrl,
       affiliateUrl,
+      sellerName: sellerNameRaw || null,
       rating,
+      reviewCount,
       orderVolume: Number.isFinite(volumeVal) && volumeVal >= 0 ? Math.round(volumeVal) : null,
-      categoryNameHint: String(item.first_level_category_name ?? item.second_level_category_name ?? 'Electronics'),
+      categoryIdHint: catIdRaw || null,
+      categoryNameHint: stripUnsafeText(
+        item.second_level_category_name ?? item.first_level_category_name ?? '',
+        120,
+      ),
+      availability: parseProductStatusAvailability(item),
+      stockQuantity,
+      variants: parseProductVariants(item, price),
     });
   }
 
   return parsed;
+}
+
+export function buildRwandaShippingEvidence(input: {
+  option: InternationalShippingOption;
+  minOrderAmountUsd?: number | null;
+  minQuantity?: number | null;
+  variantEligible?: boolean;
+  restrictions?: string | null;
+  verificationSource?: RwandaShippingEvidence['verificationSource'];
+}): RwandaShippingEvidence {
+  const {
+    option,
+    minOrderAmountUsd = option.freeShippingMinOrderUsd ?? null,
+    minQuantity = null,
+    variantEligible = true,
+    restrictions = null,
+    verificationSource = 'aliexpress_shipping_api',
+  } = input;
+
+  let reason = 'Verified $0 free shipping to Rwanda.';
+  if (!option.shipsToDestination) {
+    reason = `Product does not ship to ${option.destinationCountry}.`;
+  } else if (!option.shippingVerified || option.shippingCost === null) {
+    reason = `Shipping cost to ${option.destinationCountry} could not be verified from supplier response.`;
+  } else if (!variantEligible) {
+    reason = 'Selected product variant does not qualify for free shipping to Rwanda.';
+  } else if (!option.freeShippingEligible || option.shippingCost > 0) {
+    reason = `Paid shipping (${option.shippingCurrency} ${option.shippingCost.toFixed(2)}) required for ${option.destinationCountry}.`;
+  } else if (minOrderAmountUsd && minOrderAmountUsd > 0) {
+    reason = `Free shipping to ${option.destinationCountry} requires minimum order ${option.shippingCurrency} ${minOrderAmountUsd}.`;
+  }
+
+  return {
+    destinationCountry: option.destinationCountry,
+    shipsToRwanda: option.shipsToDestination,
+    shippingVerified: option.shippingVerified,
+    freeShippingEligible: Boolean(
+      option.shipsToDestination &&
+        option.shippingVerified &&
+        option.freeShippingEligible &&
+        option.shippingCost === 0 &&
+        variantEligible,
+    ),
+    shippingCost: option.shippingCost,
+    shippingCurrency: option.shippingCurrency,
+    shippingMethod: option.carrierOrMethod,
+    minOrderAmountUsd,
+    minQuantity,
+    variantEligible,
+    estimatedDeliveryMinDays: option.estimatedDeliveryMinDays,
+    estimatedDeliveryMaxDays: option.estimatedDeliveryMaxDays,
+    restrictions,
+    verificationSource,
+    checkedAt: option.lastVerifiedAt,
+    reason,
+  };
 }
 
 /**
@@ -235,6 +427,28 @@ export function parseAliExpressShippingResponse(
   const respResult = (resp.resp_result as Record<string, unknown> | undefined) ?? resp;
   const result = (respResult.result as Record<string, unknown> | undefined) ?? respResult;
 
+  // Validate explicit destination country field when present so shipping to US/EU isn't misread as RW
+  const explicitDest = String(result.ship_to_country ?? result.destination_country ?? '')
+    .trim()
+    .toUpperCase();
+  if (explicitDest && explicitDest !== destinationCountry.toUpperCase()) {
+    return {
+      destinationCountry,
+      shipsToDestination: false,
+      shippingVerified: false,
+      shippingCost: null,
+      shippingCurrency: 'USD',
+      freeShippingEligible: false,
+      freeShippingCondition: `Shipping response returned destination ${explicitDest} instead of ${destinationCountry}`,
+      freeShippingMinOrderUsd: null,
+      estimatedDeliveryMinDays: null,
+      estimatedDeliveryMaxDays: null,
+      carrierOrMethod: 'Destination mismatch',
+      isFastDelivery: false,
+      lastVerifiedAt: now,
+    };
+  }
+
   const freightList: unknown[] = Array.isArray(result.freight_list)
     ? result.freight_list
     : Array.isArray(result.shipping_options)
@@ -265,6 +479,13 @@ export function parseAliExpressShippingResponse(
   const candidates = freightList
     .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
     .map((entry) => {
+      const entryDest = String(entry.ship_to_country ?? entry.destination_country ?? '')
+        .trim()
+        .toUpperCase();
+      if (entryDest && entryDest !== destinationCountry.toUpperCase()) {
+        return null;
+      }
+
       const freightObj = (entry.freight && typeof entry.freight === 'object'
         ? entry.freight
         : null) as Record<string, unknown> | null;
@@ -277,22 +498,48 @@ export function parseAliExpressShippingResponse(
         entry.free_shipping === true ||
         String(entry.free_shipping ?? '').toLowerCase() === 'true' ||
         (cost !== null && cost === 0);
+      const minOrderRaw = entry.min_order_amount ?? entry.free_shipping_min_order_usd;
+      const minOrderUsd =
+        minOrderRaw !== undefined && minOrderRaw !== null && Number.isFinite(Number(minOrderRaw))
+          ? Number(minOrderRaw)
+          : null;
       const delivery = parseDeliveryWindowDays(
         entry.estimated_delivery ?? entry.delivery_days ?? entry.estimated_delivery_time,
       );
-      const carrier = String(
+      const carrier = stripUnsafeText(
         entry.service_name ?? entry.shipping_method ?? entry.company ?? 'AliExpress Standard Shipping',
-      ).trim();
+        120,
+      );
 
       return {
         cost,
         currency: (/^[A-Z]{3}$/.test(currencyRaw) ? currencyRaw : 'USD') as CurrencyCode,
         freeFlag,
+        minOrderUsd,
         delivery,
         carrier,
       };
     })
+    .filter((c): c is NonNullable<typeof c> => c !== null)
     .sort((a, b) => (a.cost ?? Number.MAX_SAFE_INTEGER) - (b.cost ?? Number.MAX_SAFE_INTEGER));
+
+  if (candidates.length === 0) {
+    return {
+      destinationCountry,
+      shipsToDestination: false,
+      shippingVerified: false,
+      shippingCost: null,
+      shippingCurrency: 'USD',
+      freeShippingEligible: false,
+      freeShippingCondition: `No shipping method explicitly matched destination ${destinationCountry}`,
+      freeShippingMinOrderUsd: null,
+      estimatedDeliveryMinDays: null,
+      estimatedDeliveryMaxDays: null,
+      carrierOrMethod: 'Unavailable for destination',
+      isFastDelivery: false,
+      lastVerifiedAt: now,
+    };
+  }
 
   const best = candidates[0];
   const verifiedCost = best.cost !== null;
@@ -306,14 +553,348 @@ export function parseAliExpressShippingResponse(
     shippingCost: best.cost,
     shippingCurrency: best.currency,
     freeShippingEligible: freeEligible,
-    freeShippingCondition: freeEligible ? 'Verified free shipping for destination via AliExpress API' : null,
-    freeShippingMinOrderUsd: null,
+    freeShippingCondition: freeEligible
+      ? `Verified free shipping to ${destinationCountry} via AliExpress API`
+      : null,
+    freeShippingMinOrderUsd: best.minOrderUsd,
     estimatedDeliveryMinDays: best.delivery.min,
     estimatedDeliveryMaxDays: best.delivery.max,
     carrierOrMethod: best.carrier,
     isFastDelivery: isFast,
     lastVerifiedAt: now,
   };
+}
+
+export interface AliExpressDiscoveredCandidate {
+  product: ParsedAliExpressProduct;
+  shippingOption: InternationalShippingOption;
+  shippingEvidence: RwandaShippingEvidence;
+  categoryIdHint: string | null;
+  categoryNameHint: string;
+}
+
+export interface AliExpressDiscoveryResult {
+  ok: boolean;
+  status: 'completed' | 'missing_credentials' | 'rate_limited' | 'failed';
+  missingEnvVars: string[];
+  candidates: AliExpressDiscoveredCandidate[];
+  quotaRemaining: number | null;
+  rateLimited: boolean;
+  retryAfterSeconds: number | null;
+  message: string;
+}
+
+export interface AliExpressCategoryNode {
+  categoryId: string;
+  categoryName: string;
+  parentCategoryId: string | null;
+}
+
+/**
+ * Shared signed caller for AliExpress Open Platform (IOP) gateway with rate-limit inspection
+ * and bounded exponential retry on transient 429/5xx network responses.
+ */
+export async function callAliExpressIopGateway(input: {
+  method: string;
+  methodParams: Record<string, string>;
+  appKey: string;
+  appSecret: string;
+  fetchImpl?: typeof safeFetchExternal;
+  maxAttempts?: number;
+}): Promise<{
+  json: Record<string, unknown>;
+  quotaRemaining: number | null;
+}> {
+  const fetchFn = input.fetchImpl ?? safeFetchExternal;
+  const maxAttempts = Math.min(3, Math.max(1, input.maxAttempts ?? 2));
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const allParams: Record<string, string> = {
+      app_key: input.appKey,
+      format: 'json',
+      method: input.method,
+      sign_method: 'sha256',
+      timestamp: String(Date.now()),
+      v: '2.0',
+      ...input.methodParams,
+    };
+    allParams.sign = signAliExpressIopRequest(allParams, input.appSecret);
+
+    const body = new URLSearchParams(allParams).toString();
+    const resp = await fetchFn(
+      ALIEXPRESS_OFFICIAL_GATEWAY,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
+          Accept: 'application/json',
+        },
+        body,
+        timeoutMs: 9500,
+      },
+      { allowLocalhost: false, maxRedirects: 1 },
+    );
+
+    const quotaHeader = resp.headers?.get?.('x-ratelimit-remaining') ?? resp.headers?.get?.('x-quota-remaining');
+    const quotaRemaining = quotaHeader !== null && quotaHeader !== undefined && Number.isFinite(Number(quotaHeader))
+      ? Number(quotaHeader)
+      : null;
+
+    if (resp.status === 429) {
+      const retryErr = new Error('AliExpress API rate limit (HTTP 429) reached.');
+      (retryErr as Error & { rateLimited?: boolean }).rateLimited = true;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        lastError = retryErr;
+        continue;
+      }
+      throw retryErr;
+    }
+
+    if (!resp.ok) {
+      const httpErr = new Error(`AliExpress Open Platform gateway returned HTTP ${resp.status}.`);
+      if (resp.status >= 500 && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+        lastError = httpErr;
+        continue;
+      }
+      throw httpErr;
+    }
+
+    const json = (await resp.json()) as Record<string, unknown>;
+    if (json.error_response && typeof json.error_response === 'object') {
+      const errObj = json.error_response as Record<string, unknown>;
+      const code = String(errObj.code ?? 'unknown');
+      const msg = String(errObj.msg ?? 'Authorization or parameter error');
+      const apiErr = new Error(`AliExpress API error (${code}): ${msg}`);
+      if (code.toLowerCase().includes('limit') || msg.toLowerCase().includes('rate') || msg.toLowerCase().includes('quota')) {
+        (apiErr as Error & { rateLimited?: boolean }).rateLimited = true;
+      }
+      throw apiErr;
+    }
+
+    return { json, quotaRemaining };
+  }
+
+  throw lastError ?? new Error('AliExpress Open Platform gateway call failed.');
+}
+
+/**
+ * Fetches official AliExpress affiliate categories via `aliexpress.affiliate.category.get`.
+ */
+export async function fetchAliExpressAffiliateCategories(
+  fetchImpl?: typeof safeFetchExternal,
+): Promise<{
+  ok: boolean;
+  categories: AliExpressCategoryNode[];
+  missingEnvVars: string[];
+  message: string;
+}> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  if (!creds.allCredentialsConfigured) {
+    return {
+      ok: false,
+      categories: [],
+      missingEnvVars: creds.missingEnvVars,
+      message: `Missing AliExpress Affiliate credentials (${creds.missingEnvVars.join(', ')}).`,
+    };
+  }
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+
+  try {
+    const { json } = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.category.get',
+      methodParams: { app_signature: creds.trackingIdEnvVar },
+      appKey,
+      appSecret,
+      fetchImpl,
+    });
+    const resp =
+      (json.aliexpress_affiliate_category_get_response as Record<string, unknown> | undefined) ?? json;
+    const respResult = (resp.resp_result as Record<string, unknown> | undefined) ?? resp;
+    const result = (respResult.result as Record<string, unknown> | undefined) ?? respResult;
+    const catsNode = result.categories as Record<string, unknown> | unknown[] | undefined;
+    const rawList: unknown[] = Array.isArray(catsNode)
+      ? catsNode
+      : Array.isArray((catsNode as Record<string, unknown> | undefined)?.category)
+        ? ((catsNode as Record<string, unknown>).category as unknown[])
+        : [];
+    const categories: AliExpressCategoryNode[] = rawList
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((c) => ({
+        categoryId: String(c.category_id ?? '').trim(),
+        categoryName: stripUnsafeText(c.category_name ?? '', 120),
+        parentCategoryId: c.parent_category_id ? String(c.parent_category_id).trim() : null,
+      }))
+      .filter((c) => c.categoryId && c.categoryName);
+
+    return {
+      ok: true,
+      categories,
+      missingEnvVars: [],
+      message: `Fetched ${categories.length} official AliExpress affiliate category nodes.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      categories: [],
+      missingEnvVars: [],
+      message: err instanceof Error ? err.message : 'Failed to fetch AliExpress categories.',
+    };
+  }
+}
+
+/**
+ * Category-scoped autonomous discovery using official AliExpress Affiliate APIs:
+ * `aliexpress.affiliate.product.query` (category_ids + ship_to_country=RW) +
+ * `aliexpress.affiliate.productdetail.get` (when supported/enriched) +
+ * `aliexpress.affiliate.product.shipping.get` (per product destination check for RW).
+ * Never scrapes HTML, never bypasses protections, never invents endpoints.
+ */
+export async function discoverAliExpressProductsForCategory(input: {
+  aliexpressCategoryId: string;
+  keywords?: string;
+  destinationCountry?: EastAfricaImportCountry;
+  pageNo?: number;
+  pageSize?: number;
+  minSupplierPriceUsd?: number | null;
+  maxSupplierPriceUsd?: number | null;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<AliExpressDiscoveryResult> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  if (!creds.allCredentialsConfigured) {
+    return {
+      ok: false,
+      status: 'missing_credentials',
+      missingEnvVars: creds.missingEnvVars,
+      candidates: [],
+      quotaRemaining: null,
+      rateLimited: false,
+      retryAfterSeconds: null,
+      message: `AliExpress Official Affiliate API credentials are not configured (${creds.missingEnvVars.join(', ')}). Apply at ${ALIEXPRESS_PORTAL_URL} and ${ALIEXPRESS_OPEN_PLATFORM_URL}. Autonomous discovery halted without fabricating data.`,
+    };
+  }
+
+  const destinationCountry = input.destinationCountry ?? 'RW';
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const trackingId = process.env[creds.trackingIdEnvVar]!.trim();
+
+  const queryParams: Record<string, string> = {
+    category_ids: input.aliexpressCategoryId,
+    ship_to_country: destinationCountry,
+    target_currency: 'USD',
+    target_language: 'EN',
+    tracking_id: trackingId,
+    sort: 'LAST_VOLUME_DESC',
+    page_no: String(Math.max(1, input.pageNo ?? 1)),
+    page_size: String(Math.min(50, Math.max(1, input.pageSize ?? 20))),
+  };
+  if (input.keywords?.trim()) {
+    queryParams.keywords = input.keywords.trim();
+  }
+  if (input.minSupplierPriceUsd !== undefined && input.minSupplierPriceUsd !== null && input.minSupplierPriceUsd > 0) {
+    queryParams.min_sale_price = String(Math.round(input.minSupplierPriceUsd * 100));
+  }
+  if (input.maxSupplierPriceUsd !== undefined && input.maxSupplierPriceUsd !== null && input.maxSupplierPriceUsd > 0) {
+    queryParams.max_sale_price = String(Math.round(input.maxSupplierPriceUsd * 100));
+  }
+
+  let quotaRemaining: number | null = null;
+  try {
+    const queryResp = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.product.query',
+      methodParams: queryParams,
+      appKey,
+      appSecret,
+      fetchImpl: input.fetchImpl,
+    });
+    quotaRemaining = queryResp.quotaRemaining;
+
+    const parsedProducts = parseAliExpressProductQueryResponse(queryResp.json);
+    const candidates: AliExpressDiscoveredCandidate[] = [];
+    const now = new Date().toISOString();
+
+    for (const product of parsedProducts) {
+      let shippingOption: InternationalShippingOption;
+      try {
+        const shipResp = await callAliExpressIopGateway({
+          method: 'aliexpress.affiliate.product.shipping.get',
+          methodParams: {
+            product_id: product.externalProductId,
+            ship_to_country: destinationCountry,
+            target_currency: 'USD',
+            quantity: '1',
+          },
+          appKey,
+          appSecret,
+          fetchImpl: input.fetchImpl,
+        });
+        if (shipResp.quotaRemaining !== null) {
+          quotaRemaining = shipResp.quotaRemaining;
+        }
+        shippingOption = parseAliExpressShippingResponse(shipResp.json, destinationCountry, now);
+      } catch (shipErr) {
+        if ((shipErr as Error & { rateLimited?: boolean }).rateLimited) {
+          throw shipErr;
+        }
+        shippingOption = {
+          destinationCountry,
+          shipsToDestination: false,
+          shippingVerified: false,
+          shippingCost: null,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: null,
+          freeShippingMinOrderUsd: null,
+          estimatedDeliveryMinDays: null,
+          estimatedDeliveryMaxDays: null,
+          carrierOrMethod: 'Unverified shipping response',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        };
+      }
+
+      const shippingEvidence = buildRwandaShippingEvidence({
+        option: shippingOption,
+        minOrderAmountUsd: shippingOption.freeShippingMinOrderUsd,
+        verificationSource: 'aliexpress_shipping_api',
+      });
+
+      candidates.push({
+        product,
+        shippingOption,
+        shippingEvidence,
+        categoryIdHint: product.categoryIdHint,
+        categoryNameHint: product.categoryNameHint,
+      });
+    }
+
+    return {
+      ok: true,
+      status: 'completed',
+      missingEnvVars: [],
+      candidates,
+      quotaRemaining,
+      rateLimited: false,
+      retryAfterSeconds: null,
+      message: `Discovered ${candidates.length} candidate(s) in category ${input.aliexpressCategoryId} for ${destinationCountry}.`,
+    };
+  } catch (err) {
+    const isRateLimited = Boolean((err as Error & { rateLimited?: boolean })?.rateLimited);
+    return {
+      ok: false,
+      status: isRateLimited ? 'rate_limited' : 'failed',
+      missingEnvVars: [],
+      candidates: [],
+      quotaRemaining,
+      rateLimited: isRateLimited,
+      retryAfterSeconds: isRateLimited ? 120 : null,
+      message: err instanceof Error ? err.message : 'AliExpress autonomous category discovery failed.',
+    };
+  }
 }
 
 export interface AliExpressSyncResult {
@@ -358,56 +939,23 @@ export async function syncAliExpressProductsForCountry(input: {
   const appSecret = process.env[creds.appSecretEnvVar]!.trim();
   const trackingId = process.env[creds.trackingIdEnvVar]!.trim();
 
-  const callIopMethod = async (method: string, methodParams: Record<string, string>) => {
-    const allParams: Record<string, string> = {
-      app_key: appKey,
-      format: 'json',
-      method,
-      sign_method: 'sha256',
-      timestamp: String(Date.now()),
-      v: '2.0',
-      ...methodParams,
-    };
-    allParams.sign = signAliExpressIopRequest(allParams, appSecret);
-
-    const body = new URLSearchParams(allParams).toString();
-    const resp = await safeFetchExternal(
-      ALIEXPRESS_OFFICIAL_GATEWAY,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
-          Accept: 'application/json',
-        },
-        body,
-        timeoutMs: 9000,
-      },
-      { allowLocalhost: false, maxRedirects: 1 },
-    );
-
-    if (!resp.ok) {
-      throw new Error(`AliExpress Open Platform gateway returned HTTP ${resp.status}.`);
-    }
-    const json = (await resp.json()) as Record<string, unknown>;
-    if (json.error_response && typeof json.error_response === 'object') {
-      const errObj = json.error_response as Record<string, unknown>;
-      throw new Error(
-        `AliExpress API error (${String(errObj.code ?? 'unknown')}): ${String(errObj.msg ?? 'Authorization or parameter error')}`,
-      );
-    }
-    return json;
-  };
-
   try {
-    const queryJson = await callIopMethod('aliexpress.affiliate.product.query', {
-      keywords: input.keywords || 'electronics',
-      ship_to_country: input.destinationCountry,
-      target_currency: 'USD',
-      target_language: 'EN',
-      tracking_id: trackingId,
-      page_no: '1',
-      page_size: String(Math.min(20, Math.max(1, input.maxProducts ?? 10))),
-    });
+    const queryJson = (
+      await callAliExpressIopGateway({
+        method: 'aliexpress.affiliate.product.query',
+        methodParams: {
+          keywords: input.keywords || 'electronics',
+          ship_to_country: input.destinationCountry,
+          target_currency: 'USD',
+          target_language: 'EN',
+          tracking_id: trackingId,
+          page_no: '1',
+          page_size: String(Math.min(20, Math.max(1, input.maxProducts ?? 10))),
+        },
+        appKey,
+        appSecret,
+      })
+    ).json;
 
     const parsedProducts = parseAliExpressProductQueryResponse(queryJson);
     const now = new Date().toISOString();
@@ -416,12 +964,19 @@ export async function syncAliExpressProductsForCountry(input: {
     for (const p of parsedProducts) {
       let shippingOption: InternationalShippingOption;
       try {
-        const shipJson = await callIopMethod('aliexpress.affiliate.product.shipping.get', {
-          product_id: p.externalProductId,
-          ship_to_country: input.destinationCountry,
-          target_currency: 'USD',
-          quantity: '1',
-        });
+        const shipJson = (
+          await callAliExpressIopGateway({
+            method: 'aliexpress.affiliate.product.shipping.get',
+            methodParams: {
+              product_id: p.externalProductId,
+              ship_to_country: input.destinationCountry,
+              target_currency: 'USD',
+              quantity: '1',
+            },
+            appKey,
+            appSecret,
+          })
+        ).json;
         shippingOption = parseAliExpressShippingResponse(shipJson, input.destinationCountry, now);
       } catch {
         shippingOption = {
@@ -461,7 +1016,7 @@ export async function syncAliExpressProductsForCountry(input: {
         originalCurrency: p.originalCurrency,
         productUrl: p.productUrl,
         affiliateUrl: p.affiliateUrl,
-        availability: 'in_stock',
+        availability: p.availability,
         rating: p.rating,
         orderVolume: p.orderVolume,
         lastVerifiedAt: now,

@@ -19,10 +19,25 @@ export function buildDefaultSweepConfig(now = new Date().toISOString()): SweepCo
     defaultMarkupPercent: DEFAULT_SWEEP_MARKUP_PERCENT,
     roundingMode: 'none',
     categoryMarkupOverrides: {},
-    publishingMode: 'MANUAL_APPROVAL',
-    autoPublishRequireFreeRwanda: false,
+    publishingMode: 'AUTO_PUBLISH',
+    autoPublishRequireFreeRwanda: true,
     monitorIntervalMinutes: 360,
     maxRequestsPerMinute: 12,
+    engineStatus: 'NEEDS_CONFIGURATION',
+    discoveryIntervalMinutes: 180,
+    productsPerRun: 25,
+    destinationCountry: 'RW',
+    minSupplierPriceUsd: null,
+    maxSupplierPriceUsd: null,
+    minSellerRating: null,
+    minReviewCount: null,
+    maxDeliveryDays: null,
+    lastDiscoveryAt: null,
+    nextDiscoveryAt: null,
+    lastDiscoveryError: null,
+    apiQuotaRemaining: null,
+    apiQuotaResetAt: null,
+    schedulerHeartbeatAt: null,
     updatedBy: 'system',
     updatedAt: now,
   };
@@ -179,7 +194,12 @@ export function computeSweepAnalytics(input: {
     jobs.reduce((acc, j) => acc + Math.max(0, j.duplicatesDetected), 0);
 
   const awaitingApproval = activeItems.filter((item) => item.importStatus === 'pending_review').length;
+  const exceptionReviewCount = activeItems.filter((item) => item.importStatus === 'exception_review').length;
+  const rejectedShippingCount = activeItems.filter((item) => item.importStatus === 'rejected_shipping').length;
   const published = activeItems.filter((item) => item.isPublished && item.importStatus === 'published').length;
+  const unavailableCount = activeItems.filter((item) => item.importStatus === 'unavailable').length;
+  const updatedCount = activeItems.filter((item) => item.updatedAt !== item.createdAt && !item.failureReason).length;
+
   const freeToRwandaCount = activeItems.filter((item) => item.rwandaShippingStatus === 'FREE_TO_RWANDA').length;
   const paidShippingCount = activeItems.filter((item) => item.rwandaShippingStatus === 'PAID_SHIPPING').length;
   const shippingUnavailableCount = activeItems.filter(
@@ -192,11 +212,15 @@ export function computeSweepAnalytics(input: {
     jobs.reduce((acc, j) => acc + Math.max(0, j.failedCount), 0) +
     items.filter((item) => Boolean(item.failureReason)).length;
 
+  const commercialItems = activeItems.filter(
+    (item) => item.importStatus !== 'rejected_shipping' && item.importStatus !== 'rejected',
+  );
+
   let sumSupplierUsd = 0;
   let sumDisplayedUsd = 0;
   let sumMarkupUsd = 0;
 
-  for (const item of activeItems) {
+  for (const item of commercialItems) {
     const supUsd = convertCurrency(item.supplierPrice, item.supplierCurrency, 'USD', currencies);
     const dispUsd = convertCurrency(item.displayedPrice, item.displayedCurrency, 'USD', currencies);
     sumSupplierUsd += supUsd;
@@ -204,14 +228,20 @@ export function computeSweepAnalytics(input: {
     sumMarkupUsd += Math.max(0, dispUsd - supUsd);
   }
 
-  const count = activeItems.length;
+  const count = commercialItems.length;
   const totalSwept = jobs.reduce((acc, j) => acc + Math.max(0, j.itemsFound), 0) || items.length;
+  const discoveredTotal = Math.max(totalSwept, items.length);
 
   return {
     totalSwept,
-    successfullyImported: activeItems.length,
+    discoveredTotal,
+    successfullyImported: commercialItems.length,
     awaitingApproval,
+    exceptionReviewCount,
+    rejectedShippingCount,
     published,
+    updatedCount,
+    unavailableCount,
     duplicatesDetected,
     freeToRwandaCount,
     paidShippingCount,

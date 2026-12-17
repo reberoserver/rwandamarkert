@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  DiscoveryCategoryConfig,
+  DiscoveryRunRecord,
   EastAfricaImportCountry,
   InternationalCategory,
   InternationalCountryImportConfig,
@@ -18,6 +20,7 @@ import {
   ALIEXPRESS_OFFICIAL_METHODS,
   ALIEXPRESS_OPEN_PLATFORM_URL,
   ALIEXPRESS_PORTAL_URL,
+  inspectAliExpressAutonomousCredentials,
   inspectSupplierCredentials,
   runAliExpressAdapterSelfTest,
   syncAliExpressProductsForCountry,
@@ -32,10 +35,30 @@ interface InternationalImportsSnapshot {
   products: InternationalImportProduct[];
   syncLogs: InternationalSyncLog[];
   sweepConfig: SweepConfig;
+  discoveryCategories: DiscoveryCategoryConfig[];
+  discoveryRuns: DiscoveryRunRecord[];
   sweepJobs: SweepJob[];
   sweepItems: SweepImportedProduct[];
   sweepHistory: SweepPriceHistoryEntry[];
   sweepAlerts: SweepMonitorAlert[];
+}
+
+export function buildDefaultDiscoveryCategories(): DiscoveryCategoryConfig[] {
+  return [
+    { id: 'dcat-phones-electronics', slug: 'phones-electronics', name: 'Phones & Electronics', aliexpressCategoryId: '509', markethubCategorySlug: 'smartphones', keywords: 'smartphone tablet charger powerbank', isEnabled: true, sortOrder: 1, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-computers-accessories', slug: 'computers-accessories', name: 'Computers & Accessories', aliexpressCategoryId: '7', markethubCategorySlug: 'laptops', keywords: 'laptop hub ssd mouse keyboard', isEnabled: true, sortOrder: 2, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-home-kitchen', slug: 'home-kitchen', name: 'Home & Kitchen', aliexpressCategoryId: '15', markethubCategorySlug: 'home-appliances', keywords: 'kitchen appliance blender kettle projector', isEnabled: true, sortOrder: 3, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-fashion-clothing', slug: 'fashion-clothing', name: 'Fashion & Clothing', aliexpressCategoryId: '3', markethubCategorySlug: 'fashion-clothing', keywords: 'jacket dress shirt apparel', isEnabled: true, sortOrder: 4, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-shoes-accessories', slug: 'shoes-accessories', name: 'Shoes & Accessories', aliexpressCategoryId: '322', markethubCategorySlug: 'shoes-accessories', keywords: 'sneakers boots sandals leather belt', isEnabled: true, sortOrder: 5, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-beauty-personal-care', slug: 'beauty-personal-care', name: 'Beauty & Personal Care', aliexpressCategoryId: '66', markethubCategorySlug: 'beauty-personal-care', keywords: 'skincare serum hair dryer trimmer', isEnabled: true, sortOrder: 6, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-baby-childrens', slug: 'baby-childrens-products', name: "Baby & Children's Products", aliexpressCategoryId: '1501', markethubCategorySlug: 'baby-childrens-products', keywords: 'baby monitor stroller carrier feeding', isEnabled: true, sortOrder: 7, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-sports-outdoor', slug: 'sports-outdoor', name: 'Sports & Outdoor', aliexpressCategoryId: '18', markethubCategorySlug: 'sports-outdoor', keywords: 'fitness camping cycling headlamp bottle', isEnabled: true, sortOrder: 8, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-automotive-accessories', slug: 'automotive-accessories', name: 'Automotive Accessories', aliexpressCategoryId: '34', markethubCategorySlug: 'automotive-accessories', keywords: 'dashcam tire inflator car charger obd2', isEnabled: true, sortOrder: 9, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-tools-hardware', slug: 'tools-hardware', name: 'Tools & Hardware', aliexpressCategoryId: '1420', markethubCategorySlug: 'tools-hardware', keywords: 'cordless drill multimeter screwdriver toolkit', isEnabled: true, sortOrder: 10, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-toys-hobbies', slug: 'toys-hobbies', name: 'Toys & Hobbies', aliexpressCategoryId: '26', markethubCategorySlug: 'toys-hobbies', keywords: 'educational building blocks rc drone puzzle', isEnabled: true, sortOrder: 11, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-office-supplies', slug: 'office-supplies', name: 'Office Supplies', aliexpressCategoryId: '21', markethubCategorySlug: 'office-supplies', keywords: 'label printer desk lamp ergonomic stand', isEnabled: true, sortOrder: 12, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-pet-supplies', slug: 'pet-supplies', name: 'Pet Supplies', aliexpressCategoryId: '200003498', markethubCategorySlug: 'pet-supplies', keywords: 'pet feeder grooming collar leash', isEnabled: true, sortOrder: 13, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+  ];
 }
 
 function buildDefaultCategories(): InternationalCategory[] {
@@ -1113,6 +1136,8 @@ export class InternationalImportsStore {
         },
       ],
       sweepConfig: buildDefaultSweepConfig(now),
+      discoveryCategories: buildDefaultDiscoveryCategories(),
+      discoveryRuns: [],
       sweepJobs: [],
       sweepItems: [],
       sweepHistory: [],
@@ -1125,6 +1150,14 @@ export class InternationalImportsStore {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<InternationalImportsSnapshot>;
         const fresh = this.createFreshState();
+        const defaultCats = buildDefaultDiscoveryCategories();
+        const loadedCats = Array.isArray(parsed.discoveryCategories) ? parsed.discoveryCategories : [];
+        const existingSlugs = new Set(loadedCats.map((c) => c.slug));
+        const mergedDiscoveryCategories = [
+          ...loadedCats,
+          ...defaultCats.filter((c) => !existingSlugs.has(c.slug)),
+        ].sort((a, b) => a.sortOrder - b.sortOrder);
+
         return {
           suppliers: Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0 ? parsed.suppliers : fresh.suppliers,
           categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : fresh.categories,
@@ -1137,6 +1170,8 @@ export class InternationalImportsStore {
           sweepConfig: parsed.sweepConfig
             ? { ...fresh.sweepConfig, ...parsed.sweepConfig }
             : fresh.sweepConfig,
+          discoveryCategories: mergedDiscoveryCategories,
+          discoveryRuns: Array.isArray(parsed.discoveryRuns) ? parsed.discoveryRuns : [],
           sweepJobs: Array.isArray(parsed.sweepJobs) ? parsed.sweepJobs : [],
           sweepItems: Array.isArray(parsed.sweepItems) ? parsed.sweepItems : [],
           sweepHistory: Array.isArray(parsed.sweepHistory) ? parsed.sweepHistory : [],
@@ -1604,14 +1639,24 @@ export class InternationalImportsStore {
   // =========================================================================
 
   getSweepConfig(): SweepConfig {
+    const creds = inspectAliExpressAutonomousCredentials();
+    const cur = this.state.sweepConfig;
+    const engineStatus =
+      !creds.allCredentialsConfigured
+        ? 'NEEDS_CONFIGURATION'
+        : cur.engineStatus === 'NEEDS_CONFIGURATION'
+          ? 'PAUSED'
+          : cur.engineStatus;
     return {
-      ...this.state.sweepConfig,
-      categoryMarkupOverrides: { ...this.state.sweepConfig.categoryMarkupOverrides },
+      ...cur,
+      engineStatus,
+      categoryMarkupOverrides: { ...cur.categoryMarkupOverrides },
     };
   }
 
   updateSweepConfig(patch: Partial<SweepConfig>, actorEmail: string): SweepConfig {
     const cur = this.state.sweepConfig;
+    const creds = inspectAliExpressAutonomousCredentials();
     const nextOverrides =
       patch.categoryMarkupOverrides && typeof patch.categoryMarkupOverrides === 'object'
         ? Object.fromEntries(
@@ -1620,6 +1665,18 @@ export class InternationalImportsStore {
               .map(([k, v]) => [k.trim(), Number(Number(v).toFixed(2))]),
           )
         : cur.categoryMarkupOverrides;
+
+    let nextEngineStatus = patch.engineStatus ?? cur.engineStatus;
+    if (nextEngineStatus === 'RUNNING' && !creds.allCredentialsConfigured) {
+      nextEngineStatus = 'NEEDS_CONFIGURATION';
+    }
+
+    const optNum = (val: number | null | undefined, curVal: number | null, min: number, max: number) => {
+      if (val === undefined) return curVal;
+      if (val === null || val === ('' as unknown as number)) return null;
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : curVal;
+    };
 
     const updated: SweepConfig = {
       defaultMarkupPercent:
@@ -1641,12 +1698,215 @@ export class InternationalImportsStore {
         patch.maxRequestsPerMinute !== undefined && Number.isFinite(patch.maxRequestsPerMinute)
           ? Math.max(1, Math.min(120, Math.floor(patch.maxRequestsPerMinute)))
           : cur.maxRequestsPerMinute,
+      engineStatus: nextEngineStatus,
+      discoveryIntervalMinutes:
+        patch.discoveryIntervalMinutes !== undefined && Number.isFinite(patch.discoveryIntervalMinutes)
+          ? Math.max(15, Math.min(10080, Math.floor(patch.discoveryIntervalMinutes)))
+          : cur.discoveryIntervalMinutes,
+      productsPerRun:
+        patch.productsPerRun !== undefined && Number.isFinite(patch.productsPerRun)
+          ? Math.max(1, Math.min(200, Math.floor(patch.productsPerRun)))
+          : cur.productsPerRun,
+      destinationCountry: patch.destinationCountry ?? cur.destinationCountry ?? 'RW',
+      minSupplierPriceUsd: optNum(patch.minSupplierPriceUsd, cur.minSupplierPriceUsd, 0, 100000),
+      maxSupplierPriceUsd: optNum(patch.maxSupplierPriceUsd, cur.maxSupplierPriceUsd, 0, 100000),
+      minSellerRating: optNum(patch.minSellerRating, cur.minSellerRating, 0, 5),
+      minReviewCount: optNum(patch.minReviewCount, cur.minReviewCount, 0, 1000000),
+      maxDeliveryDays: optNum(patch.maxDeliveryDays, cur.maxDeliveryDays, 1, 365),
+      lastDiscoveryAt: patch.lastDiscoveryAt !== undefined ? patch.lastDiscoveryAt : cur.lastDiscoveryAt,
+      nextDiscoveryAt: patch.nextDiscoveryAt !== undefined ? patch.nextDiscoveryAt : cur.nextDiscoveryAt,
+      lastDiscoveryError: patch.lastDiscoveryError !== undefined ? patch.lastDiscoveryError : cur.lastDiscoveryError,
+      apiQuotaRemaining: patch.apiQuotaRemaining !== undefined ? patch.apiQuotaRemaining : cur.apiQuotaRemaining,
+      apiQuotaResetAt: patch.apiQuotaResetAt !== undefined ? patch.apiQuotaResetAt : cur.apiQuotaResetAt,
+      schedulerHeartbeatAt: patch.schedulerHeartbeatAt !== undefined ? patch.schedulerHeartbeatAt : cur.schedulerHeartbeatAt,
       updatedBy: actorEmail,
       updatedAt: new Date().toISOString(),
     };
     this.state.sweepConfig = updated;
     this.persist();
     return this.getSweepConfig();
+  }
+
+  getDiscoveryCategories(): DiscoveryCategoryConfig[] {
+    return [...this.state.discoveryCategories].sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+  createDiscoveryCategory(input: {
+    name: string;
+    aliexpressCategoryId: string;
+    markethubCategorySlug: string;
+    keywords?: string;
+    isEnabled?: boolean;
+  }): DiscoveryCategoryConfig {
+    const cleanName = input.name.trim();
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    if (this.state.discoveryCategories.some((c) => c.slug === slug)) {
+      throw new Error(`Discovery category "${cleanName}" already exists.`);
+    }
+    const created: DiscoveryCategoryConfig = {
+      id: `dcat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      slug,
+      name: cleanName,
+      aliexpressCategoryId: input.aliexpressCategoryId.trim(),
+      markethubCategorySlug: input.markethubCategorySlug.trim(),
+      keywords: (input.keywords ?? '').trim(),
+      isEnabled: input.isEnabled ?? true,
+      sortOrder: this.state.discoveryCategories.length + 1,
+      lastDiscoveredAt: null,
+      lastItemCount: 0,
+      lastFreeRwandaCount: 0,
+    };
+    this.state.discoveryCategories.push(created);
+    this.persist();
+    return created;
+  }
+
+  updateDiscoveryCategory(
+    id: string,
+    patch: Partial<
+      Pick<
+        DiscoveryCategoryConfig,
+        | 'name'
+        | 'aliexpressCategoryId'
+        | 'markethubCategorySlug'
+        | 'keywords'
+        | 'isEnabled'
+        | 'sortOrder'
+        | 'lastDiscoveredAt'
+        | 'lastItemCount'
+        | 'lastFreeRwandaCount'
+      >
+    >,
+  ): DiscoveryCategoryConfig | null {
+    const idx = this.state.discoveryCategories.findIndex((c) => c.id === id || c.slug === id);
+    if (idx === -1) return null;
+    const cur = this.state.discoveryCategories[idx];
+    const updated: DiscoveryCategoryConfig = {
+      ...cur,
+      name: patch.name !== undefined && patch.name.trim().length >= 2 ? patch.name.trim() : cur.name,
+      aliexpressCategoryId:
+        patch.aliexpressCategoryId !== undefined
+          ? patch.aliexpressCategoryId.trim()
+          : cur.aliexpressCategoryId,
+      markethubCategorySlug:
+        patch.markethubCategorySlug !== undefined
+          ? patch.markethubCategorySlug.trim()
+          : cur.markethubCategorySlug,
+      keywords: patch.keywords !== undefined ? patch.keywords.trim() : cur.keywords,
+      isEnabled: typeof patch.isEnabled === 'boolean' ? patch.isEnabled : cur.isEnabled,
+      sortOrder: patch.sortOrder !== undefined ? patch.sortOrder : cur.sortOrder,
+      lastDiscoveredAt: patch.lastDiscoveredAt !== undefined ? patch.lastDiscoveredAt : cur.lastDiscoveredAt,
+      lastItemCount: patch.lastItemCount !== undefined ? patch.lastItemCount : cur.lastItemCount,
+      lastFreeRwandaCount:
+        patch.lastFreeRwandaCount !== undefined ? patch.lastFreeRwandaCount : cur.lastFreeRwandaCount,
+    };
+    this.state.discoveryCategories[idx] = updated;
+    this.persist();
+    return updated;
+  }
+
+  getDiscoveryRuns(): DiscoveryRunRecord[] {
+    return [...this.state.discoveryRuns];
+  }
+
+  getDiscoveryRunById(id: string): DiscoveryRunRecord | undefined {
+    return this.state.discoveryRuns.find((r) => r.id === id);
+  }
+
+  recoverStaleDiscoveryRuns(nowMs = Date.now()): number {
+    let recovered = 0;
+    const nowIso = new Date(nowMs).toISOString();
+    this.state.discoveryRuns = this.state.discoveryRuns.map((run) => {
+      if (run.status === 'running' && Date.parse(run.lockExpiresAt) <= nowMs) {
+        recovered += 1;
+        return {
+          ...run,
+          status: 'failed',
+          errorMessage: run.errorMessage || 'Worker lock expired before completion; recovered automatically.',
+          finishedAt: nowIso,
+          logs: [
+            ...run.logs,
+            {
+              timestamp: nowIso,
+              level: 'warn',
+              message: `Recovered stale discovery lock held by worker ${run.workerId}.`,
+            },
+          ],
+        };
+      }
+      return run;
+    });
+    if (recovered > 0) this.persist();
+    return recovered;
+  }
+
+  tryAcquireDiscoveryLock(input: {
+    workerId: string;
+    triggerSource: DiscoveryRunRecord['triggerSource'];
+    idempotencyKey: string;
+    categoriesTotal: number;
+    lockTtlMs?: number;
+  }): { acquired: boolean; existingRun?: DiscoveryRunRecord; run?: DiscoveryRunRecord } {
+    const nowMs = Date.now();
+    this.recoverStaleDiscoveryRuns(nowMs);
+
+    const existingIdem = this.state.discoveryRuns.find((r) => r.idempotencyKey === input.idempotencyKey);
+    if (existingIdem) {
+      return { acquired: false, existingRun: existingIdem };
+    }
+
+    const active = this.state.discoveryRuns.find((r) => r.status === 'running');
+    if (active) {
+      return { acquired: false, existingRun: active };
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const lockExpiresAt = new Date(nowMs + Math.max(30_000, input.lockTtlMs ?? 300_000)).toISOString();
+    const run: DiscoveryRunRecord = {
+      id: `drun-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      workerId: input.workerId,
+      triggerSource: input.triggerSource,
+      idempotencyKey: input.idempotencyKey,
+      status: 'running',
+      lockExpiresAt,
+      categoriesTotal: input.categoriesTotal,
+      categoriesCompleted: 0,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      unavailableCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      errorMessage: null,
+      logs: [
+        {
+          timestamp: nowIso,
+          level: 'info',
+          message: `Worker "${input.workerId}" acquired discovery lock (${input.triggerSource}).`,
+        },
+      ],
+      startedAt: nowIso,
+      finishedAt: null,
+    };
+    this.state.discoveryRuns.unshift(run);
+    this.state.discoveryRuns = this.state.discoveryRuns.slice(0, 120);
+    this.persist();
+    return { acquired: true, run };
+  }
+
+  updateDiscoveryRun(id: string, patch: Partial<DiscoveryRunRecord>): DiscoveryRunRecord | null {
+    const idx = this.state.discoveryRuns.findIndex((r) => r.id === id);
+    if (idx === -1) return null;
+    this.state.discoveryRuns[idx] = { ...this.state.discoveryRuns[idx], ...patch };
+    this.persist();
+    return this.state.discoveryRuns[idx];
   }
 
   getSweepJobs(): SweepJob[] {

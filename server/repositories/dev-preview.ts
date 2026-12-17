@@ -1340,6 +1340,13 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
   db.deliveryDestinations = db.deliveryDestinations?.length
     ? db.deliveryDestinations
     : core.deliveryDestinations;
+
+  const existingCategorySlugs = new Set((db.categories || []).map((c) => c.slug.toLowerCase()));
+  db.categories = [
+    ...(db.categories || []),
+    ...core.categories.filter((c) => !existingCategorySlugs.has(c.slug.toLowerCase())),
+  ].sort((a, b) => a.sortOrder - b.sortOrder);
+
   db.fxProviderConfig = db.fxProviderConfig ?? core.fxProviderConfig;
   db.fxRateHistory = db.fxRateHistory ?? [];
   db.adminCountryScopes = db.adminCountryScopes ?? [];
@@ -1502,6 +1509,14 @@ export class DevPreviewRepository implements MarketHubRepository {
 
   constructor(dbPath = DB_PATH) {
     this.dbPath = dbPath;
+  }
+
+  public getInternalDb(): MarketHubDatabase {
+    return this.getDb();
+  }
+
+  public saveInternalDb(db: MarketHubDatabase): void {
+    this.saveDb(db);
   }
 
   private getDb(): MarketHubDatabase {
@@ -2210,8 +2225,8 @@ export class DevPreviewRepository implements MarketHubRepository {
         id: `notif-swp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         userId: admin.id,
         title,
-        message,
-        type: 'system',
+        body: message,
+        notificationType: 'scan_alert',
         isRead: false,
         createdAt: now,
       });

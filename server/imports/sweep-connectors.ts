@@ -9,11 +9,11 @@ import type {
   SweepVariantOption,
 } from '../../shared/types.ts';
 import {
-  computeBackoffMs,
   resolveAndValidateExternalUrl,
   safeFetchExternal,
   validateSafeExternalUrl,
 } from '../domain.ts';
+import { computeBackoffMs } from '../scanner.ts';
 import {
   ALIEXPRESS_OFFICIAL_GATEWAY,
   ALIEXPRESS_OPEN_PLATFORM_URL,
@@ -749,7 +749,11 @@ export class AliExpressSweepConnector implements SweepConnector {
         const availability = normalizeAvailability(raw.availability ?? raw.product_status, stockQty);
         const { variants, sizes, colors } = parseVariantsFromItem(raw);
 
-        const sellerRatingRaw = parseNum(raw.shop_rating ?? raw.evaluate_rate ? String(raw.evaluate_rate).replace('%', '') : null);
+        const ratingCandidate = raw.shop_rating ?? raw.evaluate_rate;
+        const sellerRatingRaw =
+          ratingCandidate !== undefined && ratingCandidate !== null
+            ? parseNum(String(ratingCandidate).replace('%', ''))
+            : null;
         const sellerRating =
           sellerRatingRaw !== null && sellerRatingRaw > 0
             ? Math.min(5, Math.round((sellerRatingRaw > 5 ? (sellerRatingRaw / 100) * 5 : sellerRatingRaw) * 10) / 10)
@@ -819,6 +823,9 @@ export class AliExpressSweepConnector implements SweepConnector {
 }
 
 function parseSimpleXmlItems(xmlText: string): Record<string, unknown>[] {
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+    throw new Error('Blocked unsafe XML feed containing DOCTYPE or ENTITY declarations.');
+  }
   const itemMatches = xmlText.match(/<(?:item|product)\b[^>]*>[\s\S]*?<\/(?:item|product)>/gi) ?? [];
   const readTag = (block: string, tag: string): string => {
     const m = block.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
@@ -906,8 +913,22 @@ function normalizeAuthorizedFeedEntry(
     shipObj.freeShippingEligible ?? shipObj.freeShippingToRwanda ?? shipObj.free_shipping_rwanda ?? false,
   );
 
-  const minDays = parseNum(shipObj.estimatedDeliveryMinDays ?? shipObj.deliveryMinDays);
-  const maxDays = parseNum(shipObj.estimatedDeliveryMaxDays ?? shipObj.deliveryMaxDays);
+  let minDays = parseNum(shipObj.estimatedDeliveryMinDays ?? shipObj.deliveryMinDays);
+  let maxDays = parseNum(shipObj.estimatedDeliveryMaxDays ?? shipObj.deliveryMaxDays);
+  if (minDays === null && maxDays === null && shipObj.delivery_days) {
+    const dayStr = String(shipObj.delivery_days).trim();
+    const range = dayStr.match(/(\d{1,3})\s*[-–to]+\s*(\d{1,3})/i);
+    if (range) {
+      minDays = Number(range[1]);
+      maxDays = Number(range[2]);
+    } else {
+      const single = dayStr.match(/(\d{1,3})/);
+      if (single) {
+        minDays = Number(single[1]);
+        maxDays = minDays + 4;
+      }
+    }
+  }
   const ratingVal = parseNum(raw.sellerRating ?? raw.rating);
 
   return {
@@ -935,18 +956,20 @@ function normalizeAuthorizedFeedEntry(
     shippingCost,
     shippingCurrency,
     freeShippingEligible: freeEligible,
-    freeShippingCondition: shipObj.freeShippingCondition
-      ? stripHtmlAndScripts(shipObj.freeShippingCondition, 160)
-      : null,
-    freeShippingMinOrderUsd: parseNum(shipObj.freeShippingMinOrderUsd),
-    freeShippingMinQuantity: parseNum(shipObj.freeShippingMinQuantity),
+    freeShippingCondition:
+      shipObj.freeShippingCondition ?? shipObj.free_shipping_condition
+        ? stripHtmlAndScripts(shipObj.freeShippingCondition ?? shipObj.free_shipping_condition, 160)
+        : null,
+    freeShippingMinOrderUsd: parseNum(shipObj.freeShippingMinOrderUsd ?? shipObj.free_shipping_min_order_usd),
+    freeShippingMinQuantity: parseNum(shipObj.freeShippingMinQuantity ?? shipObj.free_shipping_min_quantity),
     shippingMethod: stripHtmlAndScripts(
-      shipObj.shippingMethod ?? shipObj.carrierOrMethod ?? 'Authorized Partner Shipping',
+      shipObj.shippingMethod ?? shipObj.shipping_method ?? shipObj.carrierOrMethod ?? 'Authorized Partner Shipping',
       120,
     ),
-    deliveryRestrictions: shipObj.deliveryRestrictions
-      ? stripHtmlAndScripts(shipObj.deliveryRestrictions, 200)
-      : null,
+    deliveryRestrictions:
+      shipObj.deliveryRestrictions ?? shipObj.delivery_restrictions
+        ? stripHtmlAndScripts(shipObj.deliveryRestrictions ?? shipObj.delivery_restrictions, 200)
+        : null,
     estimatedDeliveryMinDays: minDays !== null ? Math.max(1, Math.floor(minDays)) : null,
     estimatedDeliveryMaxDays: maxDays !== null ? Math.max(1, Math.floor(maxDays)) : null,
     orderVolume: parseNum(raw.orderVolume ?? raw.orders),

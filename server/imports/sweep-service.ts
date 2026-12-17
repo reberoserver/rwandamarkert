@@ -1,29 +1,42 @@
 import type {
   AvailabilityStatus,
+  Category,
   CurrencyCode,
   CurrencyInfo,
+  DiscoveryCategoryConfig,
+  DiscoveryRunRecord,
+  DiscoveryRunTrigger,
   EastAfricaImportCountry,
   InternationalCategory,
   InternationalImportProduct,
+  RwandaShippingEvidence,
   RwandaShippingStatus,
   SweepConfig,
   SweepImportedProduct,
   SweepJob,
+  SweepJobLogEntry,
   SweepMonitorAlert,
-  SweepPublishMode,
+  SweepPriceHistoryEntry,
   SweepRoundingMode,
 } from '../../shared/types.ts';
+import { isPostgresConfigured, pgQuery, withTransaction } from '../db/pool.ts';
 import {
   canonicalizeProductUrl,
   convertCurrency,
+  safeFetchExternal,
   validateGtin,
   validateSafeExternalUrl,
 } from '../domain.ts';
-import { isPostgresConfigured, pgQuery } from '../db/pool.ts';
+import type { MarketHubDatabase } from '../repositories/types.ts';
 import {
-  calculateSweepPricing,
-  resolveEffectiveMarkupPercent,
-} from './markup.ts';
+  discoverAliExpressProductsForCategory,
+  inspectAliExpressAutonomousCredentials,
+} from './aliexpress-adapter.ts';
+import {
+  classifyDiscoveredProduct,
+  matchAgainstUnifiedCatalog,
+} from './categorizer.ts';
+import { calculateSweepPricing, resolveEffectiveMarkupPercent } from './markup.ts';
 import { evaluateRwandaShipping } from './shipping-verifier.ts';
 import type { InternationalImportsStore } from './store.ts';
 import {
@@ -38,6 +51,12 @@ import {
   type SweepHttpTransport,
   type SweepRateLimiter,
 } from './sweep-connectors.ts';
+import {
+  deactivateUnifiedCatalogItem,
+  listCanonicalCategories,
+  listCanonicalProductsForMatching,
+  syncUnifiedCatalogItem,
+} from './unified-publisher.ts';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -203,7 +222,6 @@ export function toInternationalImportProduct(
     categoryId: item.categoryId,
     categorySlug: item.categorySlug,
     categoryName: item.categoryName,
-    // Storefront base price equals MarketHub displayed price (supplier price + automatic markup)
     originalPrice: item.displayedPrice,
     originalCurrency: item.displayedCurrency,
     supplierPrice: item.supplierPrice,
@@ -226,7 +244,7 @@ export function toInternationalImportProduct(
     affiliateUrl: item.affiliateUrl,
     availability: item.availability,
     rating: item.sellerRating,
-    orderVolume: null,
+    orderVolume: item.reviewCount ?? null,
     lastVerifiedAt: item.lastCheckedAt,
     shippingOptions: {
       [item.shippingDestination]: shippingEval.shippingOption,
@@ -234,32 +252,171 @@ export function toInternationalImportProduct(
   };
 }
 
-async function bestEffortSyncSweepToPostgres(input: {
+/**
+ * Persists sweep & autonomous discovery records into PostgreSQL whenever PostgreSQL is configured.
+ * Never silently swallows PostgreSQL write failures in configured PG mode!
+ */
+export async function persistSweepStateToPostgres(input: {
   config?: SweepConfig;
+  discoveryCategory?: DiscoveryCategoryConfig;
+  discoveryRun?: DiscoveryRunRecord;
   job?: SweepJob;
   item?: SweepImportedProduct;
   alert?: SweepMonitorAlert;
+  historyEntry?: SweepPriceHistoryEntry;
+  deletedItemId?: string;
 }): Promise<void> {
   if (!isPostgresConfigured()) return;
-  try {
+
+  await withTransaction(async (client) => {
     if (input.config) {
-      await pgQuery(
-        `UPDATE sweep_settings SET default_markup_percent = $1, rounding_mode = $2, category_markup_overrides_json = $3::jsonb, publishing_mode = $4, auto_publish_require_free_rwanda = $5, monitor_interval_minutes = $6, max_requests_per_minute = $7, updated_by = $8, updated_at = NOW() WHERE id = 'default'`,
+      const c = input.config;
+      await client.query(
+        `UPDATE sweep_settings
+         SET default_markup_percent = $1,
+             rounding_mode = $2,
+             category_markup_overrides_json = $3::jsonb,
+             publishing_mode = $4,
+             auto_publish_require_free_rwanda = $5,
+             monitor_interval_minutes = $6,
+             max_requests_per_minute = $7,
+             engine_status = $8,
+             discovery_interval_minutes = $9,
+             products_per_run = $10,
+             destination_country = $11,
+             min_supplier_price_usd = $12,
+             max_supplier_price_usd = $13,
+             min_seller_rating = $14,
+             min_review_count = $15,
+             max_delivery_days = $16,
+             last_discovery_at = $17,
+             next_discovery_at = $18,
+             last_discovery_error = $19,
+             api_quota_remaining = $20,
+             api_quota_reset_at = $21,
+             scheduler_heartbeat_at = $22,
+             updated_by = $23,
+             updated_at = NOW()
+         WHERE id = 'default'`,
         [
-          input.config.defaultMarkupPercent,
-          input.config.roundingMode,
-          JSON.stringify(input.config.categoryMarkupOverrides),
-          input.config.publishingMode,
-          input.config.autoPublishRequireFreeRwanda,
-          input.config.monitorIntervalMinutes,
-          input.config.maxRequestsPerMinute,
-          input.config.updatedBy,
+          c.defaultMarkupPercent,
+          c.roundingMode,
+          JSON.stringify(c.categoryMarkupOverrides),
+          c.publishingMode,
+          c.autoPublishRequireFreeRwanda,
+          c.monitorIntervalMinutes,
+          c.maxRequestsPerMinute,
+          c.engineStatus,
+          c.discoveryIntervalMinutes,
+          c.productsPerRun,
+          c.destinationCountry,
+          c.minSupplierPriceUsd,
+          c.maxSupplierPriceUsd,
+          c.minSellerRating,
+          c.minReviewCount,
+          c.maxDeliveryDays,
+          c.lastDiscoveryAt,
+          c.nextDiscoveryAt,
+          c.lastDiscoveryError,
+          c.apiQuotaRemaining,
+          c.apiQuotaResetAt,
+          c.schedulerHeartbeatAt,
+          c.updatedBy,
         ],
       );
     }
+
+    if (input.discoveryCategory) {
+      const d = input.discoveryCategory;
+      await client.query(
+        `INSERT INTO discovery_categories (
+           external_id, slug, name, aliexpress_category_id, markethub_category_slug,
+           keywords, is_enabled, sort_order, last_discovered_at, last_item_count, last_free_rwanda_count
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (slug) DO UPDATE SET
+           name = EXCLUDED.name,
+           aliexpress_category_id = EXCLUDED.aliexpress_category_id,
+           markethub_category_slug = EXCLUDED.markethub_category_slug,
+           keywords = EXCLUDED.keywords,
+           is_enabled = EXCLUDED.is_enabled,
+           sort_order = EXCLUDED.sort_order,
+           last_discovered_at = COALESCE(EXCLUDED.last_discovered_at, discovery_categories.last_discovered_at),
+           last_item_count = EXCLUDED.last_item_count,
+           last_free_rwanda_count = EXCLUDED.last_free_rwanda_count,
+           updated_at = NOW()`,
+        [
+          d.id,
+          d.slug,
+          d.name,
+          d.aliexpressCategoryId,
+          d.markethubCategorySlug,
+          d.keywords,
+          d.isEnabled,
+          d.sortOrder,
+          d.lastDiscoveredAt,
+          d.lastItemCount,
+          d.lastFreeRwandaCount,
+        ],
+      );
+    }
+
+    if (input.discoveryRun) {
+      const r = input.discoveryRun;
+      await client.query(
+        `INSERT INTO discovery_runs (
+           external_id, worker_id, trigger_source, idempotency_key, status, lock_expires_at,
+           categories_total, categories_completed, discovered_count, free_rwanda_count,
+           rejected_shipping_count, imported_count, published_count, updated_count,
+           unavailable_count, exception_count, duplicate_count, failed_count,
+           error_message, logs_json, started_at, finished_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22)
+         ON CONFLICT (external_id) DO UPDATE SET
+           status = EXCLUDED.status,
+           lock_expires_at = EXCLUDED.lock_expires_at,
+           categories_completed = EXCLUDED.categories_completed,
+           discovered_count = EXCLUDED.discovered_count,
+           free_rwanda_count = EXCLUDED.free_rwanda_count,
+           rejected_shipping_count = EXCLUDED.rejected_shipping_count,
+           imported_count = EXCLUDED.imported_count,
+           published_count = EXCLUDED.published_count,
+           updated_count = EXCLUDED.updated_count,
+           unavailable_count = EXCLUDED.unavailable_count,
+           exception_count = EXCLUDED.exception_count,
+           duplicate_count = EXCLUDED.duplicate_count,
+           failed_count = EXCLUDED.failed_count,
+           error_message = EXCLUDED.error_message,
+           logs_json = EXCLUDED.logs_json,
+           finished_at = EXCLUDED.finished_at`,
+        [
+          r.id,
+          r.workerId,
+          r.triggerSource,
+          r.idempotencyKey,
+          r.status,
+          r.lockExpiresAt,
+          r.categoriesTotal,
+          r.categoriesCompleted,
+          r.discoveredCount,
+          r.freeRwandaCount,
+          r.rejectedShippingCount,
+          r.importedCount,
+          r.publishedCount,
+          r.updatedCount,
+          r.unavailableCount,
+          r.exceptionCount,
+          r.duplicateCount,
+          r.failedCount,
+          r.errorMessage,
+          JSON.stringify(r.logs),
+          r.startedAt,
+          r.finishedAt,
+        ],
+      );
+    }
+
     if (input.job) {
       const j = input.job;
-      await pgQuery(
+      await client.query(
         `INSERT INTO sweep_jobs (external_id, source_url, source_platform, source_type, status, connector_key, publish_mode, target_country, markup_percent, items_found, items_imported, duplicates_detected, free_rwanda_count, paid_shipping_count, failed_count, error_message, logs_json, actor_email, created_at, finished_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20)
          ON CONFLICT (external_id) DO UPDATE SET status = EXCLUDED.status, items_found = EXCLUDED.items_found, items_imported = EXCLUDED.items_imported, duplicates_detected = EXCLUDED.duplicates_detected, free_rwanda_count = EXCLUDED.free_rwanda_count, paid_shipping_count = EXCLUDED.paid_shipping_count, failed_count = EXCLUDED.failed_count, error_message = EXCLUDED.error_message, logs_json = EXCLUDED.logs_json, finished_at = EXCLUDED.finished_at`,
@@ -287,15 +444,64 @@ async function bestEffortSyncSweepToPostgres(input: {
         ],
       );
     }
+
     if (input.item) {
       const it = input.item;
-      await pgQuery(
-        `INSERT INTO sweep_imported_products (external_id, sweep_job_id, supplier_id, supplier_platform, supplier_product_id, sku, gtin, canonical_url, title, description, image_url, images_json, category_id, category_slug, category_name, variants_json, available_sizes_json, available_colors_json, supplier_price, supplier_currency, markup_percent, markup_amount, displayed_price, displayed_currency, rounding_rule, seller_name, seller_rating, source_url, affiliate_url, availability, stock_quantity, rwanda_shipping_status, shipping_cost, shipping_currency, shipping_destination, free_shipping_eligible, free_shipping_condition, free_shipping_min_order_usd, free_shipping_min_qty, shipping_method, delivery_restrictions, estimated_delivery_min_days, estimated_delivery_max_days, import_status, is_published, is_duplicate, duplicate_of_id, validation_errors_json, failure_reason, last_checked_at, published_product_id, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16::jsonb,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48::jsonb,$49,$50,$51,$52,$53)
-         ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, supplier_price = EXCLUDED.supplier_price, markup_percent = EXCLUDED.markup_percent, markup_amount = EXCLUDED.markup_amount, displayed_price = EXCLUDED.displayed_price, availability = EXCLUDED.availability, stock_quantity = EXCLUDED.stock_quantity, rwanda_shipping_status = EXCLUDED.rwanda_shipping_status, shipping_cost = EXCLUDED.shipping_cost, free_shipping_eligible = EXCLUDED.free_shipping_eligible, import_status = EXCLUDED.import_status, is_published = EXCLUDED.is_published, validation_errors_json = EXCLUDED.validation_errors_json, last_checked_at = EXCLUDED.last_checked_at, published_product_id = EXCLUDED.published_product_id, updated_at = EXCLUDED.updated_at`,
+      await client.query(
+        `INSERT INTO sweep_imported_products (
+           external_id, sweep_job_id, discovery_run_id, discovery_category_slug,
+           supplier_id, supplier_platform, supplier_product_id, sku, gtin, canonical_url,
+           title, description, image_url, images_json, category_id, category_slug, category_name,
+           variants_json, available_sizes_json, available_colors_json,
+           supplier_price, supplier_currency, markup_percent, markup_amount, displayed_price, displayed_currency, rounding_rule,
+           seller_name, seller_rating, review_count, source_url, affiliate_url,
+           availability, stock_quantity, rwanda_shipping_status, shipping_cost, shipping_currency, shipping_destination,
+           free_shipping_eligible, free_shipping_condition, free_shipping_min_order_usd, free_shipping_min_qty,
+           shipping_method, delivery_restrictions, estimated_delivery_min_days, estimated_delivery_max_days,
+           shipping_evidence_json, import_status, is_published, is_duplicate, duplicate_of_id,
+           validation_errors_json, failure_reason, rejection_reason, exception_reason,
+           candidate_match_product_id, match_confidence, classification_confidence,
+           markethub_product_id, markethub_listing_id,
+           last_checked_at, published_product_id, created_at, updated_at
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18::jsonb,$19::jsonb,$20::jsonb,
+           $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,
+           $47::jsonb,$48,$49,$50,$51,$52::jsonb,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64
+         )
+         ON CONFLICT (external_id) DO UPDATE SET
+           title = EXCLUDED.title,
+           description = EXCLUDED.description,
+           category_id = EXCLUDED.category_id,
+           category_slug = EXCLUDED.category_slug,
+           category_name = EXCLUDED.category_name,
+           supplier_price = EXCLUDED.supplier_price,
+           markup_percent = EXCLUDED.markup_percent,
+           markup_amount = EXCLUDED.markup_amount,
+           displayed_price = EXCLUDED.displayed_price,
+           availability = EXCLUDED.availability,
+           stock_quantity = EXCLUDED.stock_quantity,
+           rwanda_shipping_status = EXCLUDED.rwanda_shipping_status,
+           shipping_cost = EXCLUDED.shipping_cost,
+           free_shipping_eligible = EXCLUDED.free_shipping_eligible,
+           shipping_evidence_json = EXCLUDED.shipping_evidence_json,
+           import_status = EXCLUDED.import_status,
+           is_published = EXCLUDED.is_published,
+           validation_errors_json = EXCLUDED.validation_errors_json,
+           rejection_reason = EXCLUDED.rejection_reason,
+           exception_reason = EXCLUDED.exception_reason,
+           candidate_match_product_id = EXCLUDED.candidate_match_product_id,
+           match_confidence = EXCLUDED.match_confidence,
+           classification_confidence = EXCLUDED.classification_confidence,
+           markethub_product_id = EXCLUDED.markethub_product_id,
+           markethub_listing_id = EXCLUDED.markethub_listing_id,
+           last_checked_at = EXCLUDED.last_checked_at,
+           published_product_id = EXCLUDED.published_product_id,
+           updated_at = EXCLUDED.updated_at`,
         [
           it.id,
           it.sweepJobId,
+          it.discoveryRunId ?? null,
+          it.discoveryCategorySlug ?? null,
           it.supplierId,
           it.supplierPlatform,
           it.supplierProductId,
@@ -321,6 +527,7 @@ async function bestEffortSyncSweepToPostgres(input: {
           it.roundingRule,
           it.sellerName,
           it.sellerRating,
+          it.reviewCount ?? null,
           it.sourceUrl,
           it.affiliateUrl,
           it.availability,
@@ -337,12 +544,20 @@ async function bestEffortSyncSweepToPostgres(input: {
           it.deliveryRestrictions,
           it.estimatedDeliveryMinDays,
           it.estimatedDeliveryMaxDays,
+          it.shippingEvidence ? JSON.stringify(it.shippingEvidence) : null,
           it.importStatus,
           it.isPublished,
           it.isDuplicate,
           it.duplicateOfId,
           JSON.stringify(it.validationErrors),
           it.failureReason,
+          it.rejectionReason ?? null,
+          it.exceptionReason ?? null,
+          it.candidateMatchProductId ?? null,
+          it.matchConfidence ?? null,
+          it.classificationConfidence ?? null,
+          it.markethubProductId ?? null,
+          it.markethubListingId ?? null,
           it.lastCheckedAt,
           it.publishedProductId,
           it.createdAt,
@@ -350,9 +565,10 @@ async function bestEffortSyncSweepToPostgres(input: {
         ],
       );
     }
+
     if (input.alert) {
       const a = input.alert;
-      await pgQuery(
+      await client.query(
         `INSERT INTO sweep_monitor_alerts (external_id, imported_product_id, product_title, alert_type, previous_value, next_value, message, resolved, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (external_id) DO NOTHING`,
@@ -369,9 +585,32 @@ async function bestEffortSyncSweepToPostgres(input: {
         ],
       );
     }
-  } catch {
-    // Non-fatal in preview/disconnected environments
-  }
+
+    if (input.historyEntry) {
+      const h = input.historyEntry;
+      await client.query(
+        `INSERT INTO sweep_price_history (external_id, imported_product_id, supplier_price, displayed_price, currency_code, rwanda_shipping_status, shipping_cost, availability, note, recorded_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (external_id) DO NOTHING`,
+        [
+          h.id,
+          h.importedProductId,
+          h.supplierPrice,
+          h.displayedPrice,
+          h.currencyCode,
+          h.rwandaShippingStatus,
+          h.shippingCost,
+          h.availability,
+          h.note,
+          h.recordedAt,
+        ],
+      );
+    }
+
+    if (input.deletedItemId) {
+      await client.query(`DELETE FROM sweep_imported_products WHERE external_id = $1`, [input.deletedItemId]);
+    }
+  });
 }
 
 function buildSweepItemFromRaw(input: {
@@ -463,6 +702,7 @@ function buildSweepItemFromRaw(input: {
     roundingRule: pricing.roundingRule,
     sellerName: raw.sellerName,
     sellerRating: raw.sellerRating,
+    reviewCount: null,
     sourceUrl: raw.sourceUrl,
     affiliateUrl: raw.affiliateUrl,
     availability: raw.availability,
@@ -503,7 +743,6 @@ function buildSweepItemFromRaw(input: {
       item.validationErrors = check.reasons;
     }
   } else {
-    // Still populate validation hints so admins see any issues before manual approval
     const check = validateAutoPublishEligibility(item, { ...config, autoPublishRequireFreeRwanda: false });
     item.validationErrors = check.reasons;
   }
@@ -526,6 +765,7 @@ export interface ExecuteProductSweepInput {
   rateLimiter?: SweepRateLimiter;
   allowLocalhostForTest?: boolean;
   requireHttps?: boolean;
+  explicitDevDb?: MarketHubDatabase | null;
 }
 
 export interface ExecuteProductSweepResult {
@@ -536,7 +776,7 @@ export interface ExecuteProductSweepResult {
 }
 
 /**
- * Executes a Product Sweep for one or more URLs (product, store, category, collection, or authorized feed).
+ * Secondary Manual URL Sweep tool (preserved for optional ad-hoc imports alongside autonomous discovery).
  */
 export async function executeProductSweep(input: ExecuteProductSweepInput): Promise<ExecuteProductSweepResult> {
   const {
@@ -611,7 +851,7 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
         finishedAt: nowIso,
       };
       store.addSweepJob(blockedJob);
-      await bestEffortSyncSweepToPostgres({ job: blockedJob });
+      await persistSweepStateToPostgres({ job: blockedJob });
       jobs.push(blockedJob);
       continue;
     }
@@ -650,7 +890,7 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
         finishedAt: nowIso,
       };
       store.addSweepJob(unsupportedJob);
-      await bestEffortSyncSweepToPostgres({ job: unsupportedJob });
+      await persistSweepStateToPostgres({ job: unsupportedJob });
       jobs.push(unsupportedJob);
       continue;
     }
@@ -674,7 +914,7 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
     let jobDuplicates = 0;
     let jobFreeRw = 0;
     let jobPaid = 0;
-    let jobFailed = extractResult.ok ? 0 : 1;
+    const jobFailed = extractResult.ok ? 0 : 1;
 
     if (extractResult.ok) {
       for (const raw of extractResult.items) {
@@ -706,8 +946,24 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
           continue;
         }
 
+        if (built.isPublished && built.importStatus === 'published') {
+          const catalogProduct = toInternationalImportProduct(
+            built,
+            supplier?.name ?? (detected.platform === 'aliexpress' ? 'AliExpress Affiliate' : 'Authorized Partner Feed'),
+            currencies,
+          );
+          store.upsertPublishedSweepProduct(catalogProduct);
+          const unified = await syncUnifiedCatalogItem({
+            item: built,
+            currencies,
+            explicitDevDb: input.explicitDevDb,
+          });
+          built.markethubProductId = unified.productId;
+          built.markethubListingId = unified.listingId;
+        }
+
         store.upsertSweepItem(built);
-        store.appendSweepHistory({
+        const initialHistory: SweepPriceHistoryEntry = {
           id: uid('shist'),
           importedProductId: built.id,
           supplierPrice: built.supplierPrice,
@@ -718,18 +974,10 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
           availability: built.availability,
           note: `Initial sweep import (${built.markupPercent}% markup)`,
           recordedAt: finishedIso,
-        });
+        };
+        store.appendSweepHistory(initialHistory);
 
-        if (built.isPublished && built.importStatus === 'published') {
-          const catalogProduct = toInternationalImportProduct(
-            built,
-            supplier?.name ?? (detected.platform === 'aliexpress' ? 'AliExpress Affiliate' : 'Authorized Partner Feed'),
-            currencies,
-          );
-          store.upsertPublishedSweepProduct(catalogProduct);
-        }
-
-        await bestEffortSyncSweepToPostgres({ item: built });
+        await persistSweepStateToPostgres({ item: built, historyEntry: initialHistory });
         importedItems.push(built);
         jobImported += 1;
         if (built.rwandaShippingStatus === 'FREE_TO_RWANDA') jobFreeRw += 1;
@@ -769,7 +1017,7 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
     };
 
     store.addSweepJob(job);
-    await bestEffortSyncSweepToPostgres({ job });
+    await persistSweepStateToPostgres({ job });
     jobs.push(job);
   }
 
@@ -781,19 +1029,774 @@ export async function executeProductSweep(input: ExecuteProductSweepInput): Prom
   };
 }
 
+export interface AutonomousDiscoveryCycleResult {
+  ok: boolean;
+  status: DiscoveryRunRecord['status'] | 'skipped_locked';
+  run: DiscoveryRunRecord | null;
+  discoveredCount: number;
+  freeRwandaCount: number;
+  rejectedShippingCount: number;
+  importedCount: number;
+  publishedCount: number;
+  updatedCount: number;
+  exceptionCount: number;
+  duplicateCount: number;
+  failedCount: number;
+  missingEnvVars: string[];
+  message: string;
+}
+
+/**
+ * Autonomous AliExpress Discovery & Auto-Publishing Engine.
+ * Runs category-scoped AliExpress Affiliate API searches for Rwanda (`RW`),
+ * strictly verifies FREE_TO_RWANDA shipping, applies 15% markup, classifies into
+ * MarketHub's unified categories, performs canonical product matching,
+ * publishes passing products automatically, and queues uncertain/ambiguous items.
+ */
+export async function runAutonomousDiscoveryCycle(input: {
+  store: InternationalImportsStore;
+  currencies: CurrencyInfo[];
+  workerId: string;
+  triggerSource: DiscoveryRunTrigger;
+  idempotencyKey?: string;
+  force?: boolean;
+  categorySlugs?: string[];
+  fetchImpl?: typeof safeFetchExternal;
+  explicitDevDb?: MarketHubDatabase | null;
+  onAdminNotification?: (alert: SweepMonitorAlert) => Promise<void> | void;
+}): Promise<AutonomousDiscoveryCycleResult> {
+  const { store, currencies, workerId, triggerSource } = input;
+  const nowIso = new Date().toISOString();
+  const creds = inspectAliExpressAutonomousCredentials();
+
+  // Strictly block any discovery simulation if official AliExpress Affiliate credentials are missing
+  if (!creds.allCredentialsConfigured) {
+    const errMsg = `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}). Autonomous discovery halted without fabricating products.`;
+    const nextConfig = store.updateSweepConfig(
+      {
+        engineStatus: 'NEEDS_CONFIGURATION',
+        lastDiscoveryError: errMsg,
+        schedulerHeartbeatAt: nowIso,
+      },
+      workerId,
+    );
+    await persistSweepStateToPostgres({ config: nextConfig });
+
+    return {
+      ok: false,
+      status: 'awaiting_credentials',
+      run: null,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      missingEnvVars: creds.missingEnvVars,
+      message: errMsg,
+    };
+  }
+
+  const currentConfig = store.getSweepConfig();
+  if (currentConfig.engineStatus === 'PAUSED' && !input.force) {
+    return {
+      ok: true,
+      status: 'paused',
+      run: null,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      missingEnvVars: [],
+      message: 'Autonomous discovery engine is currently paused.',
+    };
+  }
+
+  const allDiscoveryCategories = store.getDiscoveryCategories().filter((c) => c.isEnabled);
+  const selectedCategories =
+    input.categorySlugs && input.categorySlugs.length > 0
+      ? allDiscoveryCategories.filter(
+          (c) => input.categorySlugs!.includes(c.slug) || input.categorySlugs!.includes(c.id),
+        )
+      : allDiscoveryCategories;
+
+  if (selectedCategories.length === 0) {
+    return {
+      ok: true,
+      status: 'completed',
+      run: null,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      missingEnvVars: [],
+      message: 'No enabled discovery categories configured.',
+    };
+  }
+
+  const idempotencyKey =
+    input.idempotencyKey?.trim() ||
+    `auto-${triggerSource}-${Math.floor(Date.now() / 60_000)}-${selectedCategories.length}`;
+
+  // Distributed lock acquisition (PG atomic lock when configured + in-memory/file lock)
+  if (isPostgresConfigured()) {
+    await withTransaction(async (client) => {
+      // Recover expired stale locks in PostgreSQL before attempting acquisition
+      await client.query(
+        `UPDATE discovery_runs
+         SET status = 'failed',
+             error_message = COALESCE(error_message, 'Worker lock expired before completion; recovered automatically.'),
+             finished_at = NOW()
+         WHERE status = 'running' AND lock_expires_at <= NOW()`,
+      );
+    });
+  }
+
+  const lockRes = store.tryAcquireDiscoveryLock({
+    workerId,
+    triggerSource,
+    idempotencyKey,
+    categoriesTotal: selectedCategories.length,
+    lockTtlMs: 300_000,
+  });
+
+  if (!lockRes.acquired || !lockRes.run) {
+    return {
+      ok: false,
+      status: 'skipped_locked',
+      run: lockRes.existingRun ?? null,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      missingEnvVars: [],
+      message: `Skipped overlapping run: lock already held (${lockRes.existingRun?.id ?? 'duplicate idempotencyKey'}).`,
+    };
+  }
+
+  const run = lockRes.run;
+  try {
+    await persistSweepStateToPostgres({ discoveryRun: run });
+  } catch (pgLockErr) {
+    // Release local running lock if PostgreSQL unique index rejected concurrent insert
+    store.updateDiscoveryRun(run.id, {
+      status: 'failed',
+      errorMessage: pgLockErr instanceof Error ? pgLockErr.message : 'PostgreSQL lock conflict.',
+      finishedAt: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      status: 'skipped_locked',
+      run: null,
+      discoveredCount: 0,
+      freeRwandaCount: 0,
+      rejectedShippingCount: 0,
+      importedCount: 0,
+      publishedCount: 0,
+      updatedCount: 0,
+      exceptionCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      missingEnvVars: [],
+      message: 'Another worker holds the PostgreSQL discovery lock.',
+    };
+  }
+
+  const logs: SweepJobLogEntry[] = [...run.logs];
+  const canonicalCategories: Category[] = await listCanonicalCategories(input.explicitDevDb);
+  let canonicalProducts = await listCanonicalProductsForMatching(input.explicitDevDb);
+  const aliExpressSupplier = store.getSupplierById('sup-aliexpress');
+
+  let categoriesCompleted = 0;
+  let discoveredCount = 0;
+  let freeRwandaCount = 0;
+  let rejectedShippingCount = 0;
+  let importedCount = 0;
+  let publishedCount = 0;
+  let updatedCount = 0;
+  const unavailableCount = 0;
+  let exceptionCount = 0;
+  let duplicateCount = 0;
+  let failedCount = 0;
+  let quotaRemaining: number | null = currentConfig.apiQuotaRemaining;
+  let rateLimitedHit = false;
+  let lastError: string | null = null;
+
+  const perCategoryLimit = Math.max(
+    1,
+    Math.min(25, Math.ceil(currentConfig.productsPerRun / Math.max(1, selectedCategories.length))),
+  );
+
+  for (const dcat of selectedCategories) {
+    const catCheckIso = new Date().toISOString();
+    const discoveryRes = await discoverAliExpressProductsForCategory({
+      aliexpressCategoryId: dcat.aliexpressCategoryId,
+      keywords: dcat.keywords,
+      destinationCountry: currentConfig.destinationCountry ?? 'RW',
+      pageNo: 1,
+      pageSize: perCategoryLimit,
+      minSupplierPriceUsd: currentConfig.minSupplierPriceUsd,
+      maxSupplierPriceUsd: currentConfig.maxSupplierPriceUsd,
+      fetchImpl: input.fetchImpl,
+    });
+
+    if (discoveryRes.quotaRemaining !== null) {
+      quotaRemaining = discoveryRes.quotaRemaining;
+    }
+
+    if (!discoveryRes.ok) {
+      failedCount += 1;
+      lastError = discoveryRes.message;
+      logs.push({
+        timestamp: catCheckIso,
+        level: discoveryRes.rateLimited ? 'warn' : 'error',
+        message: `[${dcat.name}] ${discoveryRes.message}`,
+      });
+      if (discoveryRes.rateLimited) {
+        rateLimitedHit = true;
+        break;
+      }
+      categoriesCompleted += 1;
+      continue;
+    }
+
+    let catFreeCount = 0;
+    const catTotal = discoveryRes.candidates.length;
+    discoveredCount += catTotal;
+
+    for (const candidate of discoveryRes.candidates) {
+      const p = candidate.product;
+      const itemNow = new Date().toISOString();
+      const canonicalUrl = canonicalizeProductUrl(p.productUrl);
+
+      // Apply optional quality filters
+      if (
+        currentConfig.minSellerRating !== null &&
+        p.rating !== null &&
+        p.rating < currentConfig.minSellerRating
+      ) {
+        continue;
+      }
+      if (
+        currentConfig.minReviewCount !== null &&
+        p.reviewCount !== null &&
+        p.reviewCount < currentConfig.minReviewCount
+      ) {
+        continue;
+      }
+
+      const existingItems = store.getSweepItems();
+      const duplicateMatch = findDuplicateSweepItem(existingItems, {
+        supplierId: 'sup-aliexpress',
+        supplierProductId: p.externalProductId,
+        canonicalUrl,
+        gtin: p.gtin,
+      });
+
+      const supplierPriceUsd = convertCurrency(p.originalPrice, p.originalCurrency, 'USD', currencies);
+      const shipEval = evaluateRwandaShipping({
+        destinationCountry: currentConfig.destinationCountry ?? 'RW',
+        shipsToDestination: candidate.shippingOption.shipsToDestination,
+        shippingVerified: candidate.shippingOption.shippingVerified,
+        shippingCost: candidate.shippingOption.shippingCost,
+        shippingCurrency: candidate.shippingOption.shippingCurrency,
+        freeShippingEligible: candidate.shippingOption.freeShippingEligible,
+        freeShippingCondition: candidate.shippingOption.freeShippingCondition,
+        freeShippingMinOrderUsd: candidate.shippingOption.freeShippingMinOrderUsd,
+        freeShippingMinQuantity: candidate.shippingOption.freeShippingMinQuantity,
+        supplierPriceUsd,
+        carrierOrMethod: candidate.shippingOption.carrierOrMethod,
+        deliveryRestrictions: candidate.shippingOption.deliveryRestrictions,
+        estimatedDeliveryMinDays: candidate.shippingOption.estimatedDeliveryMinDays,
+        estimatedDeliveryMaxDays: candidate.shippingOption.estimatedDeliveryMaxDays,
+        lastVerifiedAt: itemNow,
+      });
+
+      // Handle already-known product cleanly without creating duplicates
+      if (duplicateMatch) {
+        duplicateCount += 1;
+        const nextMarkup = resolveEffectiveMarkupPercent({
+          config: currentConfig,
+          categorySlug: duplicateMatch.categorySlug,
+          categoryId: duplicateMatch.categoryId,
+        });
+        const nextPricing = calculateSweepPricing({
+          supplierPrice: p.originalPrice,
+          supplierCurrency: p.originalCurrency,
+          currencies,
+          markupPercent: nextMarkup,
+          roundingMode: currentConfig.roundingMode,
+        });
+        const priceMoved = Math.abs(nextPricing.supplierPrice - duplicateMatch.supplierPrice) >= 0.01;
+        const shipChanged = shipEval.status !== duplicateMatch.rwandaShippingStatus;
+        if (priceMoved || shipChanged || p.availability !== duplicateMatch.availability) {
+          updatedCount += 1;
+          const nextPublished =
+            duplicateMatch.isPublished &&
+            p.availability !== 'out_of_stock' &&
+            p.availability !== 'unavailable' &&
+            (!currentConfig.autoPublishRequireFreeRwanda || shipEval.status === 'FREE_TO_RWANDA');
+
+          const updatedExisting: SweepImportedProduct = {
+            ...duplicateMatch,
+            supplierPrice: nextPricing.supplierPrice,
+            supplierCurrency: nextPricing.supplierCurrency,
+            markupAmount: nextPricing.markupAmount,
+            displayedPrice: nextPricing.displayedPrice,
+            availability: p.availability,
+            stockQuantity: p.stockQuantity,
+            rwandaShippingStatus: shipEval.status,
+            shippingCost: shipEval.shippingOption.shippingCost,
+            shippingCurrency: shipEval.shippingOption.shippingCurrency,
+            freeShippingEligible: shipEval.freeShippingEligible,
+            shippingEvidence: candidate.shippingEvidence,
+            isPublished: nextPublished,
+            importStatus: nextPublished
+              ? 'published'
+              : shipEval.status !== 'FREE_TO_RWANDA' && currentConfig.autoPublishRequireFreeRwanda
+                ? 'rejected_shipping'
+                : duplicateMatch.importStatus,
+            rejectionReason:
+              shipEval.status !== 'FREE_TO_RWANDA' && currentConfig.autoPublishRequireFreeRwanda
+                ? shipEval.reason
+                : null,
+            lastCheckedAt: itemNow,
+            updatedAt: itemNow,
+          };
+
+          if (updatedExisting.isPublished && updatedExisting.importStatus === 'published') {
+            store.upsertPublishedSweepProduct(
+              toInternationalImportProduct(
+                updatedExisting,
+                aliExpressSupplier?.name ?? 'AliExpress Affiliate (Official IOP API)',
+                currencies,
+              ),
+            );
+            await syncUnifiedCatalogItem({
+              item: updatedExisting,
+              currencies,
+              matchedCanonicalProductId: updatedExisting.markethubProductId,
+              explicitDevDb: input.explicitDevDb,
+            });
+          } else if (duplicateMatch.isPublished) {
+            if (updatedExisting.publishedProductId) {
+              store.removePublishedSweepProduct(updatedExisting.publishedProductId);
+            }
+            await deactivateUnifiedCatalogItem({
+              item: updatedExisting,
+              reason: shipEval.reason,
+              explicitDevDb: input.explicitDevDb,
+            });
+          }
+
+          store.upsertSweepItem(updatedExisting);
+          await persistSweepStateToPostgres({ item: updatedExisting });
+        }
+        continue;
+      }
+
+      // Check delivery window filter
+      if (
+        currentConfig.maxDeliveryDays !== null &&
+        shipEval.shippingOption.estimatedDeliveryMaxDays !== null &&
+        shipEval.shippingOption.estimatedDeliveryMaxDays > currentConfig.maxDeliveryDays
+      ) {
+        rejectedShippingCount += 1;
+        continue;
+      }
+
+      // Classify into MarketHub canonical taxonomy
+      const classification = await classifyDiscoveredProduct({
+        title: p.title,
+        description: p.description,
+        supplierCategoryHint: candidate.categoryNameHint,
+        mappedMarketHubCategorySlug: dcat.markethubCategorySlug,
+        categories: canonicalCategories,
+      });
+
+      const markupPercent = resolveEffectiveMarkupPercent({
+        config: currentConfig,
+        categorySlug: classification.categorySlug,
+        categoryId: classification.categoryId,
+      });
+      const pricing = calculateSweepPricing({
+        supplierPrice: p.originalPrice,
+        supplierCurrency: p.originalCurrency,
+        currencies,
+        markupPercent,
+        roundingMode: currentConfig.roundingMode,
+      });
+
+      const isFreeRwanda = shipEval.status === 'FREE_TO_RWANDA';
+      if (isFreeRwanda) {
+        freeRwandaCount += 1;
+        catFreeCount += 1;
+      } else {
+        rejectedShippingCount += 1;
+      }
+
+      // Canonical match evaluation against existing MarketHub products
+      const matchOutcome = isFreeRwanda
+        ? matchAgainstUnifiedCatalog({
+            title: p.title,
+            gtin: p.gtin,
+            imageUrl: p.imageUrl,
+            existingProducts: canonicalProducts,
+          })
+        : { kind: 'no_match' as const, matchedProduct: null, confidence: 0, reason: '' };
+
+      const newItemId = uid('swp');
+      const built: SweepImportedProduct = {
+        id: newItemId,
+        sweepJobId: run.id,
+        discoveryRunId: run.id,
+        discoveryCategorySlug: dcat.slug,
+        supplierId: 'sup-aliexpress',
+        supplierPlatform: 'aliexpress',
+        supplierProductId: p.externalProductId,
+        sku: p.sku,
+        gtin: p.gtin,
+        canonicalUrl,
+        title: p.title,
+        description: p.description,
+        imageUrl: p.imageUrl,
+        images: p.images,
+        categoryId: classification.categoryId,
+        categorySlug: classification.categorySlug,
+        categoryName: classification.categoryName,
+        variants: p.variants,
+        availableSizes: [],
+        availableColors: [],
+        supplierPrice: pricing.supplierPrice,
+        supplierCurrency: pricing.supplierCurrency,
+        markupPercent: pricing.markupPercent,
+        markupAmount: pricing.markupAmount,
+        displayedPrice: pricing.displayedPrice,
+        displayedCurrency: pricing.displayedCurrency,
+        roundingRule: pricing.roundingRule,
+        sellerName: p.sellerName || 'AliExpress Verified Seller',
+        sellerRating: p.rating,
+        reviewCount: p.reviewCount,
+        sourceUrl: p.productUrl,
+        affiliateUrl: p.affiliateUrl,
+        availability: p.availability,
+        stockQuantity: p.stockQuantity,
+        rwandaShippingStatus: shipEval.status,
+        shippingCost: shipEval.shippingOption.shippingCost,
+        shippingCurrency: shipEval.shippingOption.shippingCurrency,
+        shippingDestination: currentConfig.destinationCountry ?? 'RW',
+        freeShippingEligible: shipEval.freeShippingEligible,
+        freeShippingCondition: shipEval.shippingOption.freeShippingCondition,
+        freeShippingMinOrderUsd: shipEval.shippingOption.freeShippingMinOrderUsd,
+        freeShippingMinQuantity: shipEval.shippingOption.freeShippingMinQuantity ?? null,
+        shippingMethod: shipEval.shippingOption.carrierOrMethod,
+        deliveryRestrictions: shipEval.shippingOption.deliveryRestrictions ?? null,
+        estimatedDeliveryMinDays: shipEval.shippingOption.estimatedDeliveryMinDays,
+        estimatedDeliveryMaxDays: shipEval.shippingOption.estimatedDeliveryMaxDays,
+        shippingEvidence: candidate.shippingEvidence,
+        importStatus: 'pending_review',
+        isPublished: false,
+        isDuplicate: false,
+        duplicateOfId: null,
+        validationErrors: [],
+        failureReason: null,
+        rejectionReason: null,
+        exceptionReason: null,
+        candidateMatchProductId: matchOutcome.matchedProduct?.id ?? null,
+        matchConfidence: matchOutcome.confidence > 0 ? matchOutcome.confidence : null,
+        classificationConfidence: classification.confidence,
+        markethubProductId: matchOutcome.kind === 'exact_match' ? matchOutcome.matchedProduct?.id ?? null : null,
+        markethubListingId: null,
+        lastCheckedAt: itemNow,
+        publishedProductId: null,
+        createdAt: itemNow,
+        updatedAt: itemNow,
+      };
+
+      // Decision Gate 1: Reject paid/unverified/unavailable shipping to Rwanda immediately
+      if (!isFreeRwanda && currentConfig.autoPublishRequireFreeRwanda) {
+        built.importStatus = 'rejected_shipping';
+        built.isPublished = false;
+        built.rejectionReason = candidate.shippingEvidence.reason;
+        built.validationErrors = [candidate.shippingEvidence.reason];
+        store.upsertSweepItem(built);
+        await persistSweepStateToPostgres({ item: built });
+        continue;
+      }
+
+      importedCount += 1;
+
+      // Decision Gate 2: Route uncertain categorization OR ambiguous canonical matches to Exception Review queue
+      if (classification.uncertain || matchOutcome.kind === 'ambiguous_match') {
+        built.importStatus = 'exception_review';
+        built.isPublished = false;
+        built.exceptionReason = classification.uncertain ? classification.reason : matchOutcome.reason;
+        exceptionCount += 1;
+        store.upsertSweepItem(built);
+        await persistSweepStateToPostgres({ item: built });
+        continue;
+      }
+
+      // Decision Gate 3: Auto-publish if mode is AUTO_PUBLISH and eligibility passes
+      if (currentConfig.publishingMode === 'AUTO_PUBLISH') {
+        const elig = validateAutoPublishEligibility(built, currentConfig);
+        if (elig.eligible) {
+          built.importStatus = 'published';
+          built.isPublished = true;
+          built.publishedProductId = `intl-sweep-${built.id}`;
+
+          const unified = await syncUnifiedCatalogItem({
+            item: built,
+            currencies,
+            matchedCanonicalProductId: built.markethubProductId,
+            explicitDevDb: input.explicitDevDb,
+          });
+          built.markethubProductId = unified.productId;
+          built.markethubListingId = unified.listingId;
+
+          store.upsertPublishedSweepProduct(
+            toInternationalImportProduct(
+              built,
+              aliExpressSupplier?.name ?? 'AliExpress Affiliate (Official IOP API)',
+              currencies,
+            ),
+          );
+          publishedCount += 1;
+          canonicalProducts = await listCanonicalProductsForMatching(input.explicitDevDb);
+        } else {
+          built.importStatus = 'exception_review';
+          built.isPublished = false;
+          built.validationErrors = elig.reasons;
+          built.exceptionReason = elig.reasons.join(' ');
+          exceptionCount += 1;
+        }
+      } else {
+        built.importStatus = 'pending_review';
+        built.isPublished = false;
+      }
+
+      store.upsertSweepItem(built);
+      const histEntry: SweepPriceHistoryEntry = {
+        id: uid('shist'),
+        importedProductId: built.id,
+        supplierPrice: built.supplierPrice,
+        displayedPrice: built.displayedPrice,
+        currencyCode: built.displayedCurrency,
+        rwandaShippingStatus: built.rwandaShippingStatus,
+        shippingCost: built.shippingCost,
+        availability: built.availability,
+        note: `Autonomous discovery import (${dcat.name}, +${built.markupPercent}% markup)`,
+        recordedAt: itemNow,
+      };
+      store.appendSweepHistory(histEntry);
+      await persistSweepStateToPostgres({ item: built, historyEntry: histEntry });
+    }
+
+    categoriesCompleted += 1;
+    const updatedDcat = store.updateDiscoveryCategory(dcat.id, {
+      lastDiscoveredAt: catCheckIso,
+      lastItemCount: catTotal,
+      lastFreeRwandaCount: catFreeCount,
+    });
+    logs.push({
+      timestamp: catCheckIso,
+      level: 'info',
+      message: `[${dcat.name}] Discovered ${catTotal} item(s), ${catFreeCount} verified FREE_TO_RWANDA.`,
+    });
+
+    // Checkpoint discovery run progress + extend lock TTL
+    const checkpointRun = store.updateDiscoveryRun(run.id, {
+      lockExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+      categoriesCompleted,
+      discoveredCount,
+      freeRwandaCount,
+      rejectedShippingCount,
+      importedCount,
+      publishedCount,
+      updatedCount,
+      unavailableCount,
+      exceptionCount,
+      duplicateCount,
+      failedCount,
+      logs,
+    });
+    if (updatedDcat || checkpointRun) {
+      await persistSweepStateToPostgres({
+        discoveryCategory: updatedDcat ?? undefined,
+        discoveryRun: checkpointRun ?? undefined,
+      });
+    }
+  }
+
+  const finishedIso = new Date().toISOString();
+  const finalStatus: DiscoveryRunRecord['status'] = rateLimitedHit
+    ? 'rate_limited'
+    : failedCount > 0 && categoriesCompleted > 0
+      ? 'partial'
+      : failedCount > 0 && categoriesCompleted === 0
+        ? 'failed'
+        : 'completed';
+
+  const nextDiscoveryAt = new Date(
+    Date.now() + Math.max(15, currentConfig.discoveryIntervalMinutes) * 60_000,
+  ).toISOString();
+
+  const completedRun = store.updateDiscoveryRun(run.id, {
+    status: finalStatus,
+    categoriesCompleted,
+    discoveredCount,
+    freeRwandaCount,
+    rejectedShippingCount,
+    importedCount,
+    publishedCount,
+    updatedCount,
+    unavailableCount,
+    exceptionCount,
+    duplicateCount,
+    failedCount,
+    errorMessage: lastError,
+    logs,
+    finishedAt: finishedIso,
+  });
+
+  const nextConfig = store.updateSweepConfig(
+    {
+      lastDiscoveryAt: finishedIso,
+      nextDiscoveryAt,
+      lastDiscoveryError: lastError,
+      apiQuotaRemaining: quotaRemaining,
+      schedulerHeartbeatAt: finishedIso,
+    },
+    workerId,
+  );
+
+  await persistSweepStateToPostgres({
+    config: nextConfig,
+    discoveryRun: completedRun ?? undefined,
+  });
+
+  return {
+    ok: finalStatus === 'completed' || finalStatus === 'partial',
+    status: finalStatus,
+    run: completedRun,
+    discoveredCount,
+    freeRwandaCount,
+    rejectedShippingCount,
+    importedCount,
+    publishedCount,
+    updatedCount,
+    exceptionCount,
+    duplicateCount,
+    failedCount,
+    missingEnvVars: [],
+    message:
+      lastError ||
+      `Discovery run completed: ${discoveredCount} discovered, ${freeRwandaCount} free to Rwanda, ${publishedCount} published, ${exceptionCount} queued for exception review.`,
+  };
+}
+
+/**
+ * Resolves an Exception Review queue item (ambiguous product match or uncertain category).
+ */
+export async function resolveExceptionItem(input: {
+  store: InternationalImportsStore;
+  id: string;
+  action: 'approve_publish' | 'reject';
+  categoryId?: string;
+  matchProductId?: string | 'new';
+  currencies: CurrencyInfo[];
+  actorEmail: string;
+  explicitDevDb?: MarketHubDatabase | null;
+}): Promise<SweepImportedProduct | null> {
+  const existing = input.store.getSweepItemById(input.id);
+  if (!existing) return null;
+
+  if (input.action === 'reject') {
+    return rejectSweepItem(input.store, input.id, input.explicitDevDb);
+  }
+
+  const now = new Date().toISOString();
+  const categories = await listCanonicalCategories(input.explicitDevDb);
+  const chosenCategory = input.categoryId
+    ? categories.find((c) => c.id === input.categoryId || c.slug === input.categoryId)
+    : undefined;
+
+  const targetMatchId =
+    input.matchProductId === 'new'
+      ? null
+      : input.matchProductId || existing.candidateMatchProductId || null;
+
+  const updated: SweepImportedProduct = {
+    ...existing,
+    categoryId: chosenCategory?.id ?? existing.categoryId,
+    categorySlug: chosenCategory?.slug ?? existing.categorySlug,
+    categoryName: chosenCategory?.name ?? existing.categoryName,
+    markethubProductId: targetMatchId,
+    exceptionReason: null,
+    validationErrors: [],
+    importStatus: 'published',
+    isPublished: true,
+    publishedProductId: existing.publishedProductId || `intl-sweep-${existing.id}`,
+    updatedAt: now,
+  };
+
+  const check = validateAutoPublishEligibility(updated, input.store.getSweepConfig(), {
+    allowMissingImage: true,
+  });
+  if (!check.eligible) {
+    throw new Error(`Cannot approve exception item: ${check.reasons.join(' ')}`);
+  }
+
+  const unified = await syncUnifiedCatalogItem({
+    item: updated,
+    currencies: input.currencies,
+    matchedCanonicalProductId: targetMatchId,
+    explicitDevDb: input.explicitDevDb,
+  });
+  updated.markethubProductId = unified.productId;
+  updated.markethubListingId = unified.listingId;
+
+  const supplier = input.store.getSupplierById(updated.supplierId);
+  input.store.upsertPublishedSweepProduct(
+    toInternationalImportProduct(updated, supplier?.name ?? 'AliExpress Affiliate', input.currencies),
+  );
+  input.store.upsertSweepItem(updated);
+  await persistSweepStateToPostgres({ item: updated });
+  return updated;
+}
+
 export async function approveSweepItem(
   store: InternationalImportsStore,
   id: string,
   currencies: CurrencyInfo[],
   actorEmail: string,
   autoPublishNow = false,
+  explicitDevDb?: MarketHubDatabase | null,
 ): Promise<SweepImportedProduct | null> {
   const existing = store.getSweepItemById(id);
   if (!existing) return null;
   const now = new Date().toISOString();
 
   if (autoPublishNow) {
-    return publishSweepItem(store, id, currencies, actorEmail);
+    return publishSweepItem(store, id, currencies, actorEmail, explicitDevDb);
   }
 
   const updated: SweepImportedProduct = {
@@ -802,13 +1805,14 @@ export async function approveSweepItem(
     updatedAt: now,
   };
   store.upsertSweepItem(updated);
-  await bestEffortSyncSweepToPostgres({ item: updated });
+  await persistSweepStateToPostgres({ item: updated });
   return updated;
 }
 
 export async function rejectSweepItem(
   store: InternationalImportsStore,
   id: string,
+  explicitDevDb?: MarketHubDatabase | null,
 ): Promise<SweepImportedProduct | null> {
   const existing = store.getSweepItemById(id);
   if (!existing) return null;
@@ -822,8 +1826,13 @@ export async function rejectSweepItem(
     isPublished: false,
     updatedAt: now,
   };
+  await deactivateUnifiedCatalogItem({
+    item: updated,
+    reason: 'Rejected by admin',
+    explicitDevDb,
+  });
   store.upsertSweepItem(updated);
-  await bestEffortSyncSweepToPostgres({ item: updated });
+  await persistSweepStateToPostgres({ item: updated });
   return updated;
 }
 
@@ -854,13 +1863,16 @@ export async function editSweepItem(
     affiliateUrl: string;
   }>,
   currencies: CurrencyInfo[],
+  explicitDevDb?: MarketHubDatabase | null,
 ): Promise<SweepImportedProduct | null> {
   const existing = store.getSweepItemById(id);
   if (!existing) return null;
   const now = new Date().toISOString();
-  const categories = store.getCategories();
+  const categories = await listCanonicalCategories(explicitDevDb);
+  const intlCats = store.getCategories();
   const nextCat = patch.categoryId
-    ? categories.find((c) => c.id === patch.categoryId || c.slug === patch.categoryId) ?? {
+    ? categories.find((c) => c.id === patch.categoryId || c.slug === patch.categoryId) ??
+      intlCats.find((c) => c.id === patch.categoryId || c.slug === patch.categoryId) ?? {
         id: existing.categoryId,
         slug: existing.categorySlug,
         name: existing.categoryName,
@@ -972,18 +1984,27 @@ export async function editSweepItem(
     if (updated.publishedProductId) {
       store.removePublishedSweepProduct(updated.publishedProductId);
     }
+    await deactivateUnifiedCatalogItem({ item: updated, explicitDevDb });
   } else if (updated.isPublished && updated.importStatus === 'published') {
     const supplier = store.getSupplierById(updated.supplierId);
     store.upsertPublishedSweepProduct(
       toInternationalImportProduct(updated, supplier?.name ?? 'Authorized Partner', currencies),
     );
+    const unified = await syncUnifiedCatalogItem({
+      item: updated,
+      currencies,
+      matchedCanonicalProductId: updated.markethubProductId,
+      explicitDevDb,
+    });
+    updated.markethubProductId = unified.productId;
+    updated.markethubListingId = unified.listingId;
   }
 
   const check = validateAutoPublishEligibility(updated, store.getSweepConfig());
   updated.validationErrors = check.reasons;
 
   store.upsertSweepItem(updated);
-  await bestEffortSyncSweepToPostgres({ item: updated });
+  await persistSweepStateToPostgres({ item: updated });
   return updated;
 }
 
@@ -992,6 +2013,7 @@ export async function publishSweepItem(
   id: string,
   currencies: CurrencyInfo[],
   _actorEmail: string,
+  explicitDevDb?: MarketHubDatabase | null,
 ): Promise<SweepImportedProduct> {
   const existing = store.getSweepItemById(id);
   if (!existing) {
@@ -1021,6 +2043,15 @@ export async function publishSweepItem(
     updatedAt: now,
   };
 
+  const unified = await syncUnifiedCatalogItem({
+    item: updated,
+    currencies,
+    matchedCanonicalProductId: updated.markethubProductId,
+    explicitDevDb,
+  });
+  updated.markethubProductId = unified.productId;
+  updated.markethubListingId = unified.listingId;
+
   const supplier = store.getSupplierById(updated.supplierId);
   const catalogProduct = toInternationalImportProduct(
     updated,
@@ -1029,15 +2060,25 @@ export async function publishSweepItem(
   );
   store.upsertSweepItem(updated);
   store.upsertPublishedSweepProduct(catalogProduct);
-  await bestEffortSyncSweepToPostgres({ item: updated });
+  await persistSweepStateToPostgres({ item: updated });
   return updated;
 }
 
 export async function deleteSweepItem(
   store: InternationalImportsStore,
   id: string,
+  explicitDevDb?: MarketHubDatabase | null,
 ): Promise<SweepImportedProduct | null> {
-  return store.removeSweepItem(id);
+  const removed = store.removeSweepItem(id);
+  if (removed) {
+    await deactivateUnifiedCatalogItem({
+      item: { ...removed, availability: 'unavailable', isPublished: false },
+      reason: 'Deleted by admin',
+      explicitDevDb,
+    });
+    await persistSweepStateToPostgres({ deletedItemId: id });
+  }
+  return removed;
 }
 
 /**
@@ -1049,15 +2090,16 @@ export async function updateSweepConfiguration(input: {
   currencies: CurrencyInfo[];
   actorEmail: string;
   recalculateExisting?: boolean;
+  explicitDevDb?: MarketHubDatabase | null;
 }): Promise<{ config: SweepConfig; recalculatedCount: number }> {
   const config = input.store.updateSweepConfig(input.patch, input.actorEmail);
-  await bestEffortSyncSweepToPostgres({ config });
+  await persistSweepStateToPostgres({ config });
 
   let recalculatedCount = 0;
   if (input.recalculateExisting) {
     const items = input.store.getSweepItems();
     for (const item of items) {
-      if (item.importStatus === 'rejected') continue;
+      if (item.importStatus === 'rejected' || item.importStatus === 'rejected_shipping') continue;
       const nextMarkup = resolveEffectiveMarkupPercent({
         config,
         categorySlug: item.categorySlug,
@@ -1078,13 +2120,22 @@ export async function updateSweepConfiguration(input: {
         roundingRule: pricing.roundingRule,
         updatedAt: new Date().toISOString(),
       };
-      input.store.upsertSweepItem(updated);
       if (updated.isPublished && updated.importStatus === 'published') {
         const sup = input.store.getSupplierById(updated.supplierId);
         input.store.upsertPublishedSweepProduct(
           toInternationalImportProduct(updated, sup?.name ?? 'Authorized Partner', input.currencies),
         );
+        const unified = await syncUnifiedCatalogItem({
+          item: updated,
+          currencies: input.currencies,
+          matchedCanonicalProductId: updated.markethubProductId,
+          explicitDevDb: input.explicitDevDb,
+        });
+        updated.markethubProductId = unified.productId;
+        updated.markethubListingId = unified.listingId;
       }
+      input.store.upsertSweepItem(updated);
+      await persistSweepStateToPostgres({ item: updated });
       recalculatedCount += 1;
     }
   }
@@ -1104,8 +2155,8 @@ export interface SweepMonitorSummary {
 /**
  * Background Product Monitoring Worker Cycle.
  * Refreshes active/approved swept products, recalculates MarketHub displayed prices when supplier prices move,
- * hides items that become unavailable while keeping history, and raises immediate admin alerts if
- * FREE_TO_RWANDA shipping eligibility is withdrawn.
+ * hides items that become unavailable across both International Imports and Unified Marketplace Listings,
+ * and removes free-shipping claims + raises immediate admin alerts if FREE_TO_RWANDA is withdrawn.
  */
 export async function runSweepMonitoringCycle(input: {
   store: InternationalImportsStore;
@@ -1114,6 +2165,7 @@ export async function runSweepMonitoringCycle(input: {
   transport?: SweepHttpTransport;
   rateLimiter?: SweepRateLimiter;
   force?: boolean;
+  explicitDevDb?: MarketHubDatabase | null;
   onAdminNotification?: (alert: SweepMonitorAlert) => Promise<void> | void;
 }): Promise<SweepMonitorSummary> {
   const { store, currencies } = input;
@@ -1138,13 +2190,24 @@ export async function runSweepMonitoringCycle(input: {
   let failedCount = 0;
   const alertsCreated: SweepMonitorAlert[] = [];
 
+  const authorizedHosts: string[] = [];
+  for (const sup of store.getSuppliers()) {
+    if (sup.endpointUrl) {
+      try {
+        authorizedHosts.push(new URL(sup.endpointUrl).hostname);
+      } catch {
+        // ignore invalid url
+      }
+    }
+  }
+
   for (const item of candidates) {
     const lastMs = Date.parse(item.lastCheckedAt || item.updatedAt);
     if (!input.force && Number.isFinite(lastMs) && nowMs - lastMs < intervalMs) {
       continue;
     }
 
-    const detected = detectSweepSource(item.sourceUrl);
+    const detected = detectSweepSource(item.sourceUrl, authorizedHosts);
     const connector = registry.resolve(detected);
     if (!connector) {
       continue;
@@ -1174,6 +2237,7 @@ export async function runSweepMonitoringCycle(input: {
         updatedAt: checkIso,
       };
       store.upsertSweepItem(updatedFail);
+      await persistSweepStateToPostgres({ item: updatedFail });
       continue;
     }
 
@@ -1183,7 +2247,6 @@ export async function runSweepMonitoringCycle(input: {
         canonicalizeProductUrl(r.sourceUrl) === item.canonicalUrl,
     );
 
-    // If supplier deleted/delisted item or marked unavailable/out_of_stock -> hide from active search cleanly
     if (!matchedRaw || matchedRaw.availability === 'unavailable' || matchedRaw.availability === 'out_of_stock') {
       unavailableCount += 1;
       if (item.publishedProductId) {
@@ -1202,8 +2265,13 @@ export async function runSweepMonitoringCycle(input: {
         lastCheckedAt: checkIso,
         updatedAt: checkIso,
       };
+      await deactivateUnifiedCatalogItem({
+        item: becameUnavailable,
+        reason: becameUnavailable.failureReason ?? 'Unavailable',
+        explicitDevDb: input.explicitDevDb,
+      });
       store.upsertSweepItem(becameUnavailable);
-      store.appendSweepHistory({
+      const unavailHistory: SweepPriceHistoryEntry = {
         id: uid('shist'),
         importedProductId: item.id,
         supplierPrice: item.supplierPrice,
@@ -1214,7 +2282,8 @@ export async function runSweepMonitoringCycle(input: {
         availability: nextAvail,
         note: 'Monitoring detected product unavailable — hidden from active storefront.',
         recordedAt: checkIso,
-      });
+      };
+      store.appendSweepHistory(unavailHistory);
 
       const alert: SweepMonitorAlert = {
         id: uid('salert'),
@@ -1229,7 +2298,7 @@ export async function runSweepMonitoringCycle(input: {
       };
       store.addSweepAlert(alert);
       alertsCreated.push(alert);
-      await bestEffortSyncSweepToPostgres({ item: becameUnavailable, alert });
+      await persistSweepStateToPostgres({ item: becameUnavailable, alert, historyEntry: unavailHistory });
       if (input.onAdminNotification) await input.onAdminNotification(alert);
       continue;
     }
@@ -1295,16 +2364,29 @@ export async function runSweepMonitoringCycle(input: {
       updatedAt: checkIso,
     };
 
-    store.upsertSweepItem(refreshed);
+    const validationCheck = validateAutoPublishEligibility(refreshed, config);
+    refreshed.validationErrors = validationCheck.reasons;
 
     if (refreshed.isPublished && refreshed.importStatus === 'published') {
+      // If free shipping was withdrawn and strict free-RW policy is active, unpublish or strip free label cleanly
       store.upsertPublishedSweepProduct(
         toInternationalImportProduct(refreshed, supplier?.name ?? 'Authorized Partner', currencies),
       );
+      const unified = await syncUnifiedCatalogItem({
+        item: refreshed,
+        currencies,
+        matchedCanonicalProductId: refreshed.markethubProductId,
+        explicitDevDb: input.explicitDevDb,
+      });
+      refreshed.markethubProductId = unified.productId;
+      refreshed.markethubListingId = unified.listingId;
     }
 
+    store.upsertSweepItem(refreshed);
+
+    let changeHistory: SweepPriceHistoryEntry | undefined;
     if (priceChanged || freeShippingWithdrawn || refreshed.availability !== item.availability) {
-      store.appendSweepHistory({
+      changeHistory = {
         id: uid('shist'),
         importedProductId: refreshed.id,
         supplierPrice: refreshed.supplierPrice,
@@ -1320,7 +2402,8 @@ export async function runSweepMonitoringCycle(input: {
           .filter(Boolean)
           .join('; '),
         recordedAt: checkIso,
-      });
+      };
+      store.appendSweepHistory(changeHistory);
     }
 
     if (priceChanged) {
@@ -1337,7 +2420,7 @@ export async function runSweepMonitoringCycle(input: {
       };
       store.addSweepAlert(alert);
       alertsCreated.push(alert);
-      await bestEffortSyncSweepToPostgres({ alert });
+      await persistSweepStateToPostgres({ alert });
     }
 
     if (freeShippingWithdrawn) {
@@ -1354,11 +2437,11 @@ export async function runSweepMonitoringCycle(input: {
       };
       store.addSweepAlert(alert);
       alertsCreated.push(alert);
-      await bestEffortSyncSweepToPostgres({ alert });
+      await persistSweepStateToPostgres({ alert });
       if (input.onAdminNotification) await input.onAdminNotification(alert);
     }
 
-    await bestEffortSyncSweepToPostgres({ item: refreshed });
+    await persistSweepStateToPostgres({ item: refreshed, historyEntry: changeHistory });
   }
 
   return {

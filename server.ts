@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -11,6 +12,7 @@ import type {
   ConnectorExtractionConfig,
   CountryCode,
   CurrencyCode,
+  DiscoveryCategoryConfig,
   ListingType,
   MarketplaceConnector,
   ProductCondition,
@@ -68,6 +70,10 @@ import {
   filterAndSortInternationalCatalog,
   isEastAfricaImportCountry,
 } from './server/imports/estimator.ts';
+import {
+  fetchAliExpressAffiliateCategories,
+  inspectAliExpressAutonomousCredentials,
+} from './server/imports/aliexpress-adapter.ts';
 import { computeSweepAnalytics } from './server/imports/markup.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
 import {
@@ -75,11 +81,18 @@ import {
   deleteSweepItem,
   editSweepItem,
   executeProductSweep,
+  persistSweepStateToPostgres,
   publishSweepItem,
   rejectSweepItem,
+  resolveExceptionItem,
+  runAutonomousDiscoveryCycle,
   runSweepMonitoringCycle,
   updateSweepConfiguration,
 } from './server/imports/sweep-service.ts';
+import {
+  listCanonicalCategories,
+  listCanonicalProductsForMatching,
+} from './server/imports/unified-publisher.ts';
 import {
   fetchAuthorizedMerchantFeed,
   parseMerchantIntegrationPayload,
@@ -3098,6 +3111,11 @@ async function startServer() {
       const jobs = importsStore.getSweepJobs();
       const allItems = importsStore.getSweepItems();
       const alerts = importsStore.getSweepAlerts();
+      const creds = inspectAliExpressAutonomousCredentials();
+      const [canonicalCategories, canonicalProducts] = await Promise.all([
+        listCanonicalCategories(),
+        listCanonicalProductsForMatching(),
+      ]);
 
       const shippingFilter = req.query.shippingStatus ? String(req.query.shippingStatus).trim() : '';
       const importStatusFilter = req.query.importStatus ? String(req.query.importStatus).trim() : '';
@@ -3127,7 +3145,17 @@ async function startServer() {
         alerts: alerts.slice(0, 50),
         history: importsStore.getSweepHistory().slice(0, 80),
         categories: importsStore.getCategories(),
+        canonicalCategories,
+        marketplaceProducts: canonicalProducts.map((p) => ({
+          id: p.id,
+          name: p.name,
+          brand: p.brand,
+          categoryId: p.categoryId,
+        })),
         suppliers: importsStore.getSuppliers(),
+        discoveryCategories: importsStore.getDiscoveryCategories(),
+        discoveryRuns: importsStore.getDiscoveryRuns().slice(0, 50),
+        credentialStatus: creds,
       });
     }),
   );
@@ -3165,6 +3193,33 @@ async function startServer() {
         return;
       }
 
+      const discoveryIntervalMinutes =
+        req.body?.discoveryIntervalMinutes !== undefined ? Number(req.body.discoveryIntervalMinutes) : undefined;
+      if (
+        discoveryIntervalMinutes !== undefined &&
+        (!Number.isFinite(discoveryIntervalMinutes) || discoveryIntervalMinutes < 15 || discoveryIntervalMinutes > 10080)
+      ) {
+        res.status(400).json({ error: 'discoveryIntervalMinutes must be between 15 and 10080.' });
+        return;
+      }
+
+      const productsPerRun =
+        req.body?.productsPerRun !== undefined ? Number(req.body.productsPerRun) : undefined;
+      if (
+        productsPerRun !== undefined &&
+        (!Number.isFinite(productsPerRun) || productsPerRun < 1 || productsPerRun > 200)
+      ) {
+        res.status(400).json({ error: 'productsPerRun must be between 1 and 200.' });
+        return;
+      }
+
+      const parseNullableNumber = (val: unknown): number | null | undefined => {
+        if (val === undefined) return undefined;
+        if (val === null || val === '') return null;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : undefined;
+      };
+
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
       const result = await updateSweepConfiguration({
@@ -3188,6 +3243,15 @@ async function startServer() {
             req.body?.monitorIntervalMinutes !== undefined ? Number(req.body.monitorIntervalMinutes) : undefined,
           maxRequestsPerMinute:
             req.body?.maxRequestsPerMinute !== undefined ? Number(req.body.maxRequestsPerMinute) : undefined,
+          discoveryIntervalMinutes,
+          productsPerRun,
+          destinationCountry:
+            req.body?.destinationCountry === 'RW' ? 'RW' : undefined,
+          minSupplierPriceUsd: parseNullableNumber(req.body?.minSupplierPriceUsd),
+          maxSupplierPriceUsd: parseNullableNumber(req.body?.maxSupplierPriceUsd),
+          minSellerRating: parseNullableNumber(req.body?.minSellerRating),
+          minReviewCount: parseNullableNumber(req.body?.minReviewCount),
+          maxDeliveryDays: parseNullableNumber(req.body?.maxDeliveryDays),
         },
       });
 
@@ -3196,9 +3260,293 @@ async function startServer() {
         'UPDATE_SWEEP_CONFIG',
         'product_sweep',
         'default',
-        `Updated Product Sweep settings: markup=${result.config.defaultMarkupPercent}%, mode=${result.config.publishingMode}, rounding=${result.config.roundingMode}, recalculated=${result.recalculatedCount}.`,
+        `Updated Product Sweep settings: markup=${result.config.defaultMarkupPercent}%, mode=${result.config.publishingMode}, interval=${result.config.discoveryIntervalMinutes}m, recalculated=${result.recalculatedCount}.`,
       );
       res.json(result);
+    }),
+  );
+
+  // Autonomous Discovery Engine Control & Category Endpoints
+  app.post(
+    '/api/admin/sweep/engine/start',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to control autonomous discovery.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const creds = inspectAliExpressAutonomousCredentials();
+      if (!creds.allCredentialsConfigured) {
+        const blockedConfig = importsStore.updateSweepConfig(
+          {
+            engineStatus: 'NEEDS_CONFIGURATION',
+            lastDiscoveryError: `Missing official AliExpress Affiliate credentials: ${creds.missingEnvVars.join(', ')}`,
+          },
+          req.auth!.email,
+        );
+        await persistSweepStateToPostgres({ config: blockedConfig });
+        res.status(400).json({
+          error: `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}). Configure environment variables before starting autonomous discovery.`,
+          missingEnvVars: creds.missingEnvVars,
+          credentialStatus: creds,
+          config: blockedConfig,
+        });
+        return;
+      }
+
+      const config = importsStore.updateSweepConfig(
+        {
+          engineStatus: 'RUNNING',
+          lastDiscoveryError: null,
+          nextDiscoveryAt: new Date(Date.now() + Math.max(15, importsStore.getSweepConfig().discoveryIntervalMinutes) * 60_000).toISOString(),
+        },
+        req.auth!.email,
+      );
+      await persistSweepStateToPostgres({ config });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'START_AUTONOMOUS_DISCOVERY',
+        'product_sweep',
+        'engine',
+        'Started Autonomous AliExpress Discovery & Publishing Engine.',
+      );
+
+      let discoveryResult = null;
+      if (req.body?.runNow) {
+        const fxState = await repo.getFxState();
+        discoveryResult = await runAutonomousDiscoveryCycle({
+          store: importsStore,
+          currencies: fxState.currencies,
+          workerId: `admin-${req.auth!.email}`,
+          triggerSource: 'admin_manual',
+          force: true,
+          onAdminNotification: async (alert) => {
+            await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+          },
+        });
+      }
+
+      res.json({ config: importsStore.getSweepConfig(), discoveryResult });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/engine/pause',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to control autonomous discovery.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const config = importsStore.updateSweepConfig({ engineStatus: 'PAUSED' }, req.auth!.email);
+      await persistSweepStateToPostgres({ config });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'PAUSE_AUTONOMOUS_DISCOVERY',
+        'product_sweep',
+        'engine',
+        'Paused Autonomous AliExpress Discovery & Publishing Engine.',
+      );
+      res.json({ config });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/engine/resume',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to control autonomous discovery.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const creds = inspectAliExpressAutonomousCredentials();
+      if (!creds.allCredentialsConfigured) {
+        const blockedConfig = importsStore.updateSweepConfig(
+          {
+            engineStatus: 'NEEDS_CONFIGURATION',
+            lastDiscoveryError: `Missing official AliExpress Affiliate credentials: ${creds.missingEnvVars.join(', ')}`,
+          },
+          req.auth!.email,
+        );
+        await persistSweepStateToPostgres({ config: blockedConfig });
+        res.status(400).json({
+          error: `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}).`,
+          missingEnvVars: creds.missingEnvVars,
+          config: blockedConfig,
+        });
+        return;
+      }
+      const config = importsStore.updateSweepConfig(
+        {
+          engineStatus: 'RUNNING',
+          lastDiscoveryError: null,
+        },
+        req.auth!.email,
+      );
+      await persistSweepStateToPostgres({ config });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'RESUME_AUTONOMOUS_DISCOVERY',
+        'product_sweep',
+        'engine',
+        'Resumed Autonomous AliExpress Discovery & Publishing Engine.',
+      );
+      res.json({ config });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/discovery/run',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(10, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({ error: 'Global connector permission is required to trigger discovery runs.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const categorySlugs = Array.isArray(req.body?.categorySlugs)
+        ? req.body.categorySlugs.map((s: unknown) => String(s).trim()).filter(Boolean)
+        : undefined;
+
+      const result = await runAutonomousDiscoveryCycle({
+        store: importsStore,
+        currencies: fxState.currencies,
+        workerId: `admin-${req.auth!.email}`,
+        triggerSource: 'admin_manual',
+        force: true,
+        categorySlugs,
+        onAdminNotification: async (alert) => {
+          await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+        },
+      });
+
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'RUN_AUTONOMOUS_DISCOVERY',
+        'product_sweep',
+        result.run?.id ?? 'discovery',
+        `Triggered autonomous discovery cycle: status=${result.status}, discovered=${result.discoveredCount}, freeRW=${result.freeRwandaCount}, published=${result.publishedCount}, exceptions=${result.exceptionCount}.`,
+      );
+      res.json(result);
+    }),
+  );
+
+  app.get(
+    '/api/admin/sweep/categories',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const canonicalCategories = await listCanonicalCategories();
+      const refreshAliExpress = req.query.syncAliExpress === 'true';
+      const aliExpressSync = refreshAliExpress
+        ? await fetchAliExpressAffiliateCategories()
+        : null;
+      res.json({
+        discoveryCategories: importsStore.getDiscoveryCategories(),
+        canonicalCategories,
+        aliExpressSync,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/categories',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to manage discovery categories.' });
+        return;
+      }
+      const name = String(req.body?.name ?? '').trim();
+      const markethubCategorySlug = String(req.body?.markethubCategorySlug ?? '').trim();
+      const rawKeywords = Array.isArray(req.body?.keywords)
+        ? req.body.keywords.map((k: unknown) => String(k).trim()).filter(Boolean).join(' ')
+        : String(req.body?.keywords ?? '').trim();
+
+      if (name.length < 2 || !markethubCategorySlug) {
+        res.status(400).json({ error: 'Category name and markethubCategorySlug are required.' });
+        return;
+      }
+
+      const importsStore = getInternationalImportsStore();
+      let created: DiscoveryCategoryConfig;
+      try {
+        created = importsStore.createDiscoveryCategory({
+          name,
+          aliexpressCategoryId: String(req.body?.aliexpressCategoryId ?? '').trim(),
+          markethubCategorySlug,
+          keywords: rawKeywords || name.toLowerCase(),
+          isEnabled: req.body?.isEnabled !== undefined ? Boolean(req.body.isEnabled) : true,
+        });
+      } catch (err) {
+        res.status(409).json({ error: err instanceof Error ? err.message : 'Discovery category already exists.' });
+        return;
+      }
+      await persistSweepStateToPostgres({ discoveryCategory: created });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'ADD_DISCOVERY_CATEGORY',
+        'discovery_category',
+        created.id,
+        `Added autonomous discovery category "${created.name}" -> MarketHub "${created.markethubCategorySlug}".`,
+      );
+      res.status(201).json({ category: created });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/sweep/categories/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to manage discovery categories.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const patch: Partial<DiscoveryCategoryConfig> = {};
+      if (typeof req.body?.isEnabled === 'boolean') patch.isEnabled = req.body.isEnabled;
+      if (req.body?.name !== undefined) patch.name = String(req.body.name).trim();
+      if (req.body?.markethubCategorySlug !== undefined) {
+        patch.markethubCategorySlug = String(req.body.markethubCategorySlug).trim();
+      }
+      if (req.body?.aliexpressCategoryId !== undefined) {
+        patch.aliexpressCategoryId = String(req.body.aliexpressCategoryId ?? '').trim();
+      }
+      if (req.body?.keywords !== undefined) {
+        patch.keywords = Array.isArray(req.body.keywords)
+          ? req.body.keywords.map((k: unknown) => String(k).trim()).filter(Boolean).join(' ')
+          : String(req.body.keywords ?? '').trim();
+      }
+      if (req.body?.sortOrder !== undefined && Number.isFinite(Number(req.body.sortOrder))) {
+        patch.sortOrder = Number(req.body.sortOrder);
+      }
+
+      const updated = importsStore.updateDiscoveryCategory(String(req.params.id), patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Discovery category not found.' });
+        return;
+      }
+      await persistSweepStateToPostgres({ discoveryCategory: updated });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'UPDATE_DISCOVERY_CATEGORY',
+        'discovery_category',
+        updated.id,
+        `Updated discovery category "${updated.name}" (enabled=${updated.isEnabled}).`,
+      );
+      res.json({ category: updated });
     }),
   );
 
@@ -3371,6 +3719,11 @@ async function startServer() {
             req.body?.shippingMethod !== undefined ? String(req.body.shippingMethod) : undefined,
           affiliateUrl:
             req.body?.affiliateUrl !== undefined ? String(req.body.affiliateUrl) : undefined,
+          availability:
+            req.body?.availability &&
+            ['in_stock', 'low_stock', 'out_of_stock', 'unavailable'].includes(String(req.body.availability))
+              ? (String(req.body.availability) as 'in_stock' | 'low_stock' | 'out_of_stock' | 'unavailable')
+              : undefined,
         },
         fxState.currencies,
       );
@@ -3416,6 +3769,42 @@ async function startServer() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to publish item.';
         res.status(/not found/i.test(msg) ? 404 : 400).json({ error: msg });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/items/:id/resolve-exception',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const action = req.body?.action === 'reject' ? 'reject' : 'approve_publish';
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      try {
+        const item = await resolveExceptionItem({
+          store: importsStore,
+          id: String(req.params.id),
+          action,
+          categoryId: req.body?.categoryId ? String(req.body.categoryId).trim() : undefined,
+          matchProductId: req.body?.matchProductId ? String(req.body.matchProductId).trim() : undefined,
+          currencies: fxState.currencies,
+          actorEmail: req.auth!.email,
+        });
+        if (!item) {
+          res.status(404).json({ error: 'Exception review item not found.' });
+          return;
+        }
+        await repo.appendAuditLog(
+          req.auth!.email,
+          action === 'reject' ? 'REJECT_SWEEP_EXCEPTION' : 'APPROVE_SWEEP_EXCEPTION',
+          'product_sweep_item',
+          item.id,
+          `${action === 'reject' ? 'Rejected' : 'Approved and published'} exception item "${item.title}".`,
+        );
+        res.json({ item });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to resolve exception item.' });
       }
     }),
   );
@@ -3507,6 +3896,41 @@ async function startServer() {
   app.listen(port, '0.0.0.0', () => {
     console.log(`Rwanda MarketHub server running on http://0.0.0.0:${port} (storage=${repo.mode})`);
     void syncFxIfStale(repo);
+
+    if (process.env.NODE_ENV !== 'test') {
+      const schedulerInterval = setInterval(() => {
+        void (async () => {
+          try {
+            const importsStore = getInternationalImportsStore();
+            const cfg = importsStore.getSweepConfig();
+            if (cfg.engineStatus !== 'RUNNING') return;
+            const nextAtMs = cfg.nextDiscoveryAt ? Date.parse(cfg.nextDiscoveryAt) : 0;
+            if (nextAtMs && Date.now() < nextAtMs) return;
+
+            const fxState = await repo.getFxState();
+            await runAutonomousDiscoveryCycle({
+              store: importsStore,
+              currencies: fxState.currencies,
+              workerId: `server-${os.hostname()}-${process.pid}`,
+              triggerSource: 'scheduler',
+              onAdminNotification: async (alert) => {
+                await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+              },
+            });
+            await runSweepMonitoringCycle({
+              store: importsStore,
+              currencies: fxState.currencies,
+              onAdminNotification: async (alert) => {
+                await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+              },
+            });
+          } catch (err) {
+            console.warn('[AutonomousScheduler] Background cycle error:', err instanceof Error ? err.message : err);
+          }
+        })();
+      }, 60_000);
+      schedulerInterval.unref();
+    }
   });
 }
 

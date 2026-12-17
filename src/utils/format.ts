@@ -212,6 +212,7 @@ export function estimateLandedCostClient(
   totalLandedDisplay: number;
   isCrossBorder: boolean;
   estimatedDaysLabel: string;
+  verifiedFreeToRwanda: boolean;
 } {
   const itemPriceDisplay = convertAmount(
     listing.currentPrice,
@@ -224,6 +225,12 @@ export function estimateLandedCostClient(
   const isCrossBorder =
     sellerCountry !== destCode || listing.listingType === 'international_import';
 
+  const verifiedFreeToRwanda =
+    destCode === 'RW' &&
+    listing.freeShippingEligible === true &&
+    listing.rwandaShippingStatus === 'FREE_TO_RWANDA' &&
+    (listing.shippingCost ?? 0) === 0;
+
   const matchingZones = deliveryDestinations.filter(
     (d) => d.countryCode === destCode && d.isActive,
   );
@@ -233,9 +240,14 @@ export function estimateLandedCostClient(
         ? z.regionType === 'cross_border' || z.regionType === 'international_hub'
         : z.regionType === 'domestic',
     ) ?? matchingZones[0];
-  const shippingFeeDisplay = primaryZone
-    ? convertAmount(primaryZone.baseShippingFee, primaryZone.currencyCode, targetCurrency, currencies)
-    : convertAmount(isCrossBorder ? 18 : 3, 'USD', targetCurrency, currencies);
+
+  const shippingFeeDisplay = verifiedFreeToRwanda
+    ? 0
+    : listing.shippingCost !== undefined && listing.shippingCost !== null && listing.shippingCurrency
+      ? convertAmount(listing.shippingCost, listing.shippingCurrency, targetCurrency, currencies)
+      : primaryZone
+        ? convertAmount(primaryZone.baseShippingFee, primaryZone.currencyCode, targetCurrency, currencies)
+        : convertAmount(isCrossBorder ? 18 : 3, 'USD', targetCurrency, currencies);
 
   const taxConfig = destinationCountry?.taxConfig;
   const importDutyDisplay =
@@ -260,13 +272,16 @@ export function estimateLandedCostClient(
   );
 
   const daysUnit = lang === 'fr' ? 'jours' : lang === 'rw' ? 'iminsi' : 'days';
-  const estimatedDaysLabel = primaryZone
-    ? isCrossBorder
-      ? `${primaryZone.estimatedDaysMin + 2}-${primaryZone.estimatedDaysMax + 4} ${daysUnit}`
-      : `${primaryZone.estimatedDaysMin}-${primaryZone.estimatedDaysMax} ${daysUnit}`
-    : isCrossBorder
-      ? `4-8 ${daysUnit}`
-      : `1-3 ${daysUnit}`;
+  const estimatedDaysLabel =
+    listing.estimatedDeliveryMinDays != null && listing.estimatedDeliveryMaxDays != null
+      ? `${listing.estimatedDeliveryMinDays}-${listing.estimatedDeliveryMaxDays} ${daysUnit}`
+      : primaryZone
+        ? isCrossBorder
+          ? `${primaryZone.estimatedDaysMin + 2}-${primaryZone.estimatedDaysMax + 4} ${daysUnit}`
+          : `${primaryZone.estimatedDaysMin}-${primaryZone.estimatedDaysMax} ${daysUnit}`
+        : isCrossBorder
+          ? `4-8 ${daysUnit}`
+          : `1-3 ${daysUnit}`;
 
   return {
     itemPriceDisplay,
@@ -277,6 +292,38 @@ export function estimateLandedCostClient(
     totalLandedDisplay,
     isCrossBorder,
     estimatedDaysLabel,
+    verifiedFreeToRwanda,
+  };
+}
+
+export function extractProductCardTelemetry(
+  listings: ProductListing[],
+  lang: StorefrontLanguage = 'en',
+): {
+  freeShippingVerified: boolean;
+  deliveryLabel: string | null;
+  genuineRating: number | null;
+  genuineReviewCount: number | null;
+} {
+  const freeVerifiedListing = listings.find(
+    (l) =>
+      l.freeShippingEligible === true &&
+      l.rwandaShippingStatus === 'FREE_TO_RWANDA' &&
+      (l.shippingCost ?? 0) === 0,
+  );
+  const etaSource = freeVerifiedListing ?? listings.find((l) => l.estimatedDeliveryMinDays != null);
+  const daysUnit = lang === 'fr' ? 'jours' : lang === 'rw' ? 'iminsi' : 'days';
+  const deliveryLabel =
+    etaSource?.estimatedDeliveryMinDays != null && etaSource?.estimatedDeliveryMaxDays != null
+      ? `RW ${etaSource.estimatedDeliveryMinDays}-${etaSource.estimatedDeliveryMaxDays} ${daysUnit}`
+      : null;
+
+  const ratedListing = listings.find((l) => l.sellerRating != null && l.sellerRating > 0);
+  return {
+    freeShippingVerified: Boolean(freeVerifiedListing),
+    deliveryLabel,
+    genuineRating: ratedListing?.sellerRating ?? null,
+    genuineReviewCount: ratedListing?.reviewCount ?? null,
   };
 }
 

@@ -449,6 +449,19 @@ export class PostgresRepository implements MarketHubRepository {
              COALESCE(l.search_appearances, 0) AS search_appearances,
              COALESCE(l.variants_json, '[]'::jsonb) AS variants_json,
              l.gtin, l.model_number, l.color, l.size_label, l.packaging,
+             COALESCE(l.free_shipping_eligible, FALSE) AS free_shipping_eligible,
+             l.rwanda_shipping_status,
+             l.shipping_cost::float8 AS shipping_cost,
+             l.shipping_currency,
+             l.shipping_verified_at,
+             l.affiliate_url,
+             l.supplier_price::float8 AS supplier_price,
+             l.supplier_currency,
+             l.markup_percent::float8 AS markup_percent,
+             l.estimated_delivery_min_days,
+             l.estimated_delivery_max_days,
+             l.seller_rating::float8 AS seller_rating,
+             l.review_count,
              COALESCE(l.last_verified_at, l.last_scanned_at) AS last_verified_at,
              l.last_scanned_at, l.created_at
       FROM product_listings l
@@ -486,6 +499,25 @@ export class PostgresRepository implements MarketHubRepository {
       sizeLabel: r.size_label ? String(r.size_label) : undefined,
       packaging: r.packaging ? String(r.packaging) : undefined,
       variants: Array.isArray(r.variants_json) ? (r.variants_json as ProductVariantOption[]) : [],
+      freeShippingEligible: Boolean(r.free_shipping_eligible),
+      rwandaShippingStatus: (r.rwanda_shipping_status as ProductListing['rwandaShippingStatus']) ?? undefined,
+      shippingCost: r.shipping_cost !== null && r.shipping_cost !== undefined ? Number(r.shipping_cost) : null,
+      shippingCurrency: (r.shipping_currency as CurrencyCode) ?? undefined,
+      shippingVerifiedAt: r.shipping_verified_at ? iso(r.shipping_verified_at) : undefined,
+      affiliateUrl: r.affiliate_url ? String(r.affiliate_url) : undefined,
+      supplierPrice: r.supplier_price !== null && r.supplier_price !== undefined ? Number(r.supplier_price) : undefined,
+      supplierCurrency: (r.supplier_currency as CurrencyCode) ?? undefined,
+      markupPercent: r.markup_percent !== null && r.markup_percent !== undefined ? Number(r.markup_percent) : undefined,
+      estimatedDeliveryMinDays:
+        r.estimated_delivery_min_days !== null && r.estimated_delivery_min_days !== undefined
+          ? Number(r.estimated_delivery_min_days)
+          : null,
+      estimatedDeliveryMaxDays:
+        r.estimated_delivery_max_days !== null && r.estimated_delivery_max_days !== undefined
+          ? Number(r.estimated_delivery_max_days)
+          : null,
+      sellerRating: r.seller_rating !== null && r.seller_rating !== undefined ? Number(r.seller_rating) : null,
+      reviewCount: r.review_count !== null && r.review_count !== undefined ? Number(r.review_count) : null,
       condition: r.condition,
       availability: r.availability,
       stockQuantity: r.stock_quantity !== null ? Number(r.stock_quantity) : null,
