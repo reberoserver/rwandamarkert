@@ -1,0 +1,1933 @@
+import type { PoolClient } from 'pg';
+import type {
+  AuditLogEntry,
+  AvailabilityStatus,
+  Category,
+  CountryCode,
+  CountryRegion,
+  CurrencyCode,
+  CurrencyInfo,
+  FavoriteItem,
+  MarketplaceConnector,
+  NotificationItem,
+  OrderRecord,
+  PriceAlertItem,
+  PriceHistoryEntry,
+  Product,
+  ProductListing,
+  ProductMatchRecord,
+  ScanJob,
+  ScanLogEntry,
+  SearchRecord,
+  Store,
+  SubscriptionPlan,
+  SystemSettings,
+  UserAccount,
+  UserRole,
+  Vendor,
+} from '../../shared/types.ts';
+import { toPublicUser } from '../auth.ts';
+import { pgQuery, pingPostgres, withTransaction } from '../db/pool.ts';
+import {
+  computePriceAnalytics,
+  computeProductMatchScore,
+  convertCurrency,
+  detectDuplicateListing,
+  normalizeBrandName,
+  parseCsvListings,
+} from '../domain.ts';
+import { buildCoreReferenceData } from '../../database/seed.ts';
+import type {
+  AdminOverviewData,
+  BootstrapPayload,
+  MarketHubRepository,
+  ProductDetailResult,
+  ProductSearchQuery,
+  ProductSearchResultItem,
+  TrendsResult,
+} from './types.ts';
+
+function iso(v: unknown): string {
+  if (!v) return new Date().toISOString();
+  if (v instanceof Date) return v.toISOString();
+  return String(v);
+}
+
+export class PostgresRepository implements MarketHubRepository {
+  readonly mode = 'postgresql' as const;
+
+  async healthCheck() {
+    const ping = await pingPostgres();
+    return { ok: ping.ok, mode: this.mode, latencyMs: ping.latencyMs, error: ping.error };
+  }
+
+  private async getCurrenciesTx(client?: PoolClient): Promise<CurrencyInfo[]> {
+    const sql = `
+      SELECT c.code, c.name, c.symbol, c.decimal_places, COALESCE(e.rate, 1)::float8 AS rate,
+             COALESCE(e.source, 'Reference') AS source, COALESCE(e.fetched_at, NOW()) AS updated_at
+      FROM currencies c
+      LEFT JOIN exchange_rates e ON e.base_currency = 'RWF' AND e.quote_currency = c.code
+      WHERE c.is_active = TRUE
+      ORDER BY CASE c.code WHEN 'RWF' THEN 1 WHEN 'USD' THEN 2 ELSE 3 END, c.code
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      code: r.code as CurrencyCode,
+      name: String(r.name),
+      symbol: String(r.symbol),
+      decimalPlaces: Number(r.decimal_places),
+      rateFromRwf: Number(r.rate),
+      source: String(r.source),
+      updatedAt: iso(r.updated_at),
+    }));
+  }
+
+  private async getCountriesTx(client?: PoolClient): Promise<CountryRegion[]> {
+    const sql = `SELECT code, name, default_currency, is_enabled, launch_phase FROM countries ORDER BY CASE code WHEN 'RW' THEN 1 ELSE 2 END, code`;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      code: r.code as CountryCode,
+      name: String(r.name),
+      defaultCurrency: r.default_currency as CurrencyCode,
+      isEnabled: Boolean(r.is_enabled),
+      launchPhase: String(r.launch_phase),
+    }));
+  }
+
+  private async getCategoriesTx(client?: PoolClient): Promise<Category[]> {
+    const sql = `SELECT COALESCE(external_id, id::text) AS ext_id, slug, name, sort_order FROM product_categories ORDER BY sort_order, id`;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      slug: String(r.slug),
+      name: String(r.name),
+      sortOrder: Number(r.sort_order),
+    }));
+  }
+
+  private async getSettingsTx(client?: PoolClient): Promise<SystemSettings> {
+    const defaults = buildCoreReferenceData().settings;
+    const sql = `SELECT setting_value FROM system_settings WHERE setting_key = 'platform_settings'`;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    if (res.rowCount && res.rows[0]?.setting_value) {
+      return { ...defaults, ...(res.rows[0].setting_value as Partial<SystemSettings>) };
+    }
+    return defaults;
+  }
+
+  private async getConnectorsTx(client?: PoolClient): Promise<MarketplaceConnector[]> {
+    const sql = `
+      SELECT COALESCE(mc.external_id, mc.id::text) AS ext_id, m.slug, m.name, m.base_url,
+             COALESCE(mc.endpoint_url, '') AS endpoint_url, m.country_code, m.access_mode,
+             mc.last_health_status AS status, COALESCE(m.status_note, '') AS status_note,
+             m.robots_txt_respected, mc.scan_interval_minutes, mc.max_products_per_scan,
+             mc.max_requests_per_minute, mc.auto_retry, mc.is_enabled, mc.last_scan_at,
+             mc.auth_config_json, mc.extraction_config_json, mc.last_success_at, mc.last_error,
+             mc.consecutive_failures
+      FROM marketplace_connectors mc
+      JOIN marketplaces m ON m.id = mc.marketplace_id
+      ORDER BY mc.id
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      slug: String(r.slug),
+      name: String(r.name),
+      baseUrl: String(r.base_url),
+      endpointUrl: String(r.endpoint_url),
+      countryCode: r.country_code as CountryCode,
+      accessMode: r.access_mode,
+      status: r.status,
+      statusNote: String(r.status_note),
+      robotsTxtRespected: Boolean(r.robots_txt_respected),
+      scanIntervalMinutes: Number(r.scan_interval_minutes),
+      maxProductsPerScan: Number(r.max_products_per_scan),
+      maxRequestsPerMinute: Number(r.max_requests_per_minute),
+      autoRetry: Boolean(r.auto_retry),
+      isEnabled: Boolean(r.is_enabled),
+      authConfig: (r.auth_config_json as MarketplaceConnector['authConfig']) ?? { type: 'none' },
+      extractionConfig: (r.extraction_config_json as MarketplaceConnector['extractionConfig']) ?? { format: 'json_feed' },
+      lastScanAt: r.last_scan_at ? iso(r.last_scan_at) : null,
+      lastSuccessAt: r.last_success_at ? iso(r.last_success_at) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+      consecutiveFailures: Number(r.consecutive_failures ?? 0),
+    }));
+  }
+
+  private async getProductsTx(onlyApproved = false, client?: PoolClient): Promise<Product[]> {
+    const sql = `
+      SELECT COALESCE(p.external_id, p.id::text) AS ext_id, p.canonical_slug, p.name, p.brand,
+             COALESCE(p.model_code, '') AS model_code, p.normalized_specs_key,
+             COALESCE(c.external_id, c.id::text) AS category_ext_id, p.description,
+             p.specs_json, p.search_count, p.view_count, p.is_approved, p.created_at, p.updated_at,
+             COALESCE((
+               SELECT json_agg(pi.image_url ORDER BY pi.is_primary DESC, pi.sort_order ASC)
+               FROM product_images pi WHERE pi.product_id = p.id
+             ), '[]'::json) AS images
+      FROM products p
+      JOIN product_categories c ON c.id = p.category_id
+      WHERE p.deleted_at IS NULL ${onlyApproved ? 'AND p.is_approved = TRUE' : ''}
+      ORDER BY p.search_count DESC, p.created_at DESC
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      canonicalSlug: String(r.canonical_slug),
+      name: String(r.name),
+      brand: String(r.brand),
+      modelCode: String(r.model_code),
+      normalizedSpecsKey: String(r.normalized_specs_key),
+      categoryId: String(r.category_ext_id),
+      description: String(r.description),
+      images: Array.isArray(r.images) ? (r.images as string[]) : [],
+      specs: (r.specs_json as Record<string, string>) ?? {},
+      searchCount: Number(r.search_count),
+      viewCount: Number(r.view_count),
+      isApproved: Boolean(r.is_approved),
+      createdAt: iso(r.created_at),
+      updatedAt: iso(r.updated_at),
+    }));
+  }
+
+  private async getListingsTx(onlyApproved = false, client?: PoolClient): Promise<ProductListing[]> {
+    const sql = `
+      SELECT COALESCE(l.external_id, l.id::text) AS ext_id,
+             COALESCE(p.external_id, p.id::text) AS product_ext_id,
+             COALESCE(mc.external_id, m.slug, 'mkt-vendor-portal') AS marketplace_ext_id,
+             COALESCE(s.external_id, s.id::text) AS store_ext_id,
+             l.external_listing_id, l.seller_name, l.seller_location, l.country_code,
+             l.raw_title, l.product_url, l.image_url, l.condition, l.availability,
+             l.stock_quantity, l.current_price::float8 AS current_price,
+             l.original_price::float8 AS original_price, l.currency_code, l.data_provenance,
+             l.purchase_channel, l.is_sponsored, l.is_approved, l.is_reported, l.report_reason,
+             l.last_scanned_at, l.created_at
+      FROM product_listings l
+      JOIN products p ON p.id = l.product_id
+      LEFT JOIN marketplaces m ON m.id = l.marketplace_id
+      LEFT JOIN marketplace_connectors mc ON mc.marketplace_id = m.id
+      LEFT JOIN stores s ON s.id = l.store_id
+      WHERE l.deleted_at IS NULL ${onlyApproved ? 'AND l.is_approved = TRUE' : ''}
+      ORDER BY l.created_at DESC
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      productId: String(r.product_ext_id),
+      marketplaceId: String(r.marketplace_ext_id),
+      storeId: r.store_ext_id ? String(r.store_ext_id) : undefined,
+      externalListingId: r.external_listing_id ? String(r.external_listing_id) : undefined,
+      sellerName: String(r.seller_name),
+      sellerLocation: String(r.seller_location),
+      countryCode: r.country_code as CountryCode,
+      rawTitle: String(r.raw_title),
+      productUrl: String(r.product_url),
+      imageUrl: r.image_url ? String(r.image_url) : undefined,
+      condition: r.condition,
+      availability: r.availability,
+      stockQuantity: r.stock_quantity !== null ? Number(r.stock_quantity) : null,
+      currentPrice: Number(r.current_price),
+      originalPrice: r.original_price !== null ? Number(r.original_price) : null,
+      currencyCode: r.currency_code as CurrencyCode,
+      dataProvenance: r.data_provenance,
+      purchaseChannel: r.purchase_channel,
+      isSponsored: Boolean(r.is_sponsored),
+      isApproved: Boolean(r.is_approved),
+      isReported: Boolean(r.is_reported),
+      reportReason: r.report_reason ? String(r.report_reason) : undefined,
+      lastScannedAt: iso(r.last_scanned_at),
+      createdAt: iso(r.created_at),
+    }));
+  }
+
+  private async getPriceHistoryTx(productExtId?: string, client?: PoolClient): Promise<PriceHistoryEntry[]> {
+    const sql = `
+      SELECT COALESCE(ph.external_id, ph.id::text) AS ext_id,
+             COALESCE(l.external_id, l.id::text) AS listing_ext_id,
+             COALESCE(p.external_id, p.id::text) AS product_ext_id,
+             ph.previous_price::float8 AS previous_price,
+             COALESCE(ph.new_price, ph.price)::float8 AS new_price,
+             ph.price::float8 AS price,
+             COALESCE(ph.original_currency, ph.currency_code) AS original_currency,
+             ph.currency_code,
+             COALESCE(ph.normalized_currency, 'RWF') AS normalized_currency,
+             ph.normalized_rwf::float8 AS normalized_rwf,
+             COALESCE(ph.source, l.seller_name) AS source,
+             ph.availability_before,
+             ph.availability_after,
+             ph.recorded_at
+      FROM price_history ph
+      JOIN product_listings l ON l.id = ph.listing_id
+      JOIN products p ON p.id = COALESCE(ph.product_id, l.product_id)
+      ${productExtId ? 'WHERE p.external_id = $1 OR p.id::text = $1' : ''}
+      ORDER BY ph.recorded_at ASC
+    `;
+    const params = productExtId ? [productExtId] : [];
+    const res = client ? await client.query(sql, params) : await pgQuery(sql, params);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      listingId: String(r.listing_ext_id),
+      productId: String(r.product_ext_id),
+      previousPrice: r.previous_price !== null ? Number(r.previous_price) : null,
+      newPrice: Number(r.new_price),
+      price: Number(r.price),
+      originalCurrency: r.original_currency as CurrencyCode,
+      currencyCode: r.currency_code as CurrencyCode,
+      normalizedCurrency: r.normalized_currency as CurrencyCode,
+      normalizedRwf: Number(r.normalized_rwf),
+      source: String(r.source),
+      availabilityBefore: (r.availability_before as AvailabilityStatus) ?? null,
+      availabilityAfter: (r.availability_after as AvailabilityStatus) ?? null,
+      recordedAt: iso(r.recorded_at),
+    }));
+  }
+
+  private async insertAuditTx(
+    client: PoolClient,
+    actorEmail: string,
+    action: string,
+    targetType: string,
+    targetId: string,
+    details: string,
+  ) {
+    await client.query(
+      `INSERT INTO audit_logs (external_id, actor_email, action, target_type, target_id, details_json)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+      [`aud-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, actorEmail, action, targetType, targetId, JSON.stringify({ details })],
+    );
+  }
+
+  async getBootstrapData(): Promise<BootstrapPayload> {
+    const [countries, currencies, categories, products, listings, connectors, settings, storesRes, vendorsRes, plansRes] =
+      await Promise.all([
+        this.getCountriesTx(),
+        this.getCurrenciesTx(),
+        this.getCategoriesTx(),
+        this.getProductsTx(true),
+        this.getListingsTx(true),
+        this.getConnectorsTx(),
+        this.getSettingsTx(),
+        pgQuery(`
+          SELECT COALESCE(s.external_id, s.id::text) AS ext_id, COALESCE(v.external_id, v.id::text) AS vendor_ext_id,
+                 s.name, s.slug, COALESCE(s.description, '') AS description, COALESCE(s.website_url, '') AS website_url,
+                 s.location_label, s.country_code, s.is_active, s.created_at
+          FROM stores s JOIN vendors v ON v.id = s.vendor_id WHERE s.is_active = TRUE AND s.deleted_at IS NULL
+        `),
+        pgQuery(`
+          SELECT COALESCE(external_id, id::text) AS ext_id, business_name, city, country_code, verification_status, internal_checkout_enabled
+          FROM vendors WHERE verification_status = 'approved' AND deleted_at IS NULL
+        `),
+        pgQuery(`SELECT id, name, target_audience, monthly_price_rwf::float8 AS monthly_price_rwf, max_listings, csv_bulk_import, market_intel_access, commission_rate_percent::float8 AS commission_rate_percent FROM subscription_plans ORDER BY monthly_price_rwf ASC`),
+      ]);
+
+    const stores: Store[] = storesRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      vendorId: String(r.vendor_ext_id),
+      name: String(r.name),
+      slug: String(r.slug),
+      description: String(r.description),
+      websiteUrl: String(r.website_url),
+      locationLabel: String(r.location_label),
+      countryCode: r.country_code as CountryCode,
+      isActive: Boolean(r.is_active),
+      createdAt: iso(r.created_at),
+    }));
+
+    const vendors = vendorsRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      businessName: String(r.business_name),
+      city: String(r.city),
+      countryCode: r.country_code as CountryCode,
+      verificationStatus: r.verification_status as Vendor['verificationStatus'],
+      internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+    }));
+
+    const subscriptionPlans: SubscriptionPlan[] = plansRes.rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      targetAudience: String(r.target_audience),
+      monthlyPriceRwf: Number(r.monthly_price_rwf),
+      maxListings: Number(r.max_listings),
+      csvBulkImport: Boolean(r.csv_bulk_import),
+      marketIntelAccess: Boolean(r.market_intel_access),
+      commissionRatePercent: Number(r.commission_rate_percent),
+    }));
+
+    return {
+      countries,
+      currencies,
+      categories,
+      products,
+      listings,
+      stores,
+      vendors,
+      connectors,
+      subscriptionPlans,
+      settings,
+    };
+  }
+
+  async searchProducts(query: ProductSearchQuery): Promise<ProductSearchResultItem[]> {
+    const [currencies, categories, products, allListings] = await Promise.all([
+      this.getCurrenciesTx(),
+      this.getCategoriesTx(),
+      this.getProductsTx(true),
+      this.getListingsTx(true),
+    ]);
+
+    const q = (query.q ?? '').trim().toLowerCase();
+    const brand = (query.brand ?? '').trim().toLowerCase();
+    const seller = (query.seller ?? '').trim().toLowerCase();
+    const categoryObj = query.categorySlug ? categories.find((c) => c.slug === query.categorySlug) : null;
+
+    const results = products
+      .map((product) => {
+        const listings = allListings.filter((l) => {
+          if (l.productId !== product.id) return false;
+          if (query.country && l.countryCode !== query.country) return false;
+          if (query.condition && l.condition !== query.condition) return false;
+          if (query.availability && l.availability !== query.availability) return false;
+          if (seller && !l.sellerName.toLowerCase().includes(seller)) return false;
+          return true;
+        });
+        const analytics = computePriceAnalytics(listings, query.currency, currencies);
+        return { product, listings, analytics };
+      })
+      .filter(({ product, listings, analytics }) => {
+        if (categoryObj && product.categoryId !== categoryObj.id) return false;
+        if (brand && product.brand.toLowerCase() !== brand) return false;
+        if (q) {
+          const haystack = `${product.name} ${product.brand} ${product.modelCode} ${product.description}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        if ((query.country || query.condition || query.availability || seller) && listings.length === 0) return false;
+        if (query.minPrice != null && Number.isFinite(query.minPrice) && (analytics.cheapestPrice === null || analytics.cheapestPrice < query.minPrice)) {
+          return false;
+        }
+        if (query.maxPrice != null && Number.isFinite(query.maxPrice) && (analytics.cheapestPrice === null || analytics.cheapestPrice > query.maxPrice)) {
+          return false;
+        }
+        return true;
+      });
+
+    if (q.length >= 2) {
+      await pgQuery(
+        `INSERT INTO searches (external_id, query_text, country_code, results_count) VALUES ($1, $2, $3, $4)`,
+        [`src-${Date.now()}`, q.slice(0, 255), query.country || 'RW', results.length],
+      );
+      const topIds = results.slice(0, 5).map((r) => r.product.id);
+      if (topIds.length > 0) {
+        await pgQuery(
+          `UPDATE products SET search_count = search_count + 1 WHERE external_id = ANY($1::text[]) OR id::text = ANY($1::text[])`,
+          [topIds],
+        );
+      }
+    }
+
+    results.sort((a, b) => {
+      if (query.sort === 'lowest_price') return (a.analytics.cheapestPrice ?? Number.MAX_SAFE_INTEGER) - (b.analytics.cheapestPrice ?? Number.MAX_SAFE_INTEGER);
+      if (query.sort === 'highest_price') return (b.analytics.cheapestPrice ?? 0) - (a.analytics.cheapestPrice ?? 0);
+      if (query.sort === 'newest') return b.product.createdAt.localeCompare(a.product.createdAt);
+      return b.product.searchCount - a.product.searchCount;
+    });
+
+    return results;
+  }
+
+  async getProductDetail(idOrSlug: string, currency: CurrencyCode): Promise<ProductDetailResult | null> {
+    const products = await this.getProductsTx(false);
+    const product = products.find((p) => p.id === idOrSlug || p.canonicalSlug === idOrSlug);
+    if (!product) return null;
+
+    await pgQuery(`UPDATE products SET view_count = view_count + 1 WHERE external_id = $1 OR canonical_slug = $1`, [idOrSlug]);
+    const [currencies, categories, listings, history] = await Promise.all([
+      this.getCurrenciesTx(),
+      this.getCategoriesTx(),
+      this.getListingsTx(true),
+      this.getPriceHistoryTx(product.id),
+    ]);
+    const productListings = listings.filter((l) => l.productId === product.id);
+    const analytics = computePriceAnalytics(productListings, currency, currencies);
+    const category = categories.find((c) => c.id === product.categoryId);
+    return { product, category, listings: productListings, analytics, history };
+  }
+
+  async getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult> {
+    const [currencies, categories, products, listings, history, connectors, searchesRes] = await Promise.all([
+      this.getCurrenciesTx(),
+      this.getCategoriesTx(),
+      this.getProductsTx(true),
+      this.getListingsTx(true),
+      this.getPriceHistoryTx(),
+      this.getConnectorsTx(),
+      pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, query_text, country_code, results_count, searched_at FROM searches ORDER BY searched_at DESC LIMIT 10`),
+    ]);
+
+    const productSummaries = products.map((p) => {
+      const pListings = listings.filter((l) => l.productId === p.id && (!country || l.countryCode === country));
+      const analytics = computePriceAnalytics(pListings, currency, currencies);
+      const pHist = history.filter((h) => h.productId === p.id);
+      let priceChangePercent = 0;
+      if (pHist.length >= 2) {
+        const oldest = pHist[0].normalizedRwf;
+        const newest = pHist[pHist.length - 1].normalizedRwf;
+        if (oldest > 0) priceChangePercent = Number((((newest - oldest) / oldest) * 100).toFixed(1));
+      }
+      return { product: p, sellerCount: pListings.length, analytics, priceChangePercent };
+    });
+
+    const categoryDistribution = categories.map((cat) => {
+      const count = products.filter((p) => p.categoryId === cat.id).length;
+      const listingsCount = listings.filter((l) => {
+        const prod = products.find((p) => p.id === l.productId);
+        return prod?.categoryId === cat.id && (!country || l.countryCode === country);
+      }).length;
+      return { category: cat.name, slug: cat.slug, products: count, listings: listingsCount };
+    });
+
+    const recentSearches: SearchRecord[] = searchesRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      queryText: String(r.query_text),
+      countryCode: r.country_code as CountryCode,
+      resultsCount: Number(r.results_count),
+      searchedAt: iso(r.searched_at),
+    }));
+
+    return {
+      mostSearched: [...productSummaries].sort((a, b) => b.product.searchCount - a.product.searchCount).slice(0, 6),
+      decreasingPrices: [...productSummaries].filter((s) => s.priceChangePercent < 0).sort((a, b) => a.priceChangePercent - b.priceChangePercent),
+      increasingPrices: [...productSummaries].filter((s) => s.priceChangePercent > 0).sort((a, b) => b.priceChangePercent - a.priceChangePercent),
+      highCompetition: [...productSummaries].filter((s) => s.sellerCount >= 2).sort((a, b) => b.sellerCount - a.sellerCount),
+      limitedAvailability: productSummaries.filter((s) => s.sellerCount === 1),
+      newlyDiscovered: [...productSummaries].sort((a, b) => b.product.createdAt.localeCompare(a.product.createdAt)).slice(0, 5),
+      categoryDistribution,
+      recentSearches,
+      totals: {
+        products: products.length,
+        listings: listings.filter((l) => !country || l.countryCode === country).length,
+        activeConnectors: connectors.filter((c) => c.status === 'active').length,
+        totalSearches: products.reduce((acc, p) => acc + p.searchCount, 0),
+      },
+    };
+  }
+
+  async getAdminCredentialHash(): Promise<string | null> {
+    const res = await pgQuery(`SELECT setting_value FROM system_settings WHERE setting_key = 'admin_credential_hash'`);
+    if (!res.rowCount || !res.rows[0]?.setting_value) return null;
+    return String(res.rows[0].setting_value);
+  }
+
+  async claimSuperAdmin(input: { email: string; passwordHash: string; fullName: string }): Promise<UserAccount> {
+    return withTransaction(async (client) => {
+      const existing = await client.query(`SELECT setting_value FROM system_settings WHERE setting_key = 'admin_credential_hash' FOR UPDATE`);
+      if (existing.rowCount && existing.rows[0]?.setting_value) {
+        throw new Error('Super Admin access has already been claimed.');
+      }
+      await client.query(
+        `INSERT INTO system_settings (setting_key, setting_value) VALUES ('admin_credential_hash', $1::jsonb)`,
+        [JSON.stringify(input.passwordHash)],
+      );
+      const roleRes = await client.query<{ id: number }>(`SELECT id FROM roles WHERE slug = 'super_admin'`);
+      const roleId = roleRes.rows[0]?.id ?? 1;
+      const extId = 'usr-super-admin';
+      const uRes = await client.query(
+        `INSERT INTO users (external_id, email, password_hash, full_name, role_id, country_code, preferred_currency, is_active)
+         VALUES ($1, $2, $3, $4, $5, 'RW', 'RWF', TRUE)
+         ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id, full_name = EXCLUDED.full_name
+         RETURNING *, 'super_admin' AS role_slug`,
+        [extId, input.email.toLowerCase(), input.passwordHash, input.fullName, roleId],
+      );
+      await this.insertAuditTx(client, input.email, 'CLAIM_SUPER_ADMIN', 'user', extId, 'First-run Super Admin access claimed.');
+      const r = uRes.rows[0];
+      return {
+        id: String(r.external_id || r.id),
+        email: String(r.email),
+        passwordHash: String(r.password_hash),
+        fullName: String(r.full_name),
+        role: 'super_admin',
+        countryCode: r.country_code as CountryCode,
+        preferredCurrency: r.preferred_currency as CurrencyCode,
+        isActive: Boolean(r.is_active),
+        createdAt: iso(r.created_at),
+      };
+    });
+  }
+
+  async ensureEnvAdminUser(email: string, passwordHash: string): Promise<UserAccount> {
+    return withTransaction(async (client) => {
+      const existing = await client.query(
+        `SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE r.slug = 'super_admin' LIMIT 1`,
+      );
+      if (existing.rowCount && existing.rows[0]) {
+        const r = existing.rows[0];
+        return {
+          id: String(r.external_id || r.id),
+          email: String(r.email),
+          passwordHash: String(r.password_hash),
+          fullName: String(r.full_name),
+          role: 'super_admin',
+          countryCode: r.country_code as CountryCode,
+          preferredCurrency: r.preferred_currency as CurrencyCode,
+          isActive: Boolean(r.is_active),
+          createdAt: iso(r.created_at),
+        };
+      }
+      const roleRes = await client.query<{ id: number }>(`SELECT id FROM roles WHERE slug = 'super_admin'`);
+      const roleId = roleRes.rows[0]?.id ?? 1;
+      const res = await client.query(
+        `INSERT INTO users (external_id, email, password_hash, full_name, role_id, country_code, preferred_currency, is_active)
+         VALUES ('usr-super-admin', $1, $2, 'Platform Super Admin', $3, 'RW', 'RWF', TRUE)
+         ON CONFLICT (email) DO UPDATE SET role_id = EXCLUDED.role_id
+         RETURNING *`,
+        [email.toLowerCase(), passwordHash, roleId],
+      );
+      const r = res.rows[0];
+      return {
+        id: String(r.external_id || r.id),
+        email: String(r.email),
+        passwordHash: String(r.password_hash),
+        fullName: String(r.full_name),
+        role: 'super_admin',
+        countryCode: r.country_code as CountryCode,
+        preferredCurrency: r.preferred_currency as CurrencyCode,
+        isActive: Boolean(r.is_active),
+        createdAt: iso(r.created_at),
+      };
+    });
+  }
+
+  async getUserByEmail(email: string): Promise<UserAccount | null> {
+    const res = await pgQuery(
+      `SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE LOWER(u.email) = LOWER($1) AND u.deleted_at IS NULL`,
+      [email],
+    );
+    if (!res.rowCount) return null;
+    const r = res.rows[0];
+    return {
+      id: String(r.external_id || r.id),
+      email: String(r.email),
+      passwordHash: String(r.password_hash),
+      fullName: String(r.full_name),
+      role: r.role_slug as UserRole,
+      countryCode: r.country_code as CountryCode,
+      preferredCurrency: r.preferred_currency as CurrencyCode,
+      isActive: Boolean(r.is_active),
+      createdAt: iso(r.created_at),
+    };
+  }
+
+  async getUserById(userId: string): Promise<UserAccount | null> {
+    const res = await pgQuery(
+      `SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE (u.external_id = $1 OR u.id::text = $1) AND u.deleted_at IS NULL`,
+      [userId],
+    );
+    if (!res.rowCount) return null;
+    const r = res.rows[0];
+    return {
+      id: String(r.external_id || r.id),
+      email: String(r.email),
+      passwordHash: String(r.password_hash),
+      fullName: String(r.full_name),
+      role: r.role_slug as UserRole,
+      countryCode: r.country_code as CountryCode,
+      preferredCurrency: r.preferred_currency as CurrencyCode,
+      isActive: Boolean(r.is_active),
+      createdAt: iso(r.created_at),
+    };
+  }
+
+  async createUser(input: {
+    email: string;
+    passwordHash: string;
+    fullName: string;
+    role: UserRole;
+    countryCode: CountryCode;
+  }): Promise<UserAccount> {
+    const extId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const roleRes = await pgQuery<{ id: number }>(`SELECT id FROM roles WHERE slug = $1`, [input.role]);
+    const roleId = roleRes.rows[0]?.id;
+    if (!roleId) throw new Error(`Role "${input.role}" is missing in roles table.`);
+    const res = await pgQuery(
+      `INSERT INTO users (external_id, email, password_hash, full_name, role_id, country_code, preferred_currency, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'RWF', TRUE)
+       RETURNING *`,
+      [extId, input.email.toLowerCase(), input.passwordHash, input.fullName, roleId, input.countryCode],
+    );
+    const r = res.rows[0];
+    return {
+      id: String(r.external_id || r.id),
+      email: String(r.email),
+      passwordHash: String(r.password_hash),
+      fullName: String(r.full_name),
+      role: input.role,
+      countryCode: r.country_code as CountryCode,
+      preferredCurrency: r.preferred_currency as CurrencyCode,
+      isActive: Boolean(r.is_active),
+      createdAt: iso(r.created_at),
+    };
+  }
+
+  async getUserProfileData(userId: string) {
+    const userRes = await pgQuery(
+      `SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.external_id = $1 OR u.id::text = $1`,
+      [userId],
+    );
+    if (!userRes.rowCount) return null;
+    const uRow = userRes.rows[0];
+    const pgUserId = Number(uRow.id);
+    const user: UserAccount = {
+      id: String(uRow.external_id || uRow.id),
+      email: String(uRow.email),
+      passwordHash: String(uRow.password_hash),
+      fullName: String(uRow.full_name),
+      role: uRow.role_slug as UserRole,
+      countryCode: uRow.country_code as CountryCode,
+      preferredCurrency: uRow.preferred_currency as CurrencyCode,
+      isActive: Boolean(uRow.is_active),
+      createdAt: iso(uRow.created_at),
+    };
+
+    const [favRes, alertRes, notifRes, ordRes, vendorRes] = await Promise.all([
+      pgQuery(`SELECT COALESCE(f.external_id, f.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, f.created_at FROM favorites f JOIN products p ON p.id = f.product_id WHERE f.user_id = $1 ORDER BY f.created_at DESC`, [pgUserId]),
+      pgQuery(`SELECT COALESCE(pa.external_id, pa.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, pa.target_price::float8 AS target_price, pa.currency_code, pa.is_active, pa.last_triggered_at, pa.created_at FROM price_alerts pa JOIN products p ON p.id = pa.product_id WHERE pa.user_id = $1 ORDER BY pa.created_at DESC`, [pgUserId]),
+      pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, title, body, notification_type, is_read, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50`, [pgUserId]),
+      pgQuery(`SELECT COALESCE(o.external_id, o.id::text) AS ext_id, o.order_number, COALESCE(v.external_id, v.id::text) AS vendor_ext_id, o.status, o.subtotal_amount::float8 AS subtotal_amount, o.commission_amount::float8 AS commission_amount, o.total_amount::float8 AS total_amount, o.currency_code, o.shipping_address, COALESCE(o.payment_provider, 'Platform') AS payment_provider, o.created_at FROM orders o JOIN vendors v ON v.id = o.vendor_id WHERE o.customer_user_id = $1 ORDER BY o.created_at DESC`, [pgUserId]),
+      pgQuery(`SELECT * FROM vendors WHERE owner_user_id = $1 AND deleted_at IS NULL LIMIT 1`, [pgUserId]),
+    ]);
+
+    const favorites: FavoriteItem[] = favRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      userId: user.id,
+      productId: String(r.prod_ext_id),
+      createdAt: iso(r.created_at),
+    }));
+    const priceAlerts: PriceAlertItem[] = alertRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      userId: user.id,
+      productId: String(r.prod_ext_id),
+      targetPrice: Number(r.target_price),
+      currencyCode: r.currency_code as CurrencyCode,
+      isActive: Boolean(r.is_active),
+      lastTriggeredAt: r.last_triggered_at ? iso(r.last_triggered_at) : null,
+      createdAt: iso(r.created_at),
+    }));
+    const notifications: NotificationItem[] = notifRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      userId: user.id,
+      title: String(r.title),
+      body: String(r.body),
+      notificationType: r.notification_type,
+      isRead: Boolean(r.is_read),
+      createdAt: iso(r.created_at),
+    }));
+    const orders: OrderRecord[] = ordRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      orderNumber: String(r.order_number),
+      customerUserId: user.id,
+      vendorId: String(r.vendor_ext_id),
+      status: r.status,
+      subtotalAmount: Number(r.subtotal_amount),
+      commissionAmount: Number(r.commission_amount),
+      totalAmount: Number(r.total_amount),
+      currencyCode: r.currency_code as CurrencyCode,
+      shippingAddress: String(r.shipping_address),
+      paymentProvider: String(r.payment_provider),
+      items: [],
+      createdAt: iso(r.created_at),
+    }));
+
+    let vendor: Vendor | null = null;
+    let store: Store | null = null;
+    let vendorOrders: OrderRecord[] = [];
+    if (vendorRes.rowCount && vendorRes.rows[0]) {
+      const vr = vendorRes.rows[0];
+      const pgVendorId = Number(vr.id);
+      vendor = {
+        id: String(vr.external_id || vr.id),
+        ownerUserId: user.id,
+        businessName: String(vr.business_name),
+        registrationNumber: String(vr.registration_number || ''),
+        contactEmail: String(vr.contact_email),
+        contactPhone: String(vr.contact_phone || ''),
+        countryCode: vr.country_code as CountryCode,
+        city: String(vr.city),
+        verificationStatus: vr.verification_status,
+        internalCheckoutEnabled: Boolean(vr.internal_checkout_enabled),
+        subscriptionPlanId: String(vr.subscription_plan_id || 'plan-starter'),
+        createdAt: iso(vr.created_at),
+      };
+      const storeRes = await pgQuery(`SELECT * FROM stores WHERE vendor_id = $1 AND deleted_at IS NULL LIMIT 1`, [pgVendorId]);
+      if (storeRes.rowCount && storeRes.rows[0]) {
+        const sr = storeRes.rows[0];
+        store = {
+          id: String(sr.external_id || sr.id),
+          vendorId: vendor.id,
+          name: String(sr.name),
+          slug: String(sr.slug),
+          description: String(sr.description || ''),
+          websiteUrl: String(sr.website_url || ''),
+          locationLabel: String(sr.location_label),
+          countryCode: sr.country_code as CountryCode,
+          isActive: Boolean(sr.is_active),
+          createdAt: iso(sr.created_at),
+        };
+      }
+      const vOrdRes = await pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, order_number, status, subtotal_amount::float8 AS subtotal_amount, commission_amount::float8 AS commission_amount, total_amount::float8 AS total_amount, currency_code, shipping_address, COALESCE(payment_provider, 'Platform') AS payment_provider, created_at FROM orders WHERE vendor_id = $1 ORDER BY created_at DESC`, [pgVendorId]);
+      vendorOrders = vOrdRes.rows.map((r) => ({
+        id: String(r.ext_id),
+        orderNumber: String(r.order_number),
+        customerUserId: '',
+        vendorId: vendor!.id,
+        status: r.status,
+        subtotalAmount: Number(r.subtotal_amount),
+        commissionAmount: Number(r.commission_amount),
+        totalAmount: Number(r.total_amount),
+        currencyCode: r.currency_code as CurrencyCode,
+        shippingAddress: String(r.shipping_address),
+        paymentProvider: String(r.payment_provider),
+        items: [],
+        createdAt: iso(r.created_at),
+      }));
+    }
+
+    return { user, favorites, priceAlerts, notifications, orders, vendor, store, vendorOrders };
+  }
+
+  async toggleFavorite(userId: string, productId: string) {
+    return withTransaction(async (client) => {
+      const uRes = await client.query<{ id: number }>(`SELECT id FROM users WHERE external_id = $1 OR id::text = $1`, [userId]);
+      const pRes = await client.query<{ id: number }>(`SELECT id FROM products WHERE external_id = $1 OR id::text = $1`, [productId]);
+      if (!uRes.rowCount || !pRes.rowCount) throw new Error('Product or user not found.');
+      const pgUserId = uRes.rows[0].id;
+      const pgProdId = pRes.rows[0].id;
+
+      const existing = await client.query(`SELECT id FROM favorites WHERE user_id = $1 AND product_id = $2`, [pgUserId, pgProdId]);
+      let saved = false;
+      if (existing.rowCount && existing.rowCount > 0) {
+        await client.query(`DELETE FROM favorites WHERE user_id = $1 AND product_id = $2`, [pgUserId, pgProdId]);
+      } else {
+        await client.query(`INSERT INTO favorites (external_id, user_id, product_id) VALUES ($1, $2, $3)`, [`fav-${Date.now()}`, pgUserId, pgProdId]);
+        saved = true;
+      }
+
+      const listRes = await client.query(
+        `SELECT COALESCE(f.external_id, f.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, f.created_at
+         FROM favorites f JOIN products p ON p.id = f.product_id WHERE f.user_id = $1 ORDER BY f.created_at DESC`,
+        [pgUserId],
+      );
+      return {
+        saved,
+        favorites: listRes.rows.map((r) => ({
+          id: String(r.ext_id),
+          userId,
+          productId: String(r.prod_ext_id),
+          createdAt: iso(r.created_at),
+        })),
+      };
+    });
+  }
+
+  async createPriceAlert(userId: string, productId: string, targetPrice: number, currencyCode: CurrencyCode) {
+    return withTransaction(async (client) => {
+      const uRes = await client.query<{ id: number }>(`SELECT id FROM users WHERE external_id = $1 OR id::text = $1`, [userId]);
+      const pRes = await client.query<{ id: number }>(`SELECT id FROM products WHERE external_id = $1 OR id::text = $1`, [productId]);
+      if (!uRes.rowCount || !pRes.rowCount) throw new Error('Product or user not found.');
+      const pgUserId = uRes.rows[0].id;
+      const pgProdId = pRes.rows[0].id;
+      const extId = `alt-${Date.now()}`;
+
+      await client.query(
+        `INSERT INTO price_alerts (external_id, user_id, product_id, target_price, currency_code) VALUES ($1, $2, $3, $4, $5)`,
+        [extId, pgUserId, pgProdId, targetPrice, currencyCode],
+      );
+      const listRes = await client.query(
+        `SELECT COALESCE(pa.external_id, pa.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, pa.target_price::float8 AS target_price, pa.currency_code, pa.is_active, pa.last_triggered_at, pa.created_at
+         FROM price_alerts pa JOIN products p ON p.id = pa.product_id WHERE pa.user_id = $1 ORDER BY pa.created_at DESC`,
+        [pgUserId],
+      );
+      const priceAlerts: PriceAlertItem[] = listRes.rows.map((r) => ({
+        id: String(r.ext_id),
+        userId,
+        productId: String(r.prod_ext_id),
+        targetPrice: Number(r.target_price),
+        currencyCode: r.currency_code as CurrencyCode,
+        isActive: Boolean(r.is_active),
+        lastTriggeredAt: r.last_triggered_at ? iso(r.last_triggered_at) : null,
+        createdAt: iso(r.created_at),
+      }));
+      return { alert: priceAlerts[0], priceAlerts };
+    });
+  }
+
+  async deletePriceAlert(userId: string, alertId: string): Promise<boolean> {
+    const res = await pgQuery(
+      `DELETE FROM price_alerts pa USING users u WHERE pa.user_id = u.id AND (u.external_id = $1 OR u.id::text = $1) AND (pa.external_id = $2 OR pa.id::text = $2)`,
+      [userId, alertId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async markNotificationsRead(userId: string): Promise<void> {
+    await pgQuery(
+      `UPDATE notifications n SET is_read = TRUE FROM users u WHERE n.user_id = u.id AND (u.external_id = $1 OR u.id::text = $1)`,
+      [userId],
+    );
+  }
+
+  async createOrder(input: {
+    customerUserId: string;
+    items: { listingId: string; quantity: number }[];
+    shippingAddress: string;
+    paymentProvider: string;
+  }): Promise<OrderRecord> {
+    return withTransaction(async (client) => {
+      const settings = await this.getSettingsTx(client);
+      if (!settings.internalCheckoutEnabled) throw new Error('Internal marketplace checkout is currently disabled.');
+      const currencies = await this.getCurrenciesTx(client);
+
+      const uRes = await client.query<{ id: number }>(`SELECT id FROM users WHERE external_id = $1 OR id::text = $1`, [input.customerUserId]);
+      if (!uRes.rowCount) throw new Error('Customer account not found.');
+      const pgCustomerId = uRes.rows[0].id;
+
+      let subtotalRwf = 0;
+      let primaryVendorPgId: number | null = null;
+      let primaryVendorExtId = '';
+      let commissionRate = settings.defaultCommissionPercent;
+      const lineItems: { pgListingId: number; listingExtId: string; productName: string; quantity: number; unitPrice: number; lineTotal: number }[] = [];
+
+      for (const entry of input.items) {
+        if (!Number.isInteger(entry.quantity) || entry.quantity < 1 || entry.quantity > 50) {
+          throw new Error('Invalid item quantity.');
+        }
+        const lRes = await client.query(
+          `SELECT l.id, COALESCE(l.external_id, l.id::text) AS ext_id, l.raw_title, l.current_price::float8 AS current_price,
+                  l.currency_code, l.purchase_channel, l.is_approved, s.vendor_id, COALESCE(v.external_id, v.id::text) AS vendor_ext_id,
+                  v.subscription_plan_id, p.name AS product_name
+           FROM product_listings l
+           JOIN products p ON p.id = l.product_id
+           LEFT JOIN stores s ON s.id = l.store_id
+           LEFT JOIN vendors v ON v.id = s.vendor_id
+           WHERE (l.external_id = $1 OR l.id::text = $1) AND l.deleted_at IS NULL`,
+          [entry.listingId],
+        );
+        if (!lRes.rowCount) throw new Error(`Listing ${entry.listingId} not found.`);
+        const l = lRes.rows[0];
+        if (!l.is_approved) throw new Error(`Listing ${entry.listingId} is not active.`);
+        if (l.purchase_channel !== 'internal_checkout') {
+          throw new Error(`Listing "${l.raw_title}" is an external seller listing.`);
+        }
+        if (l.vendor_id && primaryVendorPgId === null) {
+          primaryVendorPgId = Number(l.vendor_id);
+          primaryVendorExtId = String(l.vendor_ext_id);
+          if (l.subscription_plan_id) {
+            const pRes = await client.query<{ commission_rate_percent: number }>(`SELECT commission_rate_percent::float8 FROM subscription_plans WHERE id = $1`, [l.subscription_plan_id]);
+            if (pRes.rowCount) commissionRate = Number(pRes.rows[0].commission_rate_percent);
+          }
+        }
+        const unitPrice = convertCurrency(Number(l.current_price), l.currency_code as CurrencyCode, 'RWF', currencies);
+        const lineTotal = unitPrice * entry.quantity;
+        subtotalRwf += lineTotal;
+        lineItems.push({
+          pgListingId: Number(l.id),
+          listingExtId: String(l.ext_id),
+          productName: String(l.product_name || l.raw_title),
+          quantity: entry.quantity,
+          unitPrice,
+          lineTotal,
+        });
+      }
+
+      if (primaryVendorPgId === null) {
+        const vAny = await client.query<{ id: number; external_id: string }>(`SELECT id, COALESCE(external_id, id::text) AS external_id FROM vendors LIMIT 1`);
+        if (!vAny.rowCount) throw new Error('No vendor assigned to order listings.');
+        primaryVendorPgId = vAny.rows[0].id;
+        primaryVendorExtId = vAny.rows[0].external_id;
+      }
+
+      const commissionAmount = Math.round((subtotalRwf * commissionRate) / 100);
+      const orderExtId = `ord-${Date.now()}`;
+      const orderNumber = `RMH-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+
+      const ordRes = await client.query<{ id: number; created_at: Date }>(
+        `INSERT INTO orders (external_id, order_number, customer_user_id, vendor_id, status, subtotal_amount, commission_amount, total_amount, currency_code, shipping_address, payment_provider)
+         VALUES ($1, $2, $3, $4, 'pending', $5, $6, $5, 'RWF', $7, $8) RETURNING id, created_at`,
+        [orderExtId, orderNumber, pgCustomerId, primaryVendorPgId, subtotalRwf, commissionAmount, input.shippingAddress, input.paymentProvider],
+      );
+      const pgOrderId = ordRes.rows[0].id;
+
+      for (const item of lineItems) {
+        await client.query(
+          `INSERT INTO order_items (order_id, listing_id, product_name, quantity, unit_price, line_total) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [pgOrderId, item.pgListingId, item.productName, item.quantity, item.unitPrice, item.lineTotal],
+        );
+      }
+
+      await client.query(
+        `INSERT INTO commissions (order_id, vendor_id, rate_percent, amount, currency_code, status) VALUES ($1, $2, $3, $4, 'RWF', 'accrued')`,
+        [pgOrderId, primaryVendorPgId, commissionRate, commissionAmount],
+      );
+
+      await client.query(
+        `INSERT INTO notifications (external_id, user_id, title, body, notification_type) VALUES ($1, $2, $3, $4, 'order_update')`,
+        [`ntf-${Date.now()}`, pgCustomerId, `Order ${orderNumber} Recorded`, `Total ${subtotalRwf.toLocaleString()} RWF via ${input.paymentProvider}.`],
+      );
+
+      return {
+        id: orderExtId,
+        orderNumber,
+        customerUserId: input.customerUserId,
+        vendorId: primaryVendorExtId,
+        status: 'pending',
+        subtotalAmount: subtotalRwf,
+        commissionAmount,
+        totalAmount: subtotalRwf,
+        currencyCode: 'RWF',
+        shippingAddress: input.shippingAddress,
+        paymentProvider: input.paymentProvider,
+        items: lineItems.map((i) => ({
+          listingId: i.listingExtId,
+          productName: i.productName,
+          quantity: i.quantity,
+          unitPrice: i.unitPrice,
+          lineTotal: i.lineTotal,
+        })),
+        createdAt: iso(ordRes.rows[0].created_at),
+      };
+    });
+  }
+
+  async reportListing(listingId: string, actorEmail: string, reason: string): Promise<boolean> {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE product_listings SET is_reported = TRUE, report_reason = $2 WHERE external_id = $1 OR id::text = $1`,
+        [listingId, reason],
+      );
+      if (!res.rowCount) return false;
+      await this.insertAuditTx(client, actorEmail, 'REPORT_LISTING', 'listing', listingId, reason);
+      return true;
+    });
+  }
+
+  async upsertVendorStore(input: Parameters<MarketHubRepository['upsertVendorStore']>[0]) {
+    return withTransaction(async (client) => {
+      const uRes = await client.query<{ id: number }>(`SELECT id FROM users WHERE external_id = $1 OR id::text = $1`, [input.ownerUserId]);
+      if (!uRes.rowCount) throw new Error('User account not found.');
+      const pgUserId = uRes.rows[0].id;
+
+      const vExist = await client.query(`SELECT * FROM vendors WHERE owner_user_id = $1 AND deleted_at IS NULL LIMIT 1`, [pgUserId]);
+      let pgVendorId: number;
+      let vendor: Vendor;
+
+      if (!vExist.rowCount) {
+        const extId = `vnd-${Date.now()}`;
+        const ins = await client.query(
+          `INSERT INTO vendors (external_id, owner_user_id, business_name, registration_number, contact_email, contact_phone, country_code, city, verification_status, internal_checkout_enabled, subscription_plan_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', FALSE, 'plan-starter') RETURNING *`,
+          [extId, pgUserId, input.businessName, input.registrationNumber || 'PENDING-RDB', input.ownerEmail, input.contactPhone, input.countryCode, input.city],
+        );
+        const r = ins.rows[0];
+        pgVendorId = Number(r.id);
+        vendor = {
+          id: extId,
+          ownerUserId: input.ownerUserId,
+          businessName: String(r.business_name),
+          registrationNumber: String(r.registration_number),
+          contactEmail: String(r.contact_email),
+          contactPhone: String(r.contact_phone || ''),
+          countryCode: r.country_code as CountryCode,
+          city: String(r.city),
+          verificationStatus: r.verification_status,
+          internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+          subscriptionPlanId: 'plan-starter',
+          createdAt: iso(r.created_at),
+        };
+      } else {
+        const cur = vExist.rows[0];
+        pgVendorId = Number(cur.id);
+        const upd = await client.query(
+          `UPDATE vendors SET business_name = $2, registration_number = COALESCE(NULLIF($3, ''), registration_number), contact_phone = COALESCE(NULLIF($4, ''), contact_phone), city = $5, country_code = $6, updated_at = NOW() WHERE id = $1 RETURNING *`,
+          [pgVendorId, input.businessName, input.registrationNumber, input.contactPhone, input.city, input.countryCode],
+        );
+        const r = upd.rows[0];
+        vendor = {
+          id: String(r.external_id || r.id),
+          ownerUserId: input.ownerUserId,
+          businessName: String(r.business_name),
+          registrationNumber: String(r.registration_number || ''),
+          contactEmail: String(r.contact_email),
+          contactPhone: String(r.contact_phone || ''),
+          countryCode: r.country_code as CountryCode,
+          city: String(r.city),
+          verificationStatus: r.verification_status,
+          internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+          subscriptionPlanId: String(r.subscription_plan_id || 'plan-starter'),
+          createdAt: iso(r.created_at),
+        };
+      }
+
+      const sExist = await client.query(`SELECT * FROM stores WHERE vendor_id = $1 AND deleted_at IS NULL LIMIT 1`, [pgVendorId]);
+      let store: Store;
+      if (!sExist.rowCount) {
+        const extId = `str-${Date.now()}`;
+        const slug = `${input.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`;
+        const ins = await client.query(
+          `INSERT INTO stores (external_id, vendor_id, name, slug, description, website_url, location_label, country_code, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE) RETURNING *`,
+          [extId, pgVendorId, input.storeName, slug, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode],
+        );
+        const r = ins.rows[0];
+        store = {
+          id: extId,
+          vendorId: vendor.id,
+          name: String(r.name),
+          slug: String(r.slug),
+          description: String(r.description || ''),
+          websiteUrl: String(r.website_url || ''),
+          locationLabel: String(r.location_label),
+          countryCode: r.country_code as CountryCode,
+          isActive: Boolean(r.is_active),
+          createdAt: iso(r.created_at),
+        };
+      } else {
+        const cur = sExist.rows[0];
+        const upd = await client.query(
+          `UPDATE stores SET name = $2, description = $3, website_url = $4, location_label = $5, country_code = $6, updated_at = NOW() WHERE id = $1 RETURNING *`,
+          [cur.id, input.storeName, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode],
+        );
+        const r = upd.rows[0];
+        store = {
+          id: String(r.external_id || r.id),
+          vendorId: vendor.id,
+          name: String(r.name),
+          slug: String(r.slug),
+          description: String(r.description || ''),
+          websiteUrl: String(r.website_url || ''),
+          locationLabel: String(r.location_label),
+          countryCode: r.country_code as CountryCode,
+          isActive: Boolean(r.is_active),
+          createdAt: iso(r.created_at),
+        };
+      }
+
+      return { vendor, store };
+    });
+  }
+
+  async createVendorProduct(input: Parameters<MarketHubRepository['createVendorProduct']>[0]) {
+    return withTransaction(async (client) => {
+      const currencies = await this.getCurrenciesTx(client);
+      const products = await this.getProductsTx(false, client);
+      const uRes = await client.query<{ id: number }>(`SELECT id FROM users WHERE external_id = $1 OR id::text = $1`, [input.ownerUserId]);
+      const pgUserId = uRes.rows[0]?.id;
+
+      const vRes = pgUserId
+        ? await client.query(`SELECT v.*, s.id AS store_pg_id, COALESCE(s.external_id, s.id::text) AS store_ext_id, s.name AS store_name, s.location_label FROM vendors v LEFT JOIN stores s ON s.vendor_id = v.id WHERE v.owner_user_id = $1 LIMIT 1`, [pgUserId])
+        : null;
+      const vRow = vRes?.rows[0];
+
+      const catRes = await client.query<{ id: number }>(`SELECT id FROM product_categories WHERE external_id = $1 OR id::text = $1 OR slug = $1 LIMIT 1`, [input.categoryId]);
+      const pgCatId = catRes.rows[0]?.id ?? (await client.query<{ id: number }>(`SELECT id FROM product_categories LIMIT 1`)).rows[0].id;
+
+      const mktRes = await client.query<{ id: number }>(`SELECT id FROM marketplaces WHERE slug = 'kigali-vendor-portal' LIMIT 1`);
+      const pgMktId = mktRes.rows[0]?.id ?? null;
+
+      let bestUncertain: { product: Product; score: ReturnType<typeof computeProductMatchScore> } | null = null;
+      let product = products.find((p) => {
+        const m = computeProductMatchScore(p.name, input.name);
+        if (m.compatible && !m.shouldGroup && m.needsHumanReview && !bestUncertain) bestUncertain = { product: p, score: m };
+        return m.compatible && m.shouldGroup;
+      });
+
+      const now = new Date().toISOString();
+      let pgProdId: number;
+      if (!product) {
+        const prodExtId = `prd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const slug = `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`;
+        const brand = normalizeBrandName(input.brand, input.name) || input.brand;
+        const insP = await client.query<{ id: number }>(
+          `INSERT INTO products (external_id, canonical_slug, name, brand, model_code, normalized_specs_key, category_id, description, specs_json, search_count, view_count, is_approved)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 1, 1, TRUE) RETURNING id`,
+          [prodExtId, slug, input.name, brand, input.modelCode || 'VENDOR-SKU', input.name.toLowerCase(), pgCatId, input.description, JSON.stringify({ Brand: brand, Condition: input.condition })],
+        );
+        pgProdId = insP.rows[0].id;
+        product = {
+          id: prodExtId,
+          canonicalSlug: slug,
+          name: input.name,
+          brand,
+          modelCode: input.modelCode || 'VENDOR-SKU',
+          normalizedSpecsKey: input.name.toLowerCase(),
+          categoryId: input.categoryId,
+          description: input.description,
+          images: [],
+          specs: { Brand: brand, Condition: input.condition },
+          searchCount: 1,
+          viewCount: 1,
+          isApproved: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+      } else {
+        const pLookup = await client.query<{ id: number }>(`SELECT id FROM products WHERE external_id = $1 OR id::text = $1`, [product.id]);
+        pgProdId = pLookup.rows[0].id;
+      }
+
+      const lstExtId = `lst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const availability: AvailabilityStatus = input.stockQuantity > 0 ? (input.stockQuantity <= 3 ? 'low_stock' : 'in_stock') : 'out_of_stock';
+      const sellerName = String(vRow?.store_name || vRow?.business_name || input.ownerEmail);
+      const sellerLocation = String(vRow?.location_label || 'Kigali, Rwanda');
+      const countryCode = (vRow?.country_code || 'RW') as CountryCode;
+      const purchaseChannel = vRow?.internal_checkout_enabled ? 'internal_checkout' : 'external_seller';
+
+      const insL = await client.query<{ id: number }>(
+        `INSERT INTO product_listings (external_id, product_id, marketplace_id, store_id, seller_name, seller_location, country_code, raw_title, product_url, condition, availability, stock_quantity, current_price, currency_code, data_provenance, purchase_channel, is_approved)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'verified_vendor', $15, TRUE) RETURNING id`,
+        [lstExtId, pgProdId, pgMktId, vRow?.store_pg_id ?? null, sellerName, sellerLocation, countryCode, input.name, input.productUrl, input.condition, availability, Math.max(0, Math.floor(input.stockQuantity)), input.price, input.currencyCode, purchaseChannel],
+      );
+      const pgListingId = insL.rows[0].id;
+
+      await client.query(
+        `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
+         VALUES ($1, $2, $3, NULL, $4, $4, $5, $5, 'RWF', $6, $7, $8)`,
+        [`ph-${Date.now()}`, pgListingId, pgProdId, input.price, input.currencyCode, convertCurrency(input.price, input.currencyCode, 'RWF', currencies), `${sellerName} (Vendor Portal)`, availability],
+      );
+
+      let matchQueued = false;
+      if (bestUncertain) {
+        const rev = bestUncertain as { product: Product; score: ReturnType<typeof computeProductMatchScore> };
+        const pCand = await client.query<{ id: number }>(`SELECT id FROM products WHERE external_id = $1 OR id::text = $1`, [rev.product.id]);
+        if (pCand.rowCount) {
+          await client.query(
+            `INSERT INTO product_matches (external_id, canonical_product_id, listing_id, candidate_title, confidence_score, image_similarity, match_method, status, rationale)
+             VALUES ($1, $2, $3, $4, $5, $6, 'deterministic_spec', 'pending_review', $7) ON CONFLICT DO NOTHING`,
+            [`mat-${Date.now()}`, pCand.rows[0].id, pgListingId, input.name, rev.score.confidence, rev.score.imageSimilarity, `Moderate confidence (${Math.round(rev.score.confidence * 100)}%) vs "${rev.product.name}".`],
+          );
+          matchQueued = true;
+        }
+      }
+
+      const listing: ProductListing = {
+        id: lstExtId,
+        productId: product.id,
+        marketplaceId: 'con-vendor-portal',
+        storeId: vRow?.store_ext_id ? String(vRow.store_ext_id) : undefined,
+        sellerName,
+        sellerLocation,
+        countryCode,
+        rawTitle: input.name,
+        productUrl: input.productUrl,
+        condition: input.condition,
+        availability,
+        stockQuantity: Math.max(0, Math.floor(input.stockQuantity)),
+        currentPrice: input.price,
+        originalPrice: null,
+        currencyCode: input.currencyCode,
+        dataProvenance: 'verified_vendor',
+        purchaseChannel,
+        isSponsored: false,
+        isApproved: true,
+        lastScannedAt: now,
+        createdAt: now,
+      };
+      return { product, listing, matchQueued };
+    });
+  }
+
+  async importVendorCsv(input: { ownerUserId: string; ownerEmail: string; csvText: string }) {
+    const parsed = parseCsvListings(input.csvText);
+    if (parsed.rows.length === 0) throw new Error(parsed.errors[0] || 'No valid rows found in CSV.');
+
+    const existingListings = await this.getListingsTx(false);
+    let importedCount = 0;
+    let duplicatesSkipped = 0;
+
+    for (const row of parsed.rows) {
+      const dup = detectDuplicateListing(
+        { marketplaceId: 'con-vendor-portal', productUrl: row.productUrl, sellerName: input.ownerEmail, rawTitle: row.title },
+        existingListings,
+      );
+      if (dup) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      await this.createVendorProduct({
+        ownerUserId: input.ownerUserId,
+        ownerEmail: input.ownerEmail,
+        name: row.title,
+        brand: row.brand,
+        categoryId: row.categorySlug,
+        description: row.description,
+        price: row.price,
+        currencyCode: row.currencyCode,
+        condition: row.condition,
+        stockQuantity: row.stockQuantity,
+        productUrl: row.productUrl,
+      });
+      importedCount += 1;
+    }
+    return { importedCount, duplicatesSkipped, errors: parsed.errors };
+  }
+
+  async updateVendorListing(input: {
+    listingId: string;
+    actorUserId: string;
+    isAdmin: boolean;
+    currentPrice?: number;
+    stockQuantity?: number;
+  }): Promise<ProductListing> {
+    return withTransaction(async (client) => {
+      const currencies = await this.getCurrenciesTx(client);
+      const lRes = await client.query(
+        `SELECT l.*, COALESCE(l.external_id, l.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id,
+                s.vendor_id, v.owner_user_id, COALESCE(u.external_id, u.id::text) AS owner_ext_id
+         FROM product_listings l
+         JOIN products p ON p.id = l.product_id
+         LEFT JOIN stores s ON s.id = l.store_id
+         LEFT JOIN vendors v ON v.id = s.vendor_id
+         LEFT JOIN users u ON u.id = v.owner_user_id
+         WHERE (l.external_id = $1 OR l.id::text = $1) AND l.deleted_at IS NULL FOR UPDATE OF l`,
+        [input.listingId],
+      );
+      if (!lRes.rowCount) throw new Error('Listing not found.');
+      const l = lRes.rows[0];
+      if (!input.isAdmin && String(l.owner_ext_id) !== input.actorUserId && String(l.owner_user_id) !== input.actorUserId) {
+        throw new Error('FORBIDDEN: You can only modify your own store listings.');
+      }
+
+      const prevPrice = Number(l.current_price);
+      const prevAvail = l.availability as AvailabilityStatus;
+      let nextQty = l.stock_quantity !== null ? Number(l.stock_quantity) : 10;
+      let nextAvail = prevAvail;
+      if (input.stockQuantity !== undefined) {
+        nextQty = Math.max(0, Math.floor(input.stockQuantity));
+        nextAvail = nextQty === 0 ? 'out_of_stock' : nextQty <= 3 ? 'low_stock' : 'in_stock';
+      }
+
+      const priceChanged = input.currentPrice !== undefined && input.currentPrice !== prevPrice;
+      const nextPrice = input.currentPrice ?? prevPrice;
+
+      await client.query(
+        `UPDATE product_listings SET current_price = $2, original_price = CASE WHEN $3 THEN current_price ELSE original_price END, stock_quantity = $4, availability = $5, last_scanned_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [l.id, nextPrice, priceChanged, nextQty, nextAvail],
+      );
+
+      if (priceChanged || nextAvail !== prevAvail) {
+        await client.query(
+          `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_before, availability_after)
+           VALUES ($1, $2, $3, $4, $5, $5, $6, $6, 'RWF', $7, $8, $9, $10)`,
+          [`ph-${Date.now()}`, l.id, l.product_id, prevPrice, nextPrice, l.currency_code, convertCurrency(nextPrice, l.currency_code as CurrencyCode, 'RWF', currencies), `${l.seller_name} (Vendor Update)`, prevAvail, nextAvail],
+        );
+      }
+
+      const updatedList = (await this.getListingsTx(false, client)).find((item) => item.id === String(l.ext_id));
+      return updatedList!;
+    });
+  }
+
+  async listConnectors() {
+    return this.getConnectorsTx();
+  }
+
+  async getConnector(connectorId: string) {
+    const all = await this.getConnectorsTx();
+    return all.find((c) => c.id === connectorId || c.slug === connectorId) ?? null;
+  }
+
+  async createConnector(input: Parameters<MarketHubRepository['createConnector']>[0]): Promise<MarketplaceConnector> {
+    return withTransaction(async (client) => {
+      const extId = `con-${Date.now()}`;
+      const slug = `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`;
+      const status = input.endpointUrl ? 'paused' : 'unavailable';
+      const statusNote = input.endpointUrl ? 'Configured by administrator. Ready for authorized test scan.' : 'Awaiting authorized feed or API endpoint.';
+      const mRes = await client.query<{ id: number }>(
+        `INSERT INTO marketplaces (slug, name, base_url, country_code, access_mode, status, status_note, robots_txt_respected)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE) RETURNING id`,
+        [slug, input.name, input.baseUrl, input.countryCode, input.accessMode, status, statusNote],
+      );
+      await client.query(
+        `INSERT INTO marketplace_connectors (external_id, marketplace_id, connector_key, endpoint_url, scan_interval_minutes, max_products_per_scan, max_requests_per_minute, auto_retry, is_enabled, last_health_status, auth_config_json, extraction_config_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, $9, $10::jsonb, $11::jsonb)`,
+        [
+          extId,
+          mRes.rows[0].id,
+          slug,
+          input.endpointUrl,
+          input.scanIntervalMinutes ?? 1440,
+          input.maxProductsPerScan ?? 100,
+          input.maxRequestsPerMinute ?? 10,
+          Boolean(input.endpointUrl),
+          status,
+          JSON.stringify(input.authConfig ?? { type: 'none' }),
+          JSON.stringify(input.extractionConfig ?? { format: 'json_feed' }),
+        ],
+      );
+      await this.insertAuditTx(client, input.actorEmail, 'ADD_CONNECTOR', 'connector', extId, `Added marketplace connector "${input.name}".`);
+      const created = (await this.getConnectorsTx(client)).find((c) => c.id === extId);
+      return created!;
+    });
+  }
+
+  async updateConnector(connectorId: string, actorEmail: string, patch: Parameters<MarketHubRepository['updateConnector']>[2]) {
+    return withTransaction(async (client) => {
+      const cRes = await client.query(
+        `SELECT mc.*, m.slug FROM marketplace_connectors mc JOIN marketplaces m ON m.id = mc.marketplace_id WHERE mc.external_id = $1 OR mc.id::text = $1`,
+        [connectorId],
+      );
+      if (!cRes.rowCount) return null;
+      const cur = cRes.rows[0];
+      const nextEndpoint = patch.endpointUrl !== undefined && cur.slug !== 'rwanda-partner-feed' ? patch.endpointUrl : cur.endpoint_url;
+      await client.query(
+        `UPDATE marketplace_connectors SET endpoint_url = $2, is_enabled = COALESCE($3, is_enabled), scan_interval_minutes = COALESCE($4, scan_interval_minutes), max_products_per_scan = COALESCE($5, max_products_per_scan), max_requests_per_minute = COALESCE($6, max_requests_per_minute), auth_config_json = COALESCE($7::jsonb, auth_config_json), extraction_config_json = COALESCE($8::jsonb, extraction_config_json), updated_at = NOW() WHERE id = $1`,
+        [
+          cur.id,
+          nextEndpoint,
+          patch.isEnabled ?? null,
+          patch.scanIntervalMinutes ?? null,
+          patch.maxProductsPerScan ?? null,
+          patch.maxRequestsPerMinute ?? null,
+          patch.authConfig ? JSON.stringify(patch.authConfig) : null,
+          patch.extractionConfig ? JSON.stringify(patch.extractionConfig) : null,
+        ],
+      );
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_CONNECTOR', 'connector', connectorId, `Updated connector configuration.`);
+      return (await this.getConnectorsTx(client)).find((c) => c.id === connectorId) ?? null;
+    });
+  }
+
+  private async getScanJobsTx(limit = 60, client?: PoolClient): Promise<ScanJob[]> {
+    const sql = `
+      SELECT sj.*, COALESCE(sj.external_id, sj.id::text) AS ext_id,
+             COALESCE(mc.external_id, mc.id::text) AS con_ext_id, m.name AS connector_name
+      FROM scan_jobs sj
+      JOIN marketplace_connectors mc ON mc.id = sj.connector_id
+      JOIN marketplaces m ON m.id = mc.marketplace_id
+      ORDER BY sj.started_at DESC LIMIT $1
+    `;
+    const res = client ? await client.query(sql, [limit]) : await pgQuery(sql, [limit]);
+    const jobIds = res.rows.map((r) => Number(r.id));
+    const logsMap = new Map<number, ScanLogEntry[]>();
+    if (jobIds.length > 0) {
+      const lRes = client
+        ? await client.query(`SELECT * FROM scan_logs WHERE scan_job_id = ANY($1::int[]) ORDER BY created_at ASC`, [jobIds])
+        : await pgQuery(`SELECT * FROM scan_logs WHERE scan_job_id = ANY($1::int[]) ORDER BY created_at ASC`, [jobIds]);
+      for (const lr of lRes.rows) {
+        const list = logsMap.get(Number(lr.scan_job_id)) ?? [];
+        list.push({
+          id: String(lr.id),
+          scanJobId: String(lr.scan_job_id),
+          level: lr.level,
+          message: String(lr.message),
+          createdAt: iso(lr.created_at),
+        });
+        logsMap.set(Number(lr.scan_job_id), list);
+      }
+    }
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      connectorId: String(r.con_ext_id),
+      connectorName: String(r.connector_name),
+      status: r.status,
+      triggerSource: r.trigger_source || 'manual',
+      attemptCount: Number(r.attempt_count ?? 1),
+      maxAttempts: Number(r.max_attempts ?? 3),
+      nextRetryAt: r.next_retry_at ? iso(r.next_retry_at) : null,
+      timeoutMs: Number(r.timeout_ms ?? 15000),
+      cancelRequested: Boolean(r.cancel_requested),
+      productsDiscovered: Number(r.products_discovered),
+      productsUpdated: Number(r.products_updated),
+      priceChangesDetected: Number(r.price_changes_detected),
+      stockChangesDetected: Number(r.stock_changes_detected ?? 0),
+      duplicatesSkipped: Number(r.duplicates_skipped ?? 0),
+      unavailableMarked: Number(r.unavailable_marked),
+      startedAt: iso(r.started_at),
+      finishedAt: r.finished_at ? iso(r.finished_at) : null,
+      logs: logsMap.get(Number(r.id)) ?? [],
+    }));
+  }
+
+  async createScanJob(input: Parameters<MarketHubRepository['createScanJob']>[0]): Promise<ScanJob> {
+    const extId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const cRes = await pgQuery<{ id: number }>(`SELECT id FROM marketplace_connectors WHERE external_id = $1 OR id::text = $1`, [input.connectorId]);
+    if (!cRes.rowCount) throw new Error('Marketplace connector not found.');
+    const pgConnId = cRes.rows[0].id;
+    const now = new Date().toISOString();
+    await pgQuery(
+      `INSERT INTO scan_jobs (external_id, connector_id, status, trigger_source, attempt_count, max_attempts, timeout_ms, cancel_requested, started_at)
+       VALUES ($1, $2, 'queued', $3, 0, $4, $5, FALSE, $6)`,
+      [extId, pgConnId, input.triggerSource, input.maxAttempts, input.timeoutMs, now],
+    );
+    return (await this.getScanJob(extId))!;
+  }
+
+  async getScanJob(jobId: string) {
+    const all = await this.getScanJobsTx(100);
+    return all.find((j) => j.id === jobId) ?? null;
+  }
+
+  async listDueScanJobs() {
+    const all = await this.getScanJobsTx(100);
+    const now = Date.now();
+    return all.filter((j) => j.status === 'queued' && (!j.nextRetryAt || new Date(j.nextRetryAt).getTime() <= now));
+  }
+
+  async claimQueuedScanJob(jobId: string): Promise<ScanJob | null> {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE scan_jobs SET status = 'running', attempt_count = attempt_count + 1, started_at = NOW()
+         WHERE (external_id = $1 OR id::text = $1) AND status = 'queued' RETURNING id`,
+        [jobId],
+      );
+      if (!res.rowCount) return null;
+      return (await this.getScanJobsTx(100, client)).find((j) => j.id === jobId) ?? null;
+    });
+  }
+
+  async requestCancelScanJob(jobId: string, actorEmail: string): Promise<ScanJob | null> {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE scan_jobs SET cancel_requested = TRUE,
+                status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+                finished_at = CASE WHEN status = 'queued' THEN NOW() ELSE finished_at END
+         WHERE external_id = $1 OR id::text = $1 RETURNING id`,
+        [jobId],
+      );
+      if (!res.rowCount) return null;
+      await this.insertAuditTx(client, actorEmail, 'CANCEL_SCAN_JOB', 'scan_job', jobId, `Requested cancellation for job ${jobId}.`);
+      return (await this.getScanJobsTx(100, client)).find((j) => j.id === jobId) ?? null;
+    });
+  }
+
+  async saveScanJobOutcome(input: Parameters<MarketHubRepository['saveScanJobOutcome']>[0]): Promise<ScanJob> {
+    return withTransaction(async (client) => {
+      const jRes = await client.query<{ id: number; connector_id: number }>(
+        `UPDATE scan_jobs
+         SET status = $2, attempt_count = $3, next_retry_at = $4,
+             products_discovered = $5, products_updated = $6, price_changes_detected = $7,
+             stock_changes_detected = $8, duplicates_skipped = $9, unavailable_marked = $10,
+             finished_at = $11
+         WHERE external_id = $1 OR id::text = $1
+         RETURNING id, connector_id`,
+        [
+          input.job.id,
+          input.job.status,
+          input.job.attemptCount,
+          input.job.nextRetryAt,
+          input.job.productsDiscovered,
+          input.job.productsUpdated,
+          input.job.priceChangesDetected,
+          input.job.stockChangesDetected,
+          input.job.duplicatesSkipped,
+          input.job.unavailableMarked,
+          input.job.finishedAt,
+        ],
+      );
+      if (jRes.rowCount) {
+        const pgJobId = jRes.rows[0].id;
+        const pgConnId = jRes.rows[0].connector_id;
+        await client.query(`DELETE FROM scan_logs WHERE scan_job_id = $1`, [pgJobId]);
+        for (const l of input.job.logs) {
+          await client.query(`INSERT INTO scan_logs (scan_job_id, level, message, created_at) VALUES ($1, $2, $3, $4)`, [
+            pgJobId,
+            l.level,
+            l.message,
+            l.createdAt,
+          ]);
+        }
+        await client.query(
+          `UPDATE marketplace_connectors SET last_health_status = $2, last_scan_at = NOW(), last_error = $3, last_success_at = COALESCE($4, last_success_at), consecutive_failures = $5, updated_at = NOW() WHERE id = $1`,
+          [pgConnId, input.connectorStatus, input.lastError, input.lastSuccessAt, input.consecutiveFailures],
+        );
+        await client.query(
+          `UPDATE marketplaces m SET status = $2, status_note = $3, updated_at = NOW() FROM marketplace_connectors mc WHERE mc.id = $1 AND mc.marketplace_id = m.id`,
+          [pgConnId, input.connectorStatus, input.connectorStatusNote],
+        );
+      }
+      return (await this.getScanJobsTx(100, client)).find((j) => j.id === input.job.id) ?? input.job;
+    });
+  }
+
+  async applyScannedListingsBatch(input: Parameters<MarketHubRepository['applyScannedListingsBatch']>[0]) {
+    return withTransaction(async (client) => {
+      const currencies = await this.getCurrenciesTx(client);
+      const existingProducts = await this.getProductsTx(false, client);
+      const existingListings = await this.getListingsTx(false, client);
+      const cRes = await client.query<{ marketplace_id: number }>(`SELECT marketplace_id FROM marketplace_connectors WHERE external_id = $1 OR id::text = $1`, [input.connector.id]);
+      const pgMarketplaceId = cRes.rows[0]?.marketplace_id ?? null;
+
+      const now = new Date().toISOString();
+      const limit = Math.min(input.items.length, input.connector.maxProductsPerScan);
+      let productsDiscovered = 0;
+      let productsUpdated = 0;
+      let priceChangesDetected = 0;
+      let stockChangesDetected = 0;
+      let duplicatesSkipped = 0;
+      const logs: ScanLogEntry[] = [];
+      const seenExtIds = new Set<string>();
+
+      for (let i = 0; i < limit; i++) {
+        const item = input.items[i];
+        if (seenExtIds.has(item.externalId)) {
+          duplicatesSkipped += 1;
+          continue;
+        }
+        seenExtIds.add(item.externalId);
+
+        const existingListing = existingListings.find(
+          (l) => l.marketplaceId === input.connector.id && l.externalListingId === item.externalId,
+        );
+        if (existingListing) {
+          const prevPrice = existingListing.currentPrice;
+          const prevAvail = existingListing.availability;
+          const priceChanged = prevPrice !== item.price;
+          const stockChanged = prevAvail !== item.availability;
+          await client.query(
+            `UPDATE product_listings SET current_price = $2, original_price = CASE WHEN $3 THEN current_price ELSE original_price END, availability = $4, image_url = COALESCE($5, image_url), last_scanned_at = NOW(), updated_at = NOW() WHERE external_id = $1 OR id::text = $1`,
+            [existingListing.id, item.price, priceChanged, item.availability, item.imageUrl ?? null],
+          );
+          if (priceChanged) priceChangesDetected += 1;
+          if (stockChanged) stockChangesDetected += 1;
+          if (priceChanged || stockChanged) {
+            const lPg = await client.query<{ id: number; product_id: number }>(`SELECT id, product_id FROM product_listings WHERE external_id = $1 OR id::text = $1`, [existingListing.id]);
+            if (lPg.rowCount) {
+              await client.query(
+                `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_before, availability_after)
+                 VALUES ($1,$2,$3,$4,$5,$5,$6,$6,'RWF',$7,$8,$9,$10)`,
+                [`ph-${Date.now()}-${i}`, lPg.rows[0].id, lPg.rows[0].product_id, prevPrice, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, prevAvail, item.availability],
+              );
+            }
+          }
+          productsUpdated += 1;
+          continue;
+        }
+
+        const dup = detectDuplicateListing(
+          { marketplaceId: input.connector.id, externalListingId: item.externalId, productUrl: item.productUrl, sellerName: item.sellerName, rawTitle: item.title },
+          existingListings,
+        );
+        if (dup) {
+          duplicatesSkipped += 1;
+          continue;
+        }
+
+        let matchedProduct = existingProducts.find((p) => {
+          const score = computeProductMatchScore(p.name, item.title, { imageUrlA: p.images[0], imageUrlB: item.imageUrl });
+          return score.compatible && score.shouldGroup;
+        });
+
+        let pgProdId: number;
+        if (!matchedProduct) {
+          const catRes = await client.query<{ id: number }>(`SELECT id FROM product_categories WHERE slug = $1 LIMIT 1`, [item.categorySlug]);
+          const catPgId = catRes.rows[0]?.id ?? (await client.query<{ id: number }>(`SELECT id FROM product_categories LIMIT 1`)).rows[0].id;
+          const prodExtId = `prd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const slug = `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}`;
+          const brand = normalizeBrandName(item.brand, item.title) || item.brand;
+          const pIns = await client.query<{ id: number }>(
+            `INSERT INTO products (external_id, canonical_slug, name, brand, model_code, normalized_specs_key, category_id, description, specs_json, search_count, view_count, is_approved)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,1,1,TRUE) RETURNING id`,
+            [prodExtId, slug, item.title, brand, item.externalId, item.title.toLowerCase(), catPgId, item.description, JSON.stringify({ Source: input.connector.name })],
+          );
+          pgProdId = pIns.rows[0].id;
+          if (item.imageUrl) {
+            await client.query(`INSERT INTO product_images (product_id, image_url, alt_text, is_primary, sort_order) VALUES ($1,$2,$3,TRUE,0)`, [pgProdId, item.imageUrl, item.title]);
+          }
+          productsDiscovered += 1;
+        } else {
+          const pLookup = await client.query<{ id: number }>(`SELECT id FROM products WHERE external_id = $1 OR id::text = $1`, [matchedProduct.id]);
+          pgProdId = pLookup.rows[0].id;
+          productsUpdated += 1;
+        }
+
+        const lstExtId = `lst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const lIns = await client.query<{ id: number }>(
+          `INSERT INTO product_listings (external_id, product_id, marketplace_id, external_listing_id, seller_name, seller_location, country_code, raw_title, product_url, image_url, condition, availability, current_price, currency_code, data_provenance, purchase_channel, is_approved)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'authorized_feed','external_seller',TRUE) RETURNING id`,
+          [lstExtId, pgProdId, pgMarketplaceId, item.externalId, item.sellerName, item.sellerLocation, item.countryCode, item.title, item.productUrl, item.imageUrl ?? null, item.condition, item.availability, item.price, item.currency],
+        );
+        await client.query(
+          `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
+           VALUES ($1,$2,$3,NULL,$4,$4,$5,$5,'RWF',$6,$7,$8)`,
+          [`ph-${Date.now()}-${i}`, lIns.rows[0].id, pgProdId, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, item.availability],
+        );
+      }
+
+      return { productsDiscovered, productsUpdated, priceChangesDetected, stockChangesDetected, duplicatesSkipped, unavailableMarked: 0, logs };
+    });
+  }
+
+  async getMarketBriefStats(country: string) {
+    const trends = await this.getTrends('RWF', country as CountryCode);
+    return {
+      country,
+      totalProducts: trends.totals.products,
+      totalListings: trends.totals.listings,
+      topSearched: trends.mostSearched.slice(0, 4).map((m) => ({ name: m.product.name, searches: m.product.searchCount })),
+      priceDrops: trends.decreasingPrices.map((d) => ({ name: d.product.name, dropPercent: Math.abs(d.priceChangePercent) })),
+    };
+  }
+
+  async getAdminOverview(): Promise<AdminOverviewData> {
+    const [usersRes, vendorsRes, storesRes, products, listings, connectors, scanJobs, matchesRes, ordersRes, auditRes, categories, currencies, countries, plansRes, settings] =
+      await Promise.all([
+        pgQuery(`SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL ORDER BY u.created_at DESC`),
+        pgQuery(`SELECT v.*, COALESCE(u.external_id, u.id::text) AS owner_ext_id FROM vendors v JOIN users u ON u.id = v.owner_user_id WHERE v.deleted_at IS NULL ORDER BY v.created_at DESC`),
+        pgQuery(`SELECT s.*, COALESCE(v.external_id, v.id::text) AS vendor_ext_id FROM stores s JOIN vendors v ON v.id = s.vendor_id WHERE s.deleted_at IS NULL`),
+        this.getProductsTx(false),
+        this.getListingsTx(false),
+        this.getConnectorsTx(),
+        this.getScanJobsTx(60),
+        pgQuery(`SELECT pm.*, COALESCE(pm.external_id, pm.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, COALESCE(l.external_id, l.id::text) AS lst_ext_id, COALESCE(pm.candidate_title, l.raw_title) AS title FROM product_matches pm JOIN products p ON p.id = pm.canonical_product_id JOIN product_listings l ON l.id = pm.listing_id ORDER BY pm.created_at DESC`),
+        pgQuery(`SELECT o.*, COALESCE(o.external_id, o.id::text) AS ext_id, COALESCE(u.external_id, u.id::text) AS cust_ext_id, COALESCE(v.external_id, v.id::text) AS vnd_ext_id FROM orders o JOIN users u ON u.id = o.customer_user_id JOIN vendors v ON v.id = o.vendor_id ORDER BY o.created_at DESC`),
+        pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, actor_email, action, target_type, target_id, details_json, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 200`),
+        this.getCategoriesTx(),
+        this.getCurrenciesTx(),
+        this.getCountriesTx(),
+        pgQuery(`SELECT * FROM subscription_plans ORDER BY monthly_price_rwf ASC`),
+        this.getSettingsTx(),
+      ]);
+
+    const users = usersRes.rows.map((r) =>
+      toPublicUser({
+        id: String(r.external_id || r.id),
+        email: String(r.email),
+        passwordHash: '',
+        fullName: String(r.full_name),
+        role: r.role_slug as UserRole,
+        countryCode: r.country_code as CountryCode,
+        preferredCurrency: r.preferred_currency as CurrencyCode,
+        isActive: Boolean(r.is_active),
+        createdAt: iso(r.created_at),
+      }),
+    );
+
+    const vendors: Vendor[] = vendorsRes.rows.map((r) => ({
+      id: String(r.external_id || r.id),
+      ownerUserId: String(r.owner_ext_id),
+      businessName: String(r.business_name),
+      registrationNumber: String(r.registration_number || ''),
+      contactEmail: String(r.contact_email),
+      contactPhone: String(r.contact_phone || ''),
+      countryCode: r.country_code as CountryCode,
+      city: String(r.city),
+      verificationStatus: r.verification_status,
+      internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+      subscriptionPlanId: String(r.subscription_plan_id || 'plan-starter'),
+      createdAt: iso(r.created_at),
+    }));
+
+    const stores: Store[] = storesRes.rows.map((r) => ({
+      id: String(r.external_id || r.id),
+      vendorId: String(r.vendor_ext_id),
+      name: String(r.name),
+      slug: String(r.slug),
+      description: String(r.description || ''),
+      websiteUrl: String(r.website_url || ''),
+      locationLabel: String(r.location_label),
+      countryCode: r.country_code as CountryCode,
+      isActive: Boolean(r.is_active),
+      createdAt: iso(r.created_at),
+    }));
+
+    const productMatches: ProductMatchRecord[] = matchesRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      canonicalProductId: String(r.prod_ext_id),
+      listingId: String(r.lst_ext_id),
+      candidateTitle: String(r.title),
+      confidenceScore: Number(r.confidence_score),
+      imageSimilarity: r.image_similarity !== null ? Number(r.image_similarity) : null,
+      matchMethod: r.match_method,
+      status: r.status,
+      rationale: String(r.rationale || ''),
+      reviewedByEmail: r.reviewed_by_email ? String(r.reviewed_by_email) : null,
+      reviewedAt: r.reviewed_at ? iso(r.reviewed_at) : null,
+      createdAt: iso(r.created_at),
+    }));
+
+    const orders: OrderRecord[] = ordersRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      orderNumber: String(r.order_number),
+      customerUserId: String(r.cust_ext_id),
+      vendorId: String(r.vnd_ext_id),
+      status: r.status,
+      subtotalAmount: Number(r.subtotal_amount),
+      commissionAmount: Number(r.commission_amount),
+      totalAmount: Number(r.total_amount),
+      currencyCode: r.currency_code as CurrencyCode,
+      shippingAddress: String(r.shipping_address),
+      paymentProvider: String(r.payment_provider || 'Platform'),
+      items: [],
+      createdAt: iso(r.created_at),
+    }));
+
+    const auditLogs: AuditLogEntry[] = auditRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      actorEmail: String(r.actor_email || 'system'),
+      action: String(r.action),
+      targetType: String(r.target_type),
+      targetId: String(r.target_id),
+      details: String((r.details_json as { details?: string })?.details ?? JSON.stringify(r.details_json)),
+      createdAt: iso(r.created_at),
+    }));
+
+    const subscriptionPlans: SubscriptionPlan[] = plansRes.rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      targetAudience: String(r.target_audience),
+      monthlyPriceRwf: Number(r.monthly_price_rwf),
+      maxListings: Number(r.max_listings),
+      csvBulkImport: Boolean(r.csv_bulk_import),
+      marketIntelAccess: Boolean(r.market_intel_access),
+      commissionRatePercent: Number(r.commission_rate_percent),
+    }));
+
+    return {
+      users,
+      vendors,
+      stores,
+      products,
+      listings,
+      connectors,
+      scanJobs,
+      productMatches,
+      orders,
+      auditLogs,
+      categories,
+      currencies,
+      countries,
+      subscriptionPlans,
+      settings,
+    };
+  }
+
+  async updateVendorStatus(vendorId: string, actorEmail: string, status: Vendor['verificationStatus'], internalCheckoutEnabled?: boolean) {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE vendors SET verification_status = $2, internal_checkout_enabled = COALESCE($3, internal_checkout_enabled), updated_at = NOW()
+         WHERE external_id = $1 OR id::text = $1 RETURNING *, (SELECT COALESCE(external_id, id::text) FROM users WHERE id = owner_user_id) AS owner_ext_id`,
+        [vendorId, status, internalCheckoutEnabled ?? null],
+      );
+      if (!res.rowCount) return null;
+      const r = res.rows[0];
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_VENDOR_STATUS', 'vendor', vendorId, `Set vendor status=${status}.`);
+      return {
+        id: String(r.external_id || r.id),
+        ownerUserId: String(r.owner_ext_id),
+        businessName: String(r.business_name),
+        registrationNumber: String(r.registration_number || ''),
+        contactEmail: String(r.contact_email),
+        contactPhone: String(r.contact_phone || ''),
+        countryCode: r.country_code as CountryCode,
+        city: String(r.city),
+        verificationStatus: r.verification_status,
+        internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+        subscriptionPlanId: String(r.subscription_plan_id || 'plan-starter'),
+        createdAt: iso(r.created_at),
+      };
+    });
+  }
+
+  async updateUserAccount(userId: string, actorEmail: string, patch: { isActive?: boolean; role?: UserRole }) {
+    return withTransaction(async (client) => {
+      let roleId: number | null = null;
+      if (patch.role && ['customer', 'vendor', 'market_researcher', 'admin'].includes(patch.role)) {
+        const rRes = await client.query<{ id: number }>(`SELECT id FROM roles WHERE slug = $1`, [patch.role]);
+        roleId = rRes.rows[0]?.id ?? null;
+      }
+      const res = await client.query(
+        `UPDATE users SET is_active = COALESCE($2, is_active), role_id = COALESCE($3, role_id), updated_at = NOW() WHERE external_id = $1 OR id::text = $1 RETURNING *`,
+        [userId, patch.isActive ?? null, roleId],
+      );
+      if (!res.rowCount) return null;
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_USER', 'user', userId, `Updated user account.`);
+      const user = await this.getUserById(userId);
+      return user ? toPublicUser(user) : null;
+    });
+  }
+
+  async moderateListing(listingId: string, actorEmail: string, patch: { isApproved?: boolean; isSponsored?: boolean; isReported?: boolean }) {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE product_listings SET is_approved = COALESCE($2, is_approved), is_sponsored = COALESCE($3, is_sponsored), is_reported = COALESCE($4, is_reported), updated_at = NOW() WHERE external_id = $1 OR id::text = $1 RETURNING COALESCE(external_id, id::text) AS ext_id`,
+        [listingId, patch.isApproved ?? null, patch.isSponsored ?? null, patch.isReported ?? null],
+      );
+      if (!res.rowCount) return null;
+      await this.insertAuditTx(client, actorEmail, 'MODERATE_LISTING', 'listing', listingId, `Updated listing moderation flags.`);
+      return (await this.getListingsTx(false, client)).find((l) => l.id === String(res.rows[0].ext_id)) ?? null;
+    });
+  }
+
+  async decideProductMatch(matchId: string, actorEmail: string, status: 'approved' | 'rejected') {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE product_matches SET status = $2, reviewed_by_email = $3, reviewed_at = NOW() WHERE external_id = $1 OR id::text = $1 RETURNING *`,
+        [matchId, status, actorEmail],
+      );
+      if (!res.rowCount) return null;
+      const r = res.rows[0];
+      if (status === 'approved') {
+        await client.query(`UPDATE product_listings SET product_id = $2 WHERE id = $1`, [r.listing_id, r.canonical_product_id]);
+      }
+      await this.insertAuditTx(client, actorEmail, 'REVIEW_PRODUCT_MATCH', 'product_match', matchId, `Marked match ${status}.`);
+      return {
+        id: String(r.external_id || r.id),
+        canonicalProductId: String(r.canonical_product_id),
+        listingId: String(r.listing_id),
+        candidateTitle: String(r.candidate_title || ''),
+        confidenceScore: Number(r.confidence_score),
+        matchMethod: r.match_method,
+        status: r.status,
+        rationale: String(r.rationale || ''),
+        reviewedByEmail: actorEmail,
+        reviewedAt: iso(r.reviewed_at),
+        createdAt: iso(r.created_at),
+      };
+    });
+  }
+
+  async createCategory(actorEmail: string, name: string): Promise<Category> {
+    return withTransaction(async (client) => {
+      const extId = `cat-${Date.now()}`;
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const countRes = await client.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM product_categories`);
+      const sortOrder = (countRes.rows[0]?.cnt ?? 0) + 1;
+      await client.query(`INSERT INTO product_categories (external_id, slug, name, sort_order) VALUES ($1,$2,$3,$4)`, [extId, slug, name, sortOrder]);
+      await this.insertAuditTx(client, actorEmail, 'CREATE_CATEGORY', 'category', extId, `Created category "${name}".`);
+      return { id: extId, slug, name, sortOrder };
+    });
+  }
+
+  async updateSystemSettings(actorEmail: string, patch: Parameters<MarketHubRepository['updateSystemSettings']>[1]) {
+    return withTransaction(async (client) => {
+      const current = await this.getSettingsTx(client);
+      if (patch.defaultCommissionPercent !== undefined) current.defaultCommissionPercent = patch.defaultCommissionPercent;
+      if (typeof patch.internalCheckoutEnabled === 'boolean') current.internalCheckoutEnabled = patch.internalCheckoutEnabled;
+      if (typeof patch.sponsoredPlacementEnabled === 'boolean') current.sponsoredPlacementEnabled = patch.sponsoredPlacementEnabled;
+      if (typeof patch.schedulerEnabled === 'boolean') current.schedulerEnabled = patch.schedulerEnabled;
+      if (typeof patch.activeAdBannerText === 'string') current.activeAdBannerText = patch.activeAdBannerText.slice(0, 220);
+
+      await client.query(
+        `INSERT INTO system_settings (setting_key, setting_value, updated_at) VALUES ('platform_settings', $1::jsonb, NOW())
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
+        [JSON.stringify(current)],
+      );
+
+      if (patch.toggleCountryCode && patch.toggleCountryCode !== 'RW') {
+        await client.query(`UPDATE countries SET is_enabled = NOT is_enabled WHERE code = $1`, [patch.toggleCountryCode]);
+      }
+      if (patch.currencyRateUpdate && Number.isFinite(patch.currencyRateUpdate.rateFromRwf) && patch.currencyRateUpdate.rateFromRwf > 0) {
+        await client.query(
+          `UPDATE exchange_rates SET rate = $2, fetched_at = NOW() WHERE base_currency = 'RWF' AND quote_currency = $1`,
+          [patch.currencyRateUpdate.code, patch.currencyRateUpdate.rateFromRwf],
+        );
+      }
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_SYSTEM_SETTINGS', 'system', 'settings', 'Updated platform governance settings.');
+      const [countries, currencies] = await Promise.all([this.getCountriesTx(client), this.getCurrenciesTx(client)]);
+      return { settings: current, countries, currencies };
+    });
+  }
+
+  async appendAuditLog(actorEmail: string, action: string, targetType: string, targetId: string, details: string) {
+    await pgQuery(
+      `INSERT INTO audit_logs (external_id, actor_email, action, target_type, target_id, details_json) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
+      [`aud-${Date.now()}`, actorEmail, action, targetType, targetId, JSON.stringify({ details })],
+    );
+  }
+}

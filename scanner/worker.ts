@@ -1,27 +1,139 @@
 /**
- * Rwanda MarketHub — Standalone Scanning Worker CLI
- * Run independently of the web application via: npx tsx scanner/worker.ts
+ * Rwanda MarketHub — Standalone Scanning Worker CLI & Queue Daemon
+ *
+ * One-shot cron execution:
+ *   npm run worker
+ *   npx tsx scanner/worker.ts
+ *
+ * Continuous background daemon with concurrency + scheduler polling:
+ *   npx tsx scanner/worker.ts --daemon
  */
 import 'dotenv/config';
-import { getDb } from '../server/storage.ts';
-import { runConnectorScan } from '../server/scanner.ts';
+import { closePool } from '../server/db/pool.ts';
+import { processScanJob } from '../server/scanner.ts';
+import { getRepository } from '../server/storage.ts';
+
+let shuttingDown = false;
+
+async function enqueueOverdueScheduledConnectors(): Promise<number> {
+  const repo = getRepository();
+  const boot = await repo.getBootstrapData();
+  if (!boot.settings.schedulerEnabled) {
+    return 0;
+  }
+
+  const connectors = await repo.listConnectors();
+  const dueJobs = await repo.listDueScanJobs();
+  const activeConnectorIds = new Set(dueJobs.map((j) => j.connectorId));
+  const now = Date.now();
+  const timeoutMs = Number(process.env.WORKER_JOB_TIMEOUT_MS || 20_000);
+  let queued = 0;
+
+  for (const connector of connectors) {
+    if (!connector.isEnabled || activeConnectorIds.has(connector.id)) continue;
+    const intervalMs = Math.max(15, connector.scanIntervalMinutes) * 60_000;
+    const lastMs = connector.lastScanAt ? Date.parse(connector.lastScanAt) : 0;
+    if (!lastMs || now - lastMs >= intervalMs) {
+      await repo.createScanJob({
+        connectorId: connector.id,
+        connectorName: connector.name,
+        triggerSource: 'scheduler',
+        maxAttempts: connector.autoRetry ? 3 : 1,
+        timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 20_000,
+      });
+      queued += 1;
+    }
+  }
+  return queued;
+}
+
+export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boolean } = {}): Promise<number> {
+  const repo = getRepository();
+  const concurrency = Math.max(1, Math.min(8, Number(process.env.WORKER_CONCURRENCY || 2)));
+
+  if (options.includeEnabledEvenIfRecent) {
+    const connectors = await repo.listConnectors();
+    const existingDue = await repo.listDueScanJobs();
+    const queuedSet = new Set(existingDue.map((j) => j.connectorId));
+    const timeoutMs = Number(process.env.WORKER_JOB_TIMEOUT_MS || 20_000);
+    for (const connector of connectors) {
+      if (connector.isEnabled && !queuedSet.has(connector.id)) {
+        await repo.createScanJob({
+          connectorId: connector.id,
+          connectorName: connector.name,
+          triggerSource: 'cli',
+          maxAttempts: connector.autoRetry ? 3 : 1,
+          timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 20_000,
+        });
+      }
+    }
+  } else {
+    const scheduled = await enqueueOverdueScheduledConnectors();
+    if (scheduled > 0) {
+      console.log(`[Worker] Scheduled ${scheduled} overdue marketplace connector job(s).`);
+    }
+  }
+
+  const dueJobs = await repo.listDueScanJobs();
+  if (dueJobs.length === 0) {
+    return 0;
+  }
+
+  console.log(`[Worker] Processing ${dueJobs.length} queued job(s) with concurrency=${concurrency} (storage=${repo.mode}).`);
+
+  let processed = 0;
+  let index = 0;
+
+  async function workerLoop() {
+    while (!shuttingDown && index < dueJobs.length) {
+      const current = dueJobs[index++];
+      if (!current) break;
+      const result = await processScanJob(current.id);
+      processed += 1;
+      console.log(
+        `[Worker] Job ${result.id} (${result.connectorName}) attempt ${result.attemptCount}/${result.maxAttempts} -> status="${result.status}" ` +
+          `(new=${result.productsDiscovered}, updated=${result.productsUpdated}, priceChanges=${result.priceChangesDetected}, stockChanges=${result.stockChangesDetected}, duplicatesSkipped=${result.duplicatesSkipped}).`,
+      );
+    }
+  }
+
+  const poolWorkers = Array.from({ length: Math.min(concurrency, dueJobs.length) }, () => workerLoop());
+  await Promise.all(poolWorkers);
+  return processed;
+}
 
 async function main() {
-  const db = getDb();
-  const enabledConnectors = db.connectors.filter((c) => c.isEnabled);
+  const isDaemon = process.argv.includes('--daemon') || process.argv.includes('--loop');
+  const pollIntervalMs = Math.max(5_000, Number(process.env.WORKER_POLL_INTERVAL_MS || 30_000));
 
-  console.log(`[Worker] Found ${enabledConnectors.length} enabled marketplace connectors.`);
-  for (const connector of enabledConnectors) {
-    console.log(`[Worker] Running connector "${connector.name}" (${connector.accessMode})...`);
-    const job = await runConnectorScan(connector.id);
-    console.log(
-      `[Worker] Job ${job.id} finished with status="${job.status}" ` +
-        `(discovered=${job.productsDiscovered}, updated=${job.productsUpdated}, priceChanges=${job.priceChangesDetected}).`,
-    );
+  const handleSignal = async (signal: string) => {
+    console.log(`[Worker] Received ${signal}; draining current jobs cleanly...`);
+    shuttingDown = true;
+    await closePool();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void handleSignal('SIGINT'));
+  process.on('SIGTERM', () => void handleSignal('SIGTERM'));
+
+  if (!isDaemon) {
+    await runWorkerCycle({ includeEnabledEvenIfRecent: true });
+    await closePool();
+    return;
+  }
+
+  console.log(`[Worker] Daemon started (poll=${pollIntervalMs}ms, concurrency=${process.env.WORKER_CONCURRENCY || 2}).`);
+  while (!shuttingDown) {
+    try {
+      await runWorkerCycle({ includeEnabledEvenIfRecent: false });
+    } catch (err) {
+      console.error('[Worker] Cycle error:', err);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
   }
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error('[Worker] Fatal scan error:', err);
+  await closePool().catch(() => undefined);
   process.exit(1);
 });

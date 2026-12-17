@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  convertCurrency,
-  computeProductMatchScore,
+  canonicalizeProductUrl,
+  computeImageSimilarity,
   computePriceAnalytics,
+  computeProductMatchScore,
+  convertCurrency,
+  detectDuplicateListing,
+  normalizeBrandName,
   parseCsvListings,
   validateSafeExternalUrl,
-} from './domain';
-import type { CurrencyInfo, ProductListing } from '../shared/types';
+} from './domain.ts';
+import type { CurrencyInfo, ProductListing } from '../shared/types.ts';
 
 const TEST_CURRENCIES: CurrencyInfo[] = [
   { code: 'RWF', name: 'Rwandan Franc', symbol: 'RWF', decimalPlaces: 0, rateFromRwf: 1, source: 'BNR Reference', updatedAt: '2026-12-17' },
@@ -27,6 +31,12 @@ test('convertCurrency converts RWF <-> USD <-> KES accurately', () => {
   assert.equal(kes, 12900);
 });
 
+test('normalizeBrandName resolves aliases cleanly', () => {
+  assert.equal(normalizeBrandName('Hewlett-Packard'), 'hp');
+  assert.equal(normalizeBrandName('', 'MacBook Pro 14 M3 16GB 512GB'), 'apple');
+  assert.equal(normalizeBrandName('', 'ThinkPad X1 Carbon Gen 11'), 'lenovo');
+});
+
 test('computeProductMatchScore groups equivalent Samsung S24 Ultra 256GB listings', () => {
   const match = computeProductMatchScore(
     'Samsung Galaxy S24 Ultra 256GB',
@@ -37,25 +47,109 @@ test('computeProductMatchScore groups equivalent Samsung S24 Ultra 256GB listing
   assert.ok(match.confidence >= 0.68);
 });
 
-test('computeProductMatchScore rejects materially different specs (256GB vs 512GB and S24 vs S24 Ultra)', () => {
+test('computeProductMatchScore rejects storage, RAM, weight, volume, screen, and tier mismatches', () => {
   const storageMismatch = computeProductMatchScore(
     'Samsung Galaxy S24 Ultra 256GB',
     'Samsung Galaxy S24 Ultra 512GB',
   );
   assert.equal(storageMismatch.compatible, false);
-  assert.equal(storageMismatch.shouldGroup, false);
   assert.match(storageMismatch.mismatchReason ?? '', /Storage capacity mismatch/);
+
+  const ramMismatch = computeProductMatchScore(
+    'HP EliteBook 840 16GB RAM 512GB',
+    'HP EliteBook 840 32GB RAM 512GB',
+  );
+  assert.equal(ramMismatch.compatible, false);
+  assert.match(ramMismatch.mismatchReason ?? '', /Memory mismatch/);
+
+  const weightMismatch = computeProductMatchScore(
+    'Kivu Bourbon Whole Bean Coffee 500g',
+    'Kivu Bourbon Whole Bean Coffee 1kg',
+  );
+  assert.equal(weightMismatch.compatible, false);
+  assert.match(weightMismatch.mismatchReason ?? '', /Weight\/pack size mismatch/);
+
+  const screenMismatch = computeProductMatchScore(
+    'Samsung QLED Smart TV 55 inch',
+    'Samsung QLED Smart TV 65 inch',
+  );
+  assert.equal(screenMismatch.compatible, false);
+  assert.match(screenMismatch.mismatchReason ?? '', /Screen size mismatch/);
+
+  const volumeMismatch = computeProductMatchScore(
+    'Inyange Cooking Oil 1L',
+    'Inyange Cooking Oil 500ml',
+  );
+  assert.equal(volumeMismatch.compatible, false);
+  assert.match(volumeMismatch.mismatchReason ?? '', /Volume size mismatch/);
 
   const tierMismatch = computeProductMatchScore(
     'Samsung Galaxy S24 Ultra 256GB',
     'Samsung Galaxy S24 256GB',
   );
   assert.equal(tierMismatch.compatible, false);
-  assert.equal(tierMismatch.shouldGroup, false);
   assert.match(tierMismatch.mismatchReason ?? '', /Model tier mismatch/);
 });
 
-test('computePriceAnalytics identifies cheapest, average, spread, and overpriced outlier', () => {
+test('computeImageSimilarity scores matching and distinct filenames sensibly', () => {
+  const high = computeImageSimilarity(
+    'https://cdn.store.rw/images/samsung-s24-ultra-black-800x800.jpg',
+    'https://shop.kigali.rw/media/samsung-s24-ultra.png',
+  );
+  assert.ok(high !== null && high >= 0.7);
+
+  const low = computeImageSimilarity(
+    'https://cdn.store.rw/images/coffee-bag.jpg',
+    'https://cdn.store.rw/images/laptop-dell.jpg',
+  );
+  assert.equal(low, 0);
+});
+
+test('canonicalizeProductUrl and detectDuplicateListing catch tracking-param duplicates', () => {
+  assert.equal(
+    canonicalizeProductUrl('https://kigalitech.rw/items/s24-ultra/?utm_source=ig&fbclid=123#top'),
+    'https://kigalitech.rw/items/s24-ultra',
+  );
+
+  const existing: ProductListing[] = [
+    {
+      id: 'l-existing',
+      productId: 'p1',
+      marketplaceId: 'con-1',
+      externalListingId: 'sku-99',
+      sellerName: 'Kigali Tech',
+      sellerLocation: 'Kigali',
+      countryCode: 'RW',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB',
+      productUrl: 'https://kigalitech.rw/items/s24-ultra',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 4,
+      currentPrice: 1550000,
+      originalPrice: null,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: '2026-12-17',
+      createdAt: '2026-12-17',
+    },
+  ];
+
+  const dupByUrl = detectDuplicateListing(
+    {
+      marketplaceId: 'mkt-vendor-portal',
+      productUrl: 'https://kigalitech.rw/items/s24-ultra?utm_campaign=promo',
+      sellerName: 'Other Name',
+      rawTitle: 'Different Title',
+    },
+    existing,
+  );
+  assert.equal(dupByUrl?.id, 'l-existing');
+});
+
+test('computePriceAnalytics identifies cheapest, average, spread, outlier, and ignores unavailable', () => {
   const listings: ProductListing[] = [
     {
       id: 'l1', productId: 'p1', marketplaceId: 'm1', sellerName: 'Store A', sellerLocation: 'Kigali',
@@ -76,6 +170,13 @@ test('computePriceAnalytics identifies cheapest, average, spread, and overpriced
       countryCode: 'RW', rawTitle: 'Phone', productUrl: 'https://c.rw', condition: 'new',
       availability: 'in_stock', stockQuantity: 2, currentPrice: 2400000, originalPrice: null,
       currencyCode: 'RWF', dataProvenance: 'demo_catalog', purchaseChannel: 'external_seller',
+      isSponsored: false, isApproved: true, lastScannedAt: '2026-12-17', createdAt: '2026-12-17',
+    },
+    {
+      id: 'l4', productId: 'p1', marketplaceId: 'm1', sellerName: 'Store D', sellerLocation: 'Kigali',
+      countryCode: 'RW', rawTitle: 'Phone', productUrl: 'https://d.rw', condition: 'new',
+      availability: 'out_of_stock', stockQuantity: 0, currentPrice: 500000, originalPrice: null,
+      currencyCode: 'RWF', dataProvenance: 'verified_vendor', purchaseChannel: 'external_seller',
       isSponsored: false, isApproved: true, lastScannedAt: '2026-12-17', createdAt: '2026-12-17',
     },
   ];

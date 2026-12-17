@@ -28,9 +28,11 @@ export async function evaluateProductMatch(
   descriptionA: string,
   titleB: string,
   descriptionB: string,
-): Promise<AiMatchResult> {
+  imageUrlA?: string,
+  imageUrlB?: string,
+): Promise<AiMatchResult & { imageSimilarity: number | null }> {
   // Always run deterministic spec compatibility first so materially different specs are never merged
-  const deterministic = computeProductMatchScore(titleA, titleB);
+  const deterministic = computeProductMatchScore(titleA, titleB, { imageUrlA, imageUrlB });
   if (!deterministic.compatible) {
     return {
       shouldGroup: false,
@@ -41,6 +43,7 @@ export async function evaluateProductMatch(
       model: '',
       rationale: deterministic.mismatchReason ?? 'Specifications differ materially.',
       mismatchReason: deterministic.mismatchReason,
+      imageSimilarity: deterministic.imageSimilarity,
     };
   }
 
@@ -57,6 +60,7 @@ export async function evaluateProductMatch(
         ? 'Deterministic brand, model, and capacity normalization confirmed equivalent product.'
         : 'Token and specification overlap below automatic grouping threshold.',
       mismatchReason: deterministic.mismatchReason,
+      imageSimilarity: deterministic.imageSimilarity,
     };
   }
 
@@ -120,6 +124,7 @@ export async function evaluateProductMatch(
     model: parsed.model || '',
     rationale: parsed.rationale,
     mismatchReason: parsed.mismatchReason || null,
+    imageSimilarity: deterministic.imageSimilarity,
   };
 }
 

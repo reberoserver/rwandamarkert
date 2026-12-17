@@ -1,5 +1,5 @@
 {
-  "adminCredentialHash": null,
+  "adminCredentialHash": "dde7c66bd2291b2cec19bd31614b78bb:c3db5504efab835bfd4ff6c7a66079ab5324b3bf9858c28f9538591bae1883caae71dd52eec569c6859aa972b927bdbee03e12ecbcbd89186730dd9a80ad0d74",
   "countries": [
     {
       "code": "RW",
@@ -52,7 +52,7 @@
       "decimalPlaces": 0,
       "rateFromRwf": 1,
       "source": "BNR Reference Base",
-      "updatedAt": "2026-12-17T16:52:48.726Z"
+      "updatedAt": "2026-12-17T17:11:45.574Z"
     },
     {
       "code": "USD",
@@ -61,7 +61,7 @@
       "decimalPlaces": 2,
       "rateFromRwf": 0.0007246376811594203,
       "source": "BNR Reference Rate",
-      "updatedAt": "2026-12-17T16:52:48.726Z"
+      "updatedAt": "2026-12-17T17:11:45.574Z"
     },
     {
       "code": "KES",
@@ -70,7 +70,7 @@
       "decimalPlaces": 2,
       "rateFromRwf": 0.09347826086956522,
       "source": "EAC Cross Rate",
-      "updatedAt": "2026-12-17T16:52:48.726Z"
+      "updatedAt": "2026-12-17T17:11:45.574Z"
     },
     {
       "code": "UGX",
@@ -79,7 +79,7 @@
       "decimalPlaces": 0,
       "rateFromRwf": 2.6666666666666665,
       "source": "EAC Cross Rate",
-      "updatedAt": "2026-12-17T16:52:48.726Z"
+      "updatedAt": "2026-12-17T17:11:45.574Z"
     },
     {
       "code": "TZS",
@@ -88,7 +88,7 @@
       "decimalPlaces": 0,
       "rateFromRwf": 1.9130434782608696,
       "source": "EAC Cross Rate",
-      "updatedAt": "2026-12-17T16:52:48.726Z"
+      "updatedAt": "2026-12-17T17:11:45.574Z"
     }
   ],
   "categories": [
@@ -131,48 +131,59 @@
   ],
   "users": [
     {
+      "id": "usr-super-admin",
+      "email": "admin@rwandamarkethub.rw",
+      "passwordHash": "dde7c66bd2291b2cec19bd31614b78bb:c3db5504efab835bfd4ff6c7a66079ab5324b3bf9858c28f9538591bae1883caae71dd52eec569c6859aa972b927bdbee03e12ecbcbd89186730dd9a80ad0d74",
+      "fullName": "",
+      "role": "super_admin",
+      "countryCode": "RW",
+      "preferredCurrency": "RWF",
+      "isActive": true,
+      "createdAt": "2026-12-17T17:11:45.859Z"
+    },
+    {
       "id": "usr-customer-1",
       "email": "customer@markethub.rw",
-      "passwordHash": "83f6c99995813a6071befb2cc5240a34:c11f64cf0f1a8d28ca8918a0f1b5697b16ad23b85b80f170907011909a883220bc9a83664276aafc5e8f58e3757eed4089a2d2e19a1937cce8e5207be66e8e53",
+      "passwordHash": "d6dbf91445b6ab97a17e18984c611fb7:b703a97f3fc7a3da54eb1fc4a3884b9f450a9fe3a09919cdcf590d29d2f3c9e2d5905e14e3f8d7f65dacb730dca6d2b84bdcfe19db4d6858bafff604fad885ec",
       "fullName": "Aline Uwase",
       "role": "customer",
       "countryCode": "RW",
       "preferredCurrency": "RWF",
       "isActive": true,
-      "createdAt": "2026-11-17T16:52:48.790Z"
+      "createdAt": "2026-11-17T17:11:45.666Z"
     },
     {
       "id": "usr-vendor-1",
       "email": "vendor@kigalitech.rw",
-      "passwordHash": "20f48a4a43ef8b5bae9a8899355e050f:82c65038b158be24d4c75a0998f333df04a70cf9faca1f32cf94261d66ed443c34ae713731b0d6493c5bed0eab54b8f209771f911c04361e5dd76671691932bb",
+      "passwordHash": "a3ecc011c47e405b1a623a3ae4783ab0:70ebb4b548023511c422aafb4cc972bfd29ca1ebe749e500ef064a80a880748130d2e25a8b0e570cfcf2f5614278568eea64f3ecbda920cb1332a49bc780c872",
       "fullName": "Jean-Paul Mugisha",
       "role": "vendor",
       "countryCode": "RW",
       "preferredCurrency": "RWF",
       "isActive": true,
-      "createdAt": "2026-11-22T16:52:48.864Z"
+      "createdAt": "2026-11-22T17:11:45.761Z"
     },
     {
       "id": "usr-vendor-2",
       "email": "hello@kivuroasters.rw",
-      "passwordHash": "f82bb8bf5e9719d806aa0f00c4559a1a:caa4b845a1979104156c08c14a91d85a12a9b753b14d4d7047def2cbcaed5b2efeb535393f26894951e1b5d9de89e3eaf7ed66906ead20e3f79c47d0589aea23",
+      "passwordHash": "59f8fec95fc3ab5aa6eed739a49febf5:d9ad1efb8785179f87bb119e8cf886dc555c8cf73d18ef50e2ace41f8b870fec43a922f575265143cc61d5a4cd97f5fb86fc2c0aa99360cd4155b921a7345137",
       "fullName": "Diane Mukamana",
       "role": "vendor",
       "countryCode": "RW",
       "preferredCurrency": "RWF",
       "isActive": true,
-      "createdAt": "2026-11-27T16:52:48.910Z"
+      "createdAt": "2026-11-27T17:11:45.812Z"
     },
     {
       "id": "usr-researcher-1",
       "email": "analyst@markethub.rw",
-      "passwordHash": "cd1299ba8b28edadeee14f11f2680af3:1c0f2e611e179f664112305e39adb5b33e9475e3f709c63c28975ea7ec71f9573fef9f81de606b41364d17ad0307ce174f5d4215bb7909d9be319cb3e87c7212",
+      "passwordHash": "24bf7981e7f3db3e472fe081742595ed:3625698a355757a7d47c391f269b3d11eb04ddbd3dfa05cb4e027013508c9f7f48331854c239178243780eda60cd83ea004c10a51bda92a5e4d50331c3eedff3",
       "fullName": "Eric Nshimiyimana",
       "role": "market_researcher",
       "countryCode": "RW",
       "preferredCurrency": "USD",
       "isActive": true,
-      "createdAt": "2026-11-29T16:52:48.957Z"
+      "createdAt": "2026-11-29T17:11:45.858Z"
     }
   ],
   "vendors": [
@@ -188,7 +199,7 @@
       "verificationStatus": "approved",
       "internalCheckoutEnabled": true,
       "subscriptionPlanId": "plan-pro",
-      "createdAt": "2026-11-22T16:52:48.957Z"
+      "createdAt": "2026-11-22T17:11:45.858Z"
     },
     {
       "id": "vnd-2",
@@ -202,7 +213,7 @@
       "verificationStatus": "approved",
       "internalCheckoutEnabled": true,
       "subscriptionPlanId": "plan-growth",
-      "createdAt": "2026-11-27T16:52:48.957Z"
+      "createdAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "vnd-3",
@@ -216,7 +227,7 @@
       "verificationStatus": "pending",
       "internalCheckoutEnabled": false,
       "subscriptionPlanId": "plan-starter",
-      "createdAt": "2026-12-14T16:52:48.957Z"
+      "createdAt": "2026-12-14T17:11:45.858Z"
     }
   ],
   "stores": [
@@ -225,12 +236,12 @@
       "vendorId": "vnd-1",
       "name": "Kigali Heights Tech",
       "slug": "kigali-heights-tech",
-      "description": "Verified Kigali retail store for flagship phones, workstations, and enterprise accessories with same-day Kigali dispatch.",
+      "description": "Verified Kigali retail store for flagship phones, workstations, and enterprise accessories.",
       "websiteUrl": "https://kigaliheightstech.rw",
       "locationLabel": "Kigali, Gasabo",
       "countryCode": "RW",
       "isActive": true,
-      "createdAt": "2026-11-22T16:52:48.957Z"
+      "createdAt": "2026-11-22T17:11:45.858Z"
     },
     {
       "id": "str-2",
@@ -242,7 +253,7 @@
       "locationLabel": "Rubavu & Kigali",
       "countryCode": "RW",
       "isActive": true,
-      "createdAt": "2026-11-27T16:52:48.957Z"
+      "createdAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "str-3",
@@ -254,15 +265,15 @@
       "locationLabel": "Kigali, Nyarugenge",
       "countryCode": "RW",
       "isActive": true,
-      "createdAt": "2026-12-14T16:52:48.957Z"
+      "createdAt": "2026-12-14T17:11:45.858Z"
     }
   ],
   "products": [
     {
-      "id": "prd-1797526368965-qjud",
-      "canonicalSlug": "samsung-55-inch-qled-4k-smart-tv-q60d-8965",
+      "id": "prd-1797527507156-ip9m",
+      "canonicalSlug": "samsung-55-inch-qled-4k-smart-tv-q60d-7156",
       "name": "Samsung 55-Inch QLED 4K Smart TV Q60D",
-      "brand": "Samsung",
+      "brand": "samsung",
       "modelCode": "rw-feed-tv-qled55",
       "normalizedSpecsKey": "samsung 55-inch qled 4k smart tv q60d",
       "categoryId": "cat-appliances",
@@ -275,8 +286,8 @@
       "searchCount": 1,
       "viewCount": 1,
       "isApproved": true,
-      "createdAt": "2026-12-17T16:52:48.960Z",
-      "updatedAt": "2026-12-17T16:52:48.960Z"
+      "createdAt": "2026-12-17T17:11:47.151Z",
+      "updatedAt": "2026-12-17T17:11:47.151Z"
     },
     {
       "id": "prd-s24-ultra-256",
@@ -286,7 +297,7 @@
       "modelCode": "SM-S928B",
       "normalizedSpecsKey": "samsung|s24|ultra|256gb|12gb",
       "categoryId": "cat-smartphones",
-      "description": "6.8-inch Dynamic AMOLED 2X display, Snapdragon 8 Gen 3, 256GB UFS 4.0 storage, 12GB RAM, 200MP quad camera, integrated S Pen, titanium frame.",
+      "description": "6.8-inch Dynamic AMOLED 2X display, Snapdragon 8 Gen 3, 256GB UFS 4.0 storage, 12GB RAM, 200MP quad camera, S Pen.",
       "images": [
         "/src/assets/images/prod_samsung_s24_1797525952153.jpg"
       ],
@@ -296,11 +307,11 @@
         "Display": "6.8\" AMOLED 120Hz",
         "Network": "5G Dual SIM"
       },
-      "searchCount": 412,
-      "viewCount": 1291,
+      "searchCount": 561,
+      "viewCount": 1292,
       "isApproved": true,
-      "createdAt": "2026-11-25T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-11-25T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-s24-ultra-512",
@@ -310,7 +321,7 @@
       "modelCode": "SM-S928B-512",
       "normalizedSpecsKey": "samsung|s24|ultra|512gb|12gb",
       "categoryId": "cat-smartphones",
-      "description": "High-capacity 512GB edition of the Galaxy S24 Ultra. Kept separate from 256GB listings by strict specification matching.",
+      "description": "High-capacity 512GB edition of the Galaxy S24 Ultra. Kept separate from 256GB listings by specification checks.",
       "images": [
         "/src/assets/images/prod_samsung_s24_1797525952153.jpg"
       ],
@@ -320,11 +331,11 @@
         "Display": "6.8\" AMOLED 120Hz",
         "Network": "5G Dual SIM"
       },
-      "searchCount": 194,
+      "searchCount": 195,
       "viewCount": 540,
       "isApproved": true,
-      "createdAt": "2026-11-29T16:52:48.957Z",
-      "updatedAt": "2026-12-15T16:52:48.957Z"
+      "createdAt": "2026-11-29T17:11:45.858Z",
+      "updatedAt": "2026-12-15T17:11:45.858Z"
     },
     {
       "id": "prd-macbook-pro-14-m3",
@@ -334,7 +345,7 @@
       "modelCode": "MR7J3",
       "normalizedSpecsKey": "apple|macbook|pro|14inch|m3|16gb|512gb",
       "categoryId": "cat-laptops",
-      "description": "14.2-inch Liquid Retina XDR display, Apple M3 8-core CPU, 16GB unified memory, 512GB NVMe SSD, Space Black chassis.",
+      "description": "14.2-inch Liquid Retina XDR display, Apple M3 8-core CPU, 16GB unified memory, 512GB NVMe SSD.",
       "images": [
         "/src/assets/images/prod_macbook_pro_1797525953140.jpg"
       ],
@@ -347,8 +358,8 @@
       "searchCount": 328,
       "viewCount": 980,
       "isApproved": true,
-      "createdAt": "2026-11-27T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-11-27T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-sony-xm5",
@@ -358,21 +369,21 @@
       "modelCode": "WH1000XM5",
       "normalizedSpecsKey": "sony|wh1000xm5|anc",
       "categoryId": "cat-audio",
-      "description": "Industry-leading multi-microphone active noise cancellation, 30-hour battery life, multipoint Bluetooth 5.2, USB-C fast charging.",
+      "description": "Multi-microphone active noise cancellation, 30-hour battery life, multipoint Bluetooth 5.2, USB-C charging.",
       "images": [
         "/src/assets/images/prod_sony_headphones_1797525950526.jpg"
       ],
       "specs": {
         "Battery": "30 Hours",
         "Driver": "30mm Carbon",
-        "Connectivity": "Bluetooth 5.2 / 3.5mm",
+        "Connectivity": "Bluetooth 5.2",
         "Weight": "250g"
       },
       "searchCount": 276,
       "viewCount": 745,
       "isApproved": true,
-      "createdAt": "2026-11-28T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-11-28T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-kivu-coffee-250",
@@ -382,7 +393,7 @@
       "modelCode": "KR-NYAM-250",
       "normalizedSpecsKey": "kivu|bourbon|250g",
       "categoryId": "cat-coffee",
-      "description": "Nyamasheke anaerobic natural Red Bourbon beans roasted in Rwanda. Tasting notes of wild blueberry, raw honey, and jasmine.",
+      "description": "Nyamasheke anaerobic natural Red Bourbon beans roasted in Rwanda.",
       "images": [
         "/src/assets/images/prod_rwanda_coffee_1797525950069.jpg"
       ],
@@ -395,8 +406,8 @@
       "searchCount": 215,
       "viewCount": 680,
       "isApproved": true,
-      "createdAt": "2026-12-01T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-12-01T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-solar-station-1024",
@@ -406,7 +417,7 @@
       "modelCode": "EFD330-1024",
       "normalizedSpecsKey": "ecoflow|delta2|1024wh",
       "categoryId": "cat-energy",
-      "description": "1024Wh LiFePO4 battery backup and solar inverter delivering 1800W AC output for home offices, clinics, and clean off-grid power across Rwanda.",
+      "description": "1024Wh LiFePO4 battery backup and solar inverter delivering 1800W AC output for Rwanda homes and offices.",
       "images": [
         "/src/assets/images/prod_solar_inverter_1797525950401.jpg"
       ],
@@ -419,8 +430,8 @@
       "searchCount": 365,
       "viewCount": 1120,
       "isApproved": true,
-      "createdAt": "2026-12-02T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-12-02T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-starlink-kit-rw",
@@ -430,7 +441,7 @@
       "modelCode": "SL-STD-V4",
       "normalizedSpecsKey": "starlink|standard|v4",
       "categoryId": "cat-appliances",
-      "description": "High-speed low-latency satellite broadband hardware kit with Wi-Fi 6 dual-band router and weather-resistant dish.",
+      "description": "Low-latency satellite broadband hardware kit with Wi-Fi 6 dual-band router and IP67 dish.",
       "images": [],
       "specs": {
         "Band": "Wi-Fi 6 Dual Band",
@@ -441,8 +452,8 @@
       "searchCount": 489,
       "viewCount": 1620,
       "isApproved": true,
-      "createdAt": "2026-12-03T16:52:48.957Z",
-      "updatedAt": "2026-12-16T16:52:48.957Z"
+      "createdAt": "2026-12-03T17:11:45.858Z",
+      "updatedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "prd-logitech-mx3s",
@@ -452,7 +463,7 @@
       "modelCode": "910-006556",
       "normalizedSpecsKey": "logitech|mx|master|3s",
       "categoryId": "cat-audio",
-      "description": "8000 DPI Darkfield sensor, quiet tactile clicks, MagSpeed electromagnetic scroll wheel, USB-C rechargeable.",
+      "description": "8000 DPI Darkfield sensor, quiet clicks, MagSpeed scroll wheel, USB-C rechargeable.",
       "images": [],
       "specs": {
         "Sensor": "8000 DPI",
@@ -463,14 +474,14 @@
       "searchCount": 142,
       "viewCount": 390,
       "isApproved": true,
-      "createdAt": "2026-12-07T16:52:48.957Z",
-      "updatedAt": "2026-12-15T16:52:48.957Z"
+      "createdAt": "2026-12-07T17:11:45.858Z",
+      "updatedAt": "2026-12-15T17:11:45.858Z"
     }
   ],
   "listings": [
     {
-      "id": "lst-1797526368965-ar8w",
-      "productId": "prd-1797526368965-qjud",
+      "id": "lst-1797527507156-nsu3",
+      "productId": "prd-1797527507156-ip9m",
       "marketplaceId": "con-partner-feed",
       "externalListingId": "rw-feed-tv-qled55",
       "sellerName": "Kigali Authorized Tech Feed",
@@ -488,11 +499,11 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:53:00.624Z",
-      "createdAt": "2026-12-17T16:52:48.960Z"
+      "lastScannedAt": "2026-12-17T17:11:47.151Z",
+      "createdAt": "2026-12-17T17:11:47.151Z"
     },
     {
-      "id": "lst-1797526368964-gqql",
+      "id": "lst-1797527507154-9ymc",
       "productId": "prd-s24-ultra-256",
       "marketplaceId": "con-partner-feed",
       "externalListingId": "rw-feed-s24-256",
@@ -511,8 +522,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:53:00.624Z",
-      "createdAt": "2026-12-17T16:52:48.960Z"
+      "lastScannedAt": "2026-12-17T17:11:47.151Z",
+      "createdAt": "2026-12-17T17:11:47.151Z"
     },
     {
       "id": "lst-1",
@@ -528,14 +539,14 @@
       "availability": "in_stock",
       "stockQuantity": 11,
       "currentPrice": 1580000,
-      "originalPrice": 1690000,
+      "originalPrice": 1575000,
       "currencyCode": "RWF",
       "dataProvenance": "verified_vendor",
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-11-27T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.874Z",
+      "createdAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "lst-2",
@@ -556,8 +567,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-11-28T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-11-28T17:11:45.858Z"
     },
     {
       "id": "lst-3",
@@ -578,8 +589,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-16T16:52:48.957Z",
-      "createdAt": "2026-11-30T16:52:48.957Z"
+      "lastScannedAt": "2026-12-16T17:11:45.858Z",
+      "createdAt": "2026-11-30T17:11:45.858Z"
     },
     {
       "id": "lst-4",
@@ -600,8 +611,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-16T16:52:48.957Z",
-      "createdAt": "2026-12-05T16:52:48.957Z"
+      "lastScannedAt": "2026-12-16T17:11:45.858Z",
+      "createdAt": "2026-12-05T17:11:45.858Z"
     },
     {
       "id": "lst-5",
@@ -623,8 +634,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-11-29T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-11-29T17:11:45.858Z"
     },
     {
       "id": "lst-6",
@@ -646,8 +657,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": true,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-11-27T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "lst-7",
@@ -668,8 +679,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-16T16:52:48.957Z",
-      "createdAt": "2026-12-03T16:52:48.957Z"
+      "lastScannedAt": "2026-12-16T17:11:45.858Z",
+      "createdAt": "2026-12-03T17:11:45.858Z"
     },
     {
       "id": "lst-8",
@@ -691,8 +702,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-11-28T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-11-28T17:11:45.858Z"
     },
     {
       "id": "lst-9",
@@ -713,8 +724,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-16T16:52:48.957Z",
-      "createdAt": "2026-12-06T16:52:48.957Z"
+      "lastScannedAt": "2026-12-16T17:11:45.858Z",
+      "createdAt": "2026-12-06T17:11:45.858Z"
     },
     {
       "id": "lst-10",
@@ -736,8 +747,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-12-01T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-12-01T17:11:45.858Z"
     },
     {
       "id": "lst-11",
@@ -759,8 +770,8 @@
       "purchaseChannel": "external_seller",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-12-02T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-12-02T17:11:45.858Z"
     },
     {
       "id": "lst-12",
@@ -782,8 +793,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-12-03T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-12-03T17:11:45.858Z"
     },
     {
       "id": "lst-13",
@@ -805,8 +816,8 @@
       "purchaseChannel": "internal_checkout",
       "isSponsored": false,
       "isApproved": true,
-      "lastScannedAt": "2026-12-17T16:52:48.957Z",
-      "createdAt": "2026-12-07T16:52:48.957Z"
+      "lastScannedAt": "2026-12-17T17:11:45.858Z",
+      "createdAt": "2026-12-07T17:11:45.858Z"
     }
   ],
   "priceHistory": [
@@ -814,181 +825,353 @@
       "id": "ph-1",
       "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
+      "previousPrice": null,
+      "newPrice": 1710000,
       "price": 1710000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1710000,
-      "recordedAt": "2026-11-17T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-17T17:11:45.858Z"
     },
     {
       "id": "ph-2",
       "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
+      "previousPrice": 1710000,
+      "newPrice": 1690000,
       "price": 1690000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1690000,
-      "recordedAt": "2026-11-25T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-25T17:11:45.858Z"
     },
     {
       "id": "ph-3",
       "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
+      "previousPrice": 1690000,
+      "newPrice": 1650000,
       "price": 1650000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1650000,
-      "recordedAt": "2026-12-03T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-03T17:11:45.858Z"
     },
     {
       "id": "ph-4",
       "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
+      "previousPrice": 1650000,
+      "newPrice": 1615000,
       "price": 1615000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1615000,
-      "recordedAt": "2026-12-10T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-10T17:11:45.858Z"
     },
     {
       "id": "ph-5",
       "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
+      "previousPrice": 1615000,
+      "newPrice": 1580000,
       "price": 1580000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1580000,
-      "recordedAt": "2026-12-17T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.858Z"
     },
     {
       "id": "ph-6",
       "listingId": "lst-6",
       "productId": "prd-macbook-pro-14-m3",
+      "previousPrice": null,
+      "newPrice": 2650000,
       "price": 2650000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 2650000,
-      "recordedAt": "2026-11-22T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-22T17:11:45.858Z"
     },
     {
       "id": "ph-7",
       "listingId": "lst-6",
       "productId": "prd-macbook-pro-14-m3",
+      "previousPrice": 2650000,
+      "newPrice": 2590000,
       "price": 2590000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 2590000,
-      "recordedAt": "2026-12-02T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-02T17:11:45.858Z"
     },
     {
       "id": "ph-8",
       "listingId": "lst-6",
       "productId": "prd-macbook-pro-14-m3",
+      "previousPrice": 2590000,
+      "newPrice": 2510000,
       "price": 2510000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 2510000,
-      "recordedAt": "2026-12-11T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-11T17:11:45.858Z"
     },
     {
       "id": "ph-9",
       "listingId": "lst-6",
       "productId": "prd-macbook-pro-14-m3",
+      "previousPrice": 2510000,
+      "newPrice": 2450000,
       "price": 2450000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 2450000,
-      "recordedAt": "2026-12-17T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.858Z"
     },
     {
       "id": "ph-10",
       "listingId": "lst-8",
       "productId": "prd-sony-xm5",
+      "previousPrice": null,
+      "newPrice": 515000,
       "price": 515000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 515000,
-      "recordedAt": "2026-11-27T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "ph-11",
       "listingId": "lst-8",
       "productId": "prd-sony-xm5",
+      "previousPrice": 515000,
+      "newPrice": 495000,
       "price": 495000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 495000,
-      "recordedAt": "2026-12-07T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-07T17:11:45.858Z"
     },
     {
       "id": "ph-12",
       "listingId": "lst-8",
       "productId": "prd-sony-xm5",
+      "previousPrice": 495000,
+      "newPrice": 465000,
       "price": 465000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 465000,
-      "recordedAt": "2026-12-17T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.858Z"
     },
     {
       "id": "ph-13",
       "listingId": "lst-11",
       "productId": "prd-solar-station-1024",
+      "previousPrice": null,
+      "newPrice": 1390000,
       "price": 1390000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1390000,
-      "recordedAt": "2026-11-27T16:52:48.957Z"
+      "source": "Demo Catalog Baseline",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-27T17:11:45.858Z"
     },
     {
       "id": "ph-14",
       "listingId": "lst-11",
       "productId": "prd-solar-station-1024",
+      "previousPrice": 1390000,
+      "newPrice": 1340000,
       "price": 1340000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1340000,
-      "recordedAt": "2026-12-07T16:52:48.957Z"
+      "source": "Demo Catalog Baseline",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-07T17:11:45.858Z"
     },
     {
       "id": "ph-15",
       "listingId": "lst-11",
       "productId": "prd-solar-station-1024",
+      "previousPrice": 1340000,
+      "newPrice": 1290000,
       "price": 1290000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 1290000,
-      "recordedAt": "2026-12-17T16:52:48.957Z"
+      "source": "Demo Catalog Baseline",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.858Z"
     },
     {
       "id": "ph-16",
       "listingId": "lst-12",
       "productId": "prd-starlink-kit-rw",
+      "previousPrice": null,
+      "newPrice": 630000,
       "price": 630000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 630000,
-      "recordedAt": "2026-11-29T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-11-29T17:11:45.858Z"
     },
     {
       "id": "ph-17",
       "listingId": "lst-12",
       "productId": "prd-starlink-kit-rw",
+      "previousPrice": 630000,
+      "newPrice": 605000,
       "price": 605000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 605000,
-      "recordedAt": "2026-12-09T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-09T17:11:45.858Z"
     },
     {
       "id": "ph-18",
       "listingId": "lst-12",
       "productId": "prd-starlink-kit-rw",
+      "previousPrice": 605000,
+      "newPrice": 585000,
       "price": 585000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 585000,
-      "recordedAt": "2026-12-17T16:52:48.957Z"
+      "source": "Kigali Heights Tech (Vendor Portal)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.858Z"
     },
     {
-      "id": "ph-1797526368964-0d7i",
-      "listingId": "lst-1797526368964-gqql",
+      "id": "ph-1797527505861",
+      "listingId": "lst-1",
       "productId": "prd-s24-ultra-256",
-      "price": 1565000,
+      "previousPrice": 1580000,
+      "newPrice": 1575000,
+      "price": 1575000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
-      "normalizedRwf": 1565000,
-      "recordedAt": "2026-12-17T16:52:48.960Z"
+      "normalizedCurrency": "RWF",
+      "normalizedRwf": 1575000,
+      "source": "Kigali Heights Tech (Vendor Update)",
+      "availabilityBefore": "in_stock",
+      "availabilityAfter": "low_stock",
+      "recordedAt": "2026-12-17T17:11:45.861Z"
     },
     {
-      "id": "ph-1797526368965-9x0m",
-      "listingId": "lst-1797526368965-ar8w",
-      "productId": "prd-1797526368965-qjud",
-      "price": 890000,
+      "id": "ph-1797527505874",
+      "listingId": "lst-1",
+      "productId": "prd-s24-ultra-256",
+      "previousPrice": 1575000,
+      "newPrice": 1580000,
+      "price": 1580000,
+      "originalCurrency": "RWF",
       "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
+      "normalizedRwf": 1580000,
+      "source": "Kigali Heights Tech (Vendor Update)",
+      "availabilityBefore": "low_stock",
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:45.874Z"
+    },
+    {
+      "id": "ph-1797527507154-9bhm",
+      "listingId": "lst-1797527507154-9ymc",
+      "productId": "prd-s24-ultra-256",
+      "previousPrice": null,
+      "newPrice": 1565000,
+      "price": 1565000,
+      "originalCurrency": "RWF",
+      "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
+      "normalizedRwf": 1565000,
+      "source": "Rwanda Authorized Partner JSON Feed",
+      "availabilityBefore": null,
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:47.151Z"
+    },
+    {
+      "id": "ph-1797527507156-4g7w",
+      "listingId": "lst-1797527507156-nsu3",
+      "productId": "prd-1797527507156-ip9m",
+      "previousPrice": null,
+      "newPrice": 890000,
+      "price": 890000,
+      "originalCurrency": "RWF",
+      "currencyCode": "RWF",
+      "normalizedCurrency": "RWF",
       "normalizedRwf": 890000,
-      "recordedAt": "2026-12-17T16:52:48.960Z"
+      "source": "Rwanda Authorized Partner JSON Feed",
+      "availabilityBefore": null,
+      "availabilityAfter": "in_stock",
+      "recordedAt": "2026-12-17T17:11:47.151Z"
     }
   ],
   "productMatches": [
@@ -1001,7 +1184,7 @@
       "matchMethod": "deterministic_spec",
       "status": "approved",
       "rationale": "Brand (Samsung), model (S24 Ultra), and storage (256GB) match exactly.",
-      "createdAt": "2026-12-07T16:52:48.957Z"
+      "createdAt": "2026-12-07T17:11:45.858Z"
     },
     {
       "id": "mat-2",
@@ -1012,18 +1195,18 @@
       "matchMethod": "deterministic_spec",
       "status": "rejected",
       "rationale": "Storage capacity mismatch (256GB vs 512GB) — kept in separate canonical product.",
-      "createdAt": "2026-12-08T16:52:48.957Z"
+      "createdAt": "2026-12-08T17:11:45.858Z"
     },
     {
       "id": "mat-3",
       "canonicalProductId": "prd-macbook-pro-14-m3",
       "listingId": "lst-7",
       "candidateTitle": "MacBook Pro 14 M3 16GB RAM 512GB SSD",
-      "confidenceScore": 0.91,
+      "confidenceScore": 0.75,
       "matchMethod": "deterministic_spec",
       "status": "pending_review",
-      "rationale": "Cross-border EAC listing matches 14-inch M3 16GB/512GB specs.",
-      "createdAt": "2026-12-15T16:52:48.957Z"
+      "rationale": "Cross-border EAC listing matches 14-inch M3 16GB/512GB specs; queued for admin verification.",
+      "createdAt": "2026-12-15T17:11:45.858Z"
     }
   ],
   "connectors": [
@@ -1036,14 +1219,25 @@
       "countryCode": "RW",
       "accessMode": "authorized_feed",
       "status": "active",
-      "statusNote": "Authorized structured JSON partner feed active for live discovery and price-delta testing.",
+      "statusNote": "Authorized local Rwanda Partner JSON feed healthy.",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 360,
       "maxProductsPerScan": 100,
       "maxRequestsPerMinute": 30,
       "autoRetry": true,
       "isEnabled": true,
-      "lastScanAt": "2026-12-17T16:53:00.626Z"
+      "authConfig": {
+        "type": "none",
+        "configured": true
+      },
+      "extractionConfig": {
+        "format": "json_feed",
+        "itemsPath": "items"
+      },
+      "lastScanAt": "2026-12-17T17:11:47.157Z",
+      "lastSuccessAt": "2026-12-17T17:11:47.157Z",
+      "lastError": null,
+      "consecutiveFailures": 0
     },
     {
       "id": "con-vendor-portal",
@@ -1054,14 +1248,24 @@
       "countryCode": "RW",
       "accessMode": "vendor_portal",
       "status": "active",
-      "statusNote": "Direct merchant uploads and bulk CSV inventory ingestion enabled.",
+      "statusNote": "Verified merchant portal healthy (7 listings).",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 60,
       "maxProductsPerScan": 500,
       "maxRequestsPerMinute": 60,
       "autoRetry": false,
       "isEnabled": true,
-      "lastScanAt": "2026-12-17T16:53:00.627Z"
+      "authConfig": {
+        "type": "none",
+        "configured": true
+      },
+      "extractionConfig": {
+        "format": "vendor_portal"
+      },
+      "lastScanAt": "2026-12-17T17:11:47.156Z",
+      "lastSuccessAt": "2026-12-17T17:11:47.156Z",
+      "lastError": null,
+      "consecutiveFailures": 0
     },
     {
       "id": "con-kikuu",
@@ -1072,14 +1276,26 @@
       "countryCode": "RW",
       "accessMode": "authorized_feed",
       "status": "unavailable",
-      "statusNote": "Source unavailable: awaiting authorized partner feed URL or API credentials. Automated bypass is disabled.",
+      "statusNote": "Source unavailable: kikuu.com/robots.txt declares \"User-agent: * Disallow: /\". Requires official partner API or authorized feed.",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 1440,
       "maxProductsPerScan": 100,
       "maxRequestsPerMinute": 6,
       "autoRetry": true,
       "isEnabled": false,
-      "lastScanAt": null
+      "authConfig": {
+        "type": "bearer_env",
+        "envVarName": "KIKUU_PARTNER_TOKEN",
+        "configured": false
+      },
+      "extractionConfig": {
+        "format": "json_feed",
+        "itemsPath": "items"
+      },
+      "lastScanAt": null,
+      "lastSuccessAt": null,
+      "lastError": "robots.txt Disallow: / for automated agents without partner API access.",
+      "consecutiveFailures": 0
     },
     {
       "id": "con-gurisha",
@@ -1090,14 +1306,25 @@
       "countryCode": "RW",
       "accessMode": "authorized_feed",
       "status": "unavailable",
-      "statusNote": "Source unavailable: requires authorized merchant feed or official API endpoint.",
+      "statusNote": "Source unavailable: gurisha.rw endpoint unreachable during verification. Use merchant CSV or authorized JSON feed.",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 1440,
       "maxProductsPerScan": 100,
       "maxRequestsPerMinute": 6,
       "autoRetry": true,
       "isEnabled": false,
-      "lastScanAt": null
+      "authConfig": {
+        "type": "none",
+        "configured": false
+      },
+      "extractionConfig": {
+        "format": "json_feed",
+        "itemsPath": "items"
+      },
+      "lastScanAt": null,
+      "lastSuccessAt": null,
+      "lastError": "Host unreachable during source verification.",
+      "consecutiveFailures": 0
     },
     {
       "id": "con-vubavuba",
@@ -1108,14 +1335,27 @@
       "countryCode": "RW",
       "accessMode": "official_api",
       "status": "unavailable",
-      "statusNote": "Source unavailable: partner API key required for catalog synchronization.",
+      "statusNote": "Source unavailable: public site contains landing pages only (no public product JSON-LD); partner API key required for catalog sync.",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 720,
       "maxProductsPerScan": 150,
       "maxRequestsPerMinute": 10,
       "autoRetry": true,
       "isEnabled": false,
-      "lastScanAt": null
+      "authConfig": {
+        "type": "header_env",
+        "headerName": "X-API-Key",
+        "envVarName": "VUBAVUBA_API_KEY",
+        "configured": false
+      },
+      "extractionConfig": {
+        "format": "json_feed",
+        "itemsPath": "data.products"
+      },
+      "lastScanAt": null,
+      "lastSuccessAt": null,
+      "lastError": "Official partner API endpoint and credentials not configured.",
+      "consecutiveFailures": 0
     },
     {
       "id": "con-carisoko",
@@ -1126,112 +1366,89 @@
       "countryCode": "RW",
       "accessMode": "authorized_public",
       "status": "unavailable",
-      "statusNote": "Source unavailable: configure an authorized public product endpoint compliant with robots.txt.",
+      "statusNote": "Source unavailable: protected by HTTP 403 anti-bot challenge. Anti-bot bypass is disabled; requires authorized feed.",
       "robotsTxtRespected": true,
       "scanIntervalMinutes": 1440,
       "maxProductsPerScan": 80,
       "maxRequestsPerMinute": 5,
       "autoRetry": true,
       "isEnabled": false,
-      "lastScanAt": null
+      "authConfig": {
+        "type": "none",
+        "configured": false
+      },
+      "extractionConfig": {
+        "format": "json_ld"
+      },
+      "lastScanAt": null,
+      "lastSuccessAt": null,
+      "lastError": "HTTP 403 anti-bot challenge on carisoko.com.",
+      "consecutiveFailures": 0
     }
   ],
   "scanJobs": [
     {
-      "id": "job-1797526380627",
+      "id": "job-1797527507147-k9t",
       "connectorId": "con-vendor-portal",
       "connectorName": "Independent Rwandan Online Stores (Vendor Portal & CSV)",
       "status": "completed",
+      "triggerSource": "cli",
+      "attemptCount": 1,
+      "maxAttempts": 1,
+      "nextRetryAt": null,
+      "timeoutMs": 20000,
+      "cancelRequested": false,
       "productsDiscovered": 0,
       "productsUpdated": 7,
       "priceChangesDetected": 0,
+      "stockChangesDetected": 0,
+      "duplicatesSkipped": 0,
       "unavailableMarked": 0,
-      "startedAt": "2026-12-17T16:53:00.627Z",
-      "finishedAt": "2026-12-17T16:53:00.627Z",
+      "startedAt": "2026-12-17T17:11:47.149Z",
+      "finishedAt": "2026-12-17T17:11:47.156Z",
       "logs": [
         {
-          "id": "slog-1797526380627-hvlu",
-          "scanJobId": "job-1797526380627",
+          "id": "slog-1797527507156-b358",
+          "scanJobId": "job-1797527507147-k9t",
           "level": "info",
           "message": "Verified 7 active direct-merchant & CSV portal listings.",
-          "createdAt": "2026-12-17T16:53:00.627Z"
+          "createdAt": "2026-12-17T17:11:47.156Z"
         }
       ]
     },
     {
-      "id": "job-1797526380622",
+      "id": "job-1797527507146-1ze",
       "connectorId": "con-partner-feed",
       "connectorName": "Rwanda Authorized Partner JSON Feed",
       "status": "completed",
-      "productsDiscovered": 0,
-      "productsUpdated": 2,
-      "priceChangesDetected": 0,
-      "unavailableMarked": 0,
-      "startedAt": "2026-12-17T16:53:00.620Z",
-      "finishedAt": "2026-12-17T16:53:00.626Z",
-      "logs": [
-        {
-          "id": "slog-1797526380623-oxbn",
-          "scanJobId": "job-1797526380622",
-          "level": "info",
-          "message": "Connecting to authorized Rwanda Partner JSON feed...",
-          "createdAt": "2026-12-17T16:53:00.623Z"
-        },
-        {
-          "id": "slog-1797526380626-xfgh",
-          "scanJobId": "job-1797526380622",
-          "level": "info",
-          "message": "Scan completed: 0 new, 2 updated.",
-          "createdAt": "2026-12-17T16:53:00.626Z"
-        }
-      ]
-    },
-    {
-      "id": "job-1797526368966",
-      "connectorId": "con-vendor-portal",
-      "connectorName": "Independent Rwandan Online Stores (Vendor Portal & CSV)",
-      "status": "failed",
-      "productsDiscovered": 0,
-      "productsUpdated": 0,
-      "priceChangesDetected": 0,
-      "unavailableMarked": 0,
-      "startedAt": "2026-12-17T16:52:48.965Z",
-      "finishedAt": "2026-12-17T16:52:48.966Z",
-      "logs": [
-        {
-          "id": "slog-1797526368966-pi8y",
-          "scanJobId": "job-1797526368966",
-          "level": "error",
-          "message": "Blocked endpoint URL: Malformed URL.",
-          "createdAt": "2026-12-17T16:52:48.966Z"
-        }
-      ]
-    },
-    {
-      "id": "job-1797526368959",
-      "connectorId": "con-partner-feed",
-      "connectorName": "Rwanda Authorized Partner JSON Feed",
-      "status": "completed",
+      "triggerSource": "cli",
+      "attemptCount": 1,
+      "maxAttempts": 3,
+      "nextRetryAt": null,
+      "timeoutMs": 20000,
+      "cancelRequested": false,
       "productsDiscovered": 1,
       "productsUpdated": 1,
       "priceChangesDetected": 0,
+      "stockChangesDetected": 0,
+      "duplicatesSkipped": 0,
       "unavailableMarked": 0,
-      "startedAt": "2026-12-17T16:52:48.959Z",
-      "finishedAt": "2026-12-17T16:52:48.965Z",
+      "startedAt": "2026-12-17T17:11:47.150Z",
+      "finishedAt": "2026-12-17T17:11:47.157Z",
       "logs": [
         {
-          "id": "slog-1797526368959-quyi",
-          "scanJobId": "job-1797526368959",
+          "id": "slog-1797527507151-bjoy",
+          "scanJobId": "job-1797527507146-1ze",
           "level": "info",
           "message": "Connecting to authorized Rwanda Partner JSON feed...",
-          "createdAt": "2026-12-17T16:52:48.960Z"
+          "createdAt": "2026-12-17T17:11:47.151Z"
         },
         {
-          "id": "slog-1797526368965-pvy3",
-          "scanJobId": "job-1797526368959",
+          "id": "slog-1797527507157-yqib",
+          "scanJobId": "job-1797527507146-1ze",
           "level": "info",
-          "message": "Scan completed: 1 new, 1 updated.",
-          "createdAt": "2026-12-17T16:52:48.965Z"
+          "message": "Scan completed: 1 new, 1 updated, 0 price changes, 0 stock changes, 0 duplicates skipped.",
+          "createdAt": "2026-12-17T17:11:47.157Z"
         }
       ]
     },
@@ -1240,26 +1457,34 @@
       "connectorId": "con-partner-feed",
       "connectorName": "Rwanda Authorized Partner JSON Feed",
       "status": "completed",
-      "productsDiscovered": 2,
-      "productsUpdated": 3,
+      "triggerSource": "scheduler",
+      "attemptCount": 1,
+      "maxAttempts": 3,
+      "nextRetryAt": null,
+      "timeoutMs": 15000,
+      "cancelRequested": false,
+      "productsDiscovered": 1,
+      "productsUpdated": 1,
       "priceChangesDetected": 1,
+      "stockChangesDetected": 0,
+      "duplicatesSkipped": 0,
       "unavailableMarked": 0,
-      "startedAt": "2026-12-16T16:52:48.957Z",
-      "finishedAt": "2026-12-16T16:52:48.957Z",
+      "startedAt": "2026-12-16T17:11:45.858Z",
+      "finishedAt": "2026-12-16T17:11:45.858Z",
       "logs": [
         {
           "id": "log-1",
           "scanJobId": "job-seed-1",
           "level": "info",
           "message": "Verified authorized feed endpoint and rate limit budget (30 req/min).",
-          "createdAt": "2026-12-16T16:52:48.958Z"
+          "createdAt": "2026-12-16T17:11:45.858Z"
         },
         {
           "id": "log-2",
           "scanJobId": "job-seed-1",
           "level": "info",
-          "message": "Detected price drop on Samsung Galaxy S24 Ultra 256GB (1,615,000 -> 1,580,000 RWF).",
-          "createdAt": "2026-12-16T16:52:48.958Z"
+          "message": "Recorded price history update on Samsung Galaxy S24 Ultra 256GB.",
+          "createdAt": "2026-12-16T17:11:45.858Z"
         }
       ]
     },
@@ -1268,19 +1493,27 @@
       "connectorId": "con-kikuu",
       "connectorName": "Kikuu Rwanda",
       "status": "unavailable",
+      "triggerSource": "scheduler",
+      "attemptCount": 1,
+      "maxAttempts": 3,
+      "nextRetryAt": null,
+      "timeoutMs": 15000,
+      "cancelRequested": false,
       "productsDiscovered": 0,
       "productsUpdated": 0,
       "priceChangesDetected": 0,
+      "stockChangesDetected": 0,
+      "duplicatesSkipped": 0,
       "unavailableMarked": 0,
-      "startedAt": "2026-12-15T16:52:48.958Z",
-      "finishedAt": "2026-12-15T16:52:48.958Z",
+      "startedAt": "2026-12-15T17:11:45.858Z",
+      "finishedAt": "2026-12-15T17:11:45.858Z",
       "logs": [
         {
           "id": "log-3",
           "scanJobId": "job-seed-2",
           "level": "warn",
-          "message": "Skipped scan: no authorized API/feed endpoint configured; marked source unavailable.",
-          "createdAt": "2026-12-15T16:52:48.958Z"
+          "message": "kikuu.com/robots.txt declares Disallow: / for automated agents; marked unavailable.",
+          "createdAt": "2026-12-15T17:11:45.858Z"
         }
       ]
     }
@@ -1290,13 +1523,13 @@
       "id": "fav-1",
       "userId": "usr-customer-1",
       "productId": "prd-s24-ultra-256",
-      "createdAt": "2026-12-13T16:52:48.958Z"
+      "createdAt": "2026-12-13T17:11:45.858Z"
     },
     {
       "id": "fav-2",
       "userId": "usr-customer-1",
       "productId": "prd-solar-station-1024",
-      "createdAt": "2026-12-15T16:52:48.958Z"
+      "createdAt": "2026-12-15T17:11:45.858Z"
     }
   ],
   "priceAlerts": [
@@ -1308,37 +1541,44 @@
       "currencyCode": "RWF",
       "isActive": true,
       "lastTriggeredAt": null,
-      "createdAt": "2026-12-12T16:52:48.958Z"
+      "createdAt": "2026-12-12T17:11:45.858Z"
     }
   ],
   "searches": [
+    {
+      "id": "src-1797527505860",
+      "queryText": "samsung",
+      "countryCode": "RW",
+      "resultsCount": 2,
+      "searchedAt": "2026-12-17T17:11:45.860Z"
+    },
     {
       "id": "src-1",
       "queryText": "Starlink Rwanda",
       "countryCode": "RW",
       "resultsCount": 1,
-      "searchedAt": "2026-12-16T16:52:48.958Z"
+      "searchedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "src-2",
       "queryText": "Galaxy S24 Ultra 256GB",
       "countryCode": "RW",
       "resultsCount": 1,
-      "searchedAt": "2026-12-16T16:52:48.958Z"
+      "searchedAt": "2026-12-16T17:11:45.858Z"
     },
     {
       "id": "src-3",
       "queryText": "EcoFlow DELTA 2",
       "countryCode": "RW",
       "resultsCount": 1,
-      "searchedAt": "2026-12-17T16:52:48.958Z"
+      "searchedAt": "2026-12-17T17:11:45.858Z"
     },
     {
       "id": "src-4",
       "queryText": "MacBook Pro M3",
       "countryCode": "RW",
       "resultsCount": 1,
-      "searchedAt": "2026-12-17T16:52:48.958Z"
+      "searchedAt": "2026-12-17T17:11:45.858Z"
     }
   ],
   "notifications": [
@@ -1349,7 +1589,7 @@
       "body": "Kigali Heights Tech updated Sony WH-1000XM5 from 495,000 RWF to 465,000 RWF.",
       "notificationType": "price_drop",
       "isRead": false,
-      "createdAt": "2026-12-16T16:52:48.958Z"
+      "createdAt": "2026-12-16T17:11:45.858Z"
     }
   ],
   "subscriptionPlans": [
@@ -1406,18 +1646,36 @@
           "lineTotal": 23000
         }
       ],
-      "createdAt": "2026-12-14T16:52:48.958Z"
+      "createdAt": "2026-12-14T17:11:45.858Z"
     }
   ],
   "auditLogs": [
+    {
+      "id": "aud-1797527572258-y1te",
+      "actorEmail": "admin@rwandamarkethub.rw",
+      "action": "TEST_CONNECTOR",
+      "targetType": "connector",
+      "targetId": "con-partner-feed",
+      "details": "Dry-run tested \"Rwanda Authorized Partner JSON Feed\": reachable=true, status=active, extracted=2.",
+      "createdAt": "2026-12-17T17:12:52.258Z"
+    },
+    {
+      "id": "aud-1797527559922-5q2y",
+      "actorEmail": "admin@rwandamarkethub.rw",
+      "action": "CLAIM_SUPER_ADMIN",
+      "targetType": "user",
+      "targetId": "usr-super-admin",
+      "details": "First-run Super Admin access claimed.",
+      "createdAt": "2026-12-17T17:12:39.922Z"
+    },
     {
       "id": "aud-1",
       "actorEmail": "system@rwandamarkethub.rw",
       "action": "INITIALIZE_CATALOG",
       "targetType": "system",
       "targetId": "bootstrap",
-      "details": "Initialized Rwanda MarketHub catalog, EAC currencies, and connector registry.",
-      "createdAt": "2026-11-17T16:52:48.958Z"
+      "details": "Initialized Rwanda MarketHub preview catalog (2026-12-17T17:11:45.573Z).",
+      "createdAt": "2026-11-17T17:11:45.858Z"
     }
   ],
   "settings": {
@@ -1427,6 +1685,6 @@
     "sponsoredPlacementEnabled": true,
     "internalCheckoutEnabled": true,
     "schedulerEnabled": false,
-    "activeAdBannerText": "Verified Kigali & EAC merchant feeds updated daily — compare original store prices before you buy."
+    "activeAdBannerText": "Verified Kigali & EAC merchant feeds active — compare original store prices and recorded price history before you buy."
   }
 }

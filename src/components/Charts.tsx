@@ -23,11 +23,26 @@ export function PriceHistoryChart({
     );
   }
 
-  const points = history.map((entry) => ({
-    id: entry.id,
-    date: formatDateShort(entry.recordedAt),
-    value: convertAmount(entry.price, entry.currencyCode, displayCurrency, currencies),
-  }));
+  const points = history.map((entry) => {
+    const origCurrency = entry.originalCurrency || entry.currencyCode;
+    const rawNewPrice = Number.isFinite(entry.newPrice) ? entry.newPrice : entry.price;
+    const prevConverted =
+      entry.previousPrice !== null && entry.previousPrice !== undefined
+        ? convertAmount(entry.previousPrice, origCurrency, displayCurrency, currencies)
+        : null;
+    return {
+      id: entry.id,
+      date: formatDateShort(entry.recordedAt),
+      value: convertAmount(rawNewPrice, origCurrency, displayCurrency, currencies),
+      rawNewPrice,
+      rawPrevPrice: entry.previousPrice,
+      prevConverted,
+      originalCurrency: origCurrency,
+      source: entry.source || 'Catalog snapshot',
+      availabilityBefore: entry.availabilityBefore ?? null,
+      availabilityAfter: entry.availabilityAfter ?? null,
+    };
+  });
 
   const width = 560;
   const height = 180;
@@ -54,15 +69,28 @@ export function PriceHistoryChart({
       : '';
 
   const activePoint = hoveredIdx !== null ? coords[hoveredIdx] : coords[coords.length - 1];
+  const deltaPercent =
+    activePoint.prevConverted && activePoint.prevConverted > 0
+      ? Number((((activePoint.value - activePoint.prevConverted) / activePoint.prevConverted) * 100).toFixed(1))
+      : null;
 
   return (
     <div className="border border-slate-200 rounded-lg bg-white p-4">
-      <div className="flex items-baseline justify-between gap-4 mb-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-4 mb-3">
         <div>
           <p className="text-xs font-medium text-slate-500">Observed Price Movement</p>
           <p className="text-lg font-semibold text-slate-900 tabular-nums">
             {formatMoney(activePoint.value, displayCurrency, currencies)}
             <span className="ml-2 text-xs font-normal text-slate-500">{activePoint.date}</span>
+            {deltaPercent !== null && deltaPercent !== 0 ? (
+              <span
+                className={`ml-2 text-xs font-medium ${
+                  deltaPercent < 0 ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {deltaPercent > 0 ? `+${deltaPercent}%` : `${deltaPercent}%`}
+              </span>
+            ) : null}
           </p>
         </div>
         <div className="text-right text-xs text-slate-500 tabular-nums">
@@ -104,9 +132,24 @@ export function PriceHistoryChart({
         ))}
       </svg>
 
-      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1 tabular-nums">
-        <span>{points[0].date}</span>
-        <span>{points[points.length - 1].date}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 mt-2 pt-2 border-t border-slate-100 tabular-nums">
+        <span>
+          Source: <strong className="font-medium text-slate-700">{activePoint.source}</strong> · Orig:{' '}
+          {formatMoney(activePoint.rawNewPrice, activePoint.originalCurrency, currencies)}
+          {activePoint.rawPrevPrice !== null && activePoint.rawPrevPrice !== undefined
+            ? ` (prev ${formatMoney(activePoint.rawPrevPrice, activePoint.originalCurrency, currencies)})`
+            : ''}
+        </span>
+        {activePoint.availabilityBefore || activePoint.availabilityAfter ? (
+          <span>
+            Stock: {(activePoint.availabilityBefore ?? 'unknown').replace(/_/g, ' ')} →{' '}
+            {(activePoint.availabilityAfter ?? 'in_stock').replace(/_/g, ' ')}
+          </span>
+        ) : (
+          <span>
+            {points[0].date} – {points[points.length - 1].date}
+          </span>
+        )}
       </div>
     </div>
   );

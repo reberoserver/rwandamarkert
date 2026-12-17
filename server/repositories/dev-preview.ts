@@ -1,0 +1,2200 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AvailabilityStatus,
+  Category,
+  CountryCode,
+  CurrencyCode,
+  MarketplaceConnector,
+  OrderRecord,
+  PriceHistoryEntry,
+  Product,
+  ProductListing,
+  ProductMatchRecord,
+  ScanJob,
+  ScanLogEntry,
+  UserAccount,
+  UserRole,
+  Vendor,
+} from '../../shared/types.ts';
+import { areDemoAccountsEnabled, hashPassword, toPublicUser } from '../auth.ts';
+import {
+  computePriceAnalytics,
+  computeProductMatchScore,
+  convertCurrency,
+  detectDuplicateListing,
+  normalizeBrandName,
+  parseCsvListings,
+  validateSafeExternalUrl,
+} from '../domain.ts';
+import { buildCoreReferenceData } from '../../database/seed.ts';
+import type {
+  AdminOverviewData,
+  BootstrapPayload,
+  MarketHubDatabase,
+  MarketHubRepository,
+  ProductDetailResult,
+  ProductSearchQuery,
+  ProductSearchResultItem,
+  TrendsResult,
+} from './types.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.resolve(DATA_DIR, 'markethub-db.json');
+
+function buildDevPreviewDatabase(): MarketHubDatabase {
+  const now = new Date().toISOString();
+  const d = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400_000).toISOString();
+  const core = buildCoreReferenceData();
+
+  const users: UserAccount[] = [];
+  const vendors: Vendor[] = [];
+  const stores: MarketHubDatabase['stores'] = [];
+  const favorites: MarketHubDatabase['favorites'] = [];
+  const priceAlerts: MarketHubDatabase['priceAlerts'] = [];
+  const notifications: MarketHubDatabase['notifications'] = [];
+  const orders: OrderRecord[] = [];
+
+  if (areDemoAccountsEnabled()) {
+    const demoCustomer: UserAccount = {
+      id: 'usr-customer-1',
+      email: 'customer@markethub.rw',
+      passwordHash: hashPassword('CustomerDemo2026!'),
+      fullName: 'Aline Uwase',
+      role: 'customer',
+      countryCode: 'RW',
+      preferredCurrency: 'RWF',
+      isActive: true,
+      createdAt: d(30),
+    };
+    const demoVendorUser: UserAccount = {
+      id: 'usr-vendor-1',
+      email: 'vendor@kigalitech.rw',
+      passwordHash: hashPassword('VendorDemo2026!'),
+      fullName: 'Jean-Paul Mugisha',
+      role: 'vendor',
+      countryCode: 'RW',
+      preferredCurrency: 'RWF',
+      isActive: true,
+      createdAt: d(25),
+    };
+    const demoVendorUser2: UserAccount = {
+      id: 'usr-vendor-2',
+      email: 'hello@kivuroasters.rw',
+      passwordHash: hashPassword('RoasterDemo2026!'),
+      fullName: 'Diane Mukamana',
+      role: 'vendor',
+      countryCode: 'RW',
+      preferredCurrency: 'RWF',
+      isActive: true,
+      createdAt: d(20),
+    };
+    const demoResearcher: UserAccount = {
+      id: 'usr-researcher-1',
+      email: 'analyst@markethub.rw',
+      passwordHash: hashPassword('AnalystDemo2026!'),
+      fullName: 'Eric Nshimiyimana',
+      role: 'market_researcher',
+      countryCode: 'RW',
+      preferredCurrency: 'USD',
+      isActive: true,
+      createdAt: d(18),
+    };
+    users.push(demoCustomer, demoVendorUser, demoVendorUser2, demoResearcher);
+
+    vendors.push(
+      {
+        id: 'vnd-1',
+        ownerUserId: demoVendorUser.id,
+        businessName: 'Kigali Heights Tech Ltd',
+        registrationNumber: 'RDB-10488291',
+        contactEmail: 'vendor@kigalitech.rw',
+        contactPhone: '+250 788 301 440',
+        countryCode: 'RW',
+        city: 'Kigali',
+        verificationStatus: 'approved',
+        internalCheckoutEnabled: true,
+        subscriptionPlanId: 'plan-pro',
+        createdAt: d(25),
+      },
+      {
+        id: 'vnd-2',
+        ownerUserId: demoVendorUser2.id,
+        businessName: 'Kivu Specialty Roasters Co.',
+        registrationNumber: 'RDB-10934118',
+        contactEmail: 'hello@kivuroasters.rw',
+        contactPhone: '+250 788 519 204',
+        countryCode: 'RW',
+        city: 'Rubavu',
+        verificationStatus: 'approved',
+        internalCheckoutEnabled: true,
+        subscriptionPlanId: 'plan-growth',
+        createdAt: d(20),
+      },
+      {
+        id: 'vnd-3',
+        ownerUserId: demoResearcher.id,
+        businessName: 'Nyamirambo Solar & Electronics',
+        registrationNumber: 'RDB-11204559',
+        contactEmail: 'sales@nyamirambosolar.rw',
+        contactPhone: '+250 783 412 880',
+        countryCode: 'RW',
+        city: 'Kigali',
+        verificationStatus: 'pending',
+        internalCheckoutEnabled: false,
+        subscriptionPlanId: 'plan-starter',
+        createdAt: d(3),
+      },
+    );
+
+    stores.push(
+      {
+        id: 'str-1',
+        vendorId: 'vnd-1',
+        name: 'Kigali Heights Tech',
+        slug: 'kigali-heights-tech',
+        description: 'Verified Kigali retail store for flagship phones, workstations, and enterprise accessories.',
+        websiteUrl: 'https://kigaliheightstech.rw',
+        locationLabel: 'Kigali, Gasabo',
+        countryCode: 'RW',
+        isActive: true,
+        createdAt: d(25),
+      },
+      {
+        id: 'str-2',
+        vendorId: 'vnd-2',
+        name: 'Kivu Roasters Direct',
+        slug: 'kivu-roasters-direct',
+        description: 'Single-origin Bourbon coffee roasted weekly in Rubavu and stocked in Kigali.',
+        websiteUrl: 'https://kivuroasters.rw',
+        locationLabel: 'Rubavu & Kigali',
+        countryCode: 'RW',
+        isActive: true,
+        createdAt: d(20),
+      },
+      {
+        id: 'str-3',
+        vendorId: 'vnd-3',
+        name: 'Nyamirambo Solar Hub',
+        slug: 'nyamirambo-solar-hub',
+        description: 'Backup power stations, hybrid inverters, and off-grid energy kits.',
+        websiteUrl: 'https://nyamirambosolar.rw',
+        locationLabel: 'Kigali, Nyarugenge',
+        countryCode: 'RW',
+        isActive: true,
+        createdAt: d(3),
+      },
+    );
+
+    favorites.push(
+      { id: 'fav-1', userId: demoCustomer.id, productId: 'prd-s24-ultra-256', createdAt: d(4) },
+      { id: 'fav-2', userId: demoCustomer.id, productId: 'prd-solar-station-1024', createdAt: d(2) },
+    );
+    priceAlerts.push({
+      id: 'alt-1',
+      userId: demoCustomer.id,
+      productId: 'prd-s24-ultra-256',
+      targetPrice: 1550000,
+      currencyCode: 'RWF',
+      isActive: true,
+      lastTriggeredAt: null,
+      createdAt: d(5),
+    });
+    notifications.push({
+      id: 'ntf-1',
+      userId: demoCustomer.id,
+      title: 'Price drop observed on Sony WH-1000XM5',
+      body: 'Kigali Heights Tech updated Sony WH-1000XM5 from 495,000 RWF to 465,000 RWF.',
+      notificationType: 'price_drop',
+      isRead: false,
+      createdAt: d(1),
+    });
+    orders.push({
+      id: 'ord-1001',
+      orderNumber: 'RMH-2026-1001',
+      customerUserId: demoCustomer.id,
+      vendorId: 'vnd-2',
+      status: 'delivered',
+      subtotalAmount: 23000,
+      commissionAmount: 805,
+      totalAmount: 23000,
+      currencyCode: 'RWF',
+      shippingAddress: 'KG 14 Ave, Kimihurura, Kigali',
+      paymentProvider: 'MTN MoMo Rwanda (Internal Checkout Foundation)',
+      items: [
+        {
+          listingId: 'lst-10',
+          productName: 'Kivu Roasters Single-Origin Rwanda Bourbon Coffee 250g',
+          quantity: 2,
+          unitPrice: 11500,
+          lineTotal: 23000,
+        },
+      ],
+      createdAt: d(3),
+    });
+  }
+
+  const products: Product[] = [
+    {
+      id: 'prd-s24-ultra-256',
+      canonicalSlug: 'samsung-galaxy-s24-ultra-256gb',
+      name: 'Samsung Galaxy S24 Ultra 256GB',
+      brand: 'Samsung',
+      modelCode: 'SM-S928B',
+      normalizedSpecsKey: 'samsung|s24|ultra|256gb|12gb',
+      categoryId: 'cat-smartphones',
+      description: '6.8-inch Dynamic AMOLED 2X display, Snapdragon 8 Gen 3, 256GB UFS 4.0 storage, 12GB RAM, 200MP quad camera, S Pen.',
+      images: ['/src/assets/images/prod_samsung_s24_1797525952153.jpg'],
+      specs: { Storage: '256GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM' },
+      searchCount: 560,
+      viewCount: 1290,
+      isApproved: true,
+      createdAt: d(22),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-s24-ultra-512',
+      canonicalSlug: 'samsung-galaxy-s24-ultra-512gb',
+      name: 'Samsung Galaxy S24 Ultra 512GB',
+      brand: 'Samsung',
+      modelCode: 'SM-S928B-512',
+      normalizedSpecsKey: 'samsung|s24|ultra|512gb|12gb',
+      categoryId: 'cat-smartphones',
+      description: 'High-capacity 512GB edition of the Galaxy S24 Ultra. Kept separate from 256GB listings by specification checks.',
+      images: ['/src/assets/images/prod_samsung_s24_1797525952153.jpg'],
+      specs: { Storage: '512GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM' },
+      searchCount: 194,
+      viewCount: 540,
+      isApproved: true,
+      createdAt: d(18),
+      updatedAt: d(2),
+    },
+    {
+      id: 'prd-macbook-pro-14-m3',
+      canonicalSlug: 'apple-macbook-pro-14-m3-16gb-512gb',
+      name: 'Apple MacBook Pro 14-inch M3 16GB 512GB',
+      brand: 'Apple',
+      modelCode: 'MR7J3',
+      normalizedSpecsKey: 'apple|macbook|pro|14inch|m3|16gb|512gb',
+      categoryId: 'cat-laptops',
+      description: '14.2-inch Liquid Retina XDR display, Apple M3 8-core CPU, 16GB unified memory, 512GB NVMe SSD.',
+      images: ['/src/assets/images/prod_macbook_pro_1797525953140.jpg'],
+      specs: { Processor: 'Apple M3', RAM: '16GB', Storage: '512GB SSD', Display: '14.2" XDR' },
+      searchCount: 328,
+      viewCount: 980,
+      isApproved: true,
+      createdAt: d(20),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-sony-xm5',
+      canonicalSlug: 'sony-wh-1000xm5-wireless-anc',
+      name: 'Sony WH-1000XM5 Wireless Noise-Canceling Headphones',
+      brand: 'Sony',
+      modelCode: 'WH1000XM5',
+      normalizedSpecsKey: 'sony|wh1000xm5|anc',
+      categoryId: 'cat-audio',
+      description: 'Multi-microphone active noise cancellation, 30-hour battery life, multipoint Bluetooth 5.2, USB-C charging.',
+      images: ['/src/assets/images/prod_sony_headphones_1797525950526.jpg'],
+      specs: { Battery: '30 Hours', Driver: '30mm Carbon', Connectivity: 'Bluetooth 5.2', Weight: '250g' },
+      searchCount: 276,
+      viewCount: 745,
+      isApproved: true,
+      createdAt: d(19),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-kivu-coffee-250',
+      canonicalSlug: 'kivu-single-origin-bourbon-250g',
+      name: 'Kivu Roasters Single-Origin Rwanda Bourbon Coffee 250g',
+      brand: 'Kivu Roasters',
+      modelCode: 'KR-NYAM-250',
+      normalizedSpecsKey: 'kivu|bourbon|250g',
+      categoryId: 'cat-coffee',
+      description: 'Nyamasheke anaerobic natural Red Bourbon beans roasted in Rwanda.',
+      images: ['/src/assets/images/prod_rwanda_coffee_1797525950069.jpg'],
+      specs: { Weight: '250g', Origin: 'Nyamasheke, Rwanda', Roast: 'Medium', Varietal: 'Red Bourbon' },
+      searchCount: 215,
+      viewCount: 680,
+      isApproved: true,
+      createdAt: d(16),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-solar-station-1024',
+      canonicalSlug: 'ecoflow-delta-2-1024wh-power-station',
+      name: 'EcoFlow DELTA 2 Portable Solar Power Station 1024Wh',
+      brand: 'EcoFlow',
+      modelCode: 'EFD330-1024',
+      normalizedSpecsKey: 'ecoflow|delta2|1024wh',
+      categoryId: 'cat-energy',
+      description: '1024Wh LiFePO4 battery backup and solar inverter delivering 1800W AC output for Rwanda homes and offices.',
+      images: ['/src/assets/images/prod_solar_inverter_1797525950401.jpg'],
+      specs: { Capacity: '1024Wh LiFePO4', Output: '1800W AC', SolarInput: '500W Max', Warranty: '5 Years' },
+      searchCount: 365,
+      viewCount: 1120,
+      isApproved: true,
+      createdAt: d(15),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-starlink-kit-rw',
+      canonicalSlug: 'starlink-standard-kit-v4',
+      name: 'Starlink Standard Actuated Satellite Internet Kit V4',
+      brand: 'Starlink',
+      modelCode: 'SL-STD-V4',
+      normalizedSpecsKey: 'starlink|standard|v4',
+      categoryId: 'cat-appliances',
+      description: 'Low-latency satellite broadband hardware kit with Wi-Fi 6 dual-band router and IP67 dish.',
+      images: [],
+      specs: { Band: 'Wi-Fi 6 Dual Band', Rating: 'IP67 Dish', Power: '75W Typical', Coverage: 'Up to 297 m2' },
+      searchCount: 489,
+      viewCount: 1620,
+      isApproved: true,
+      createdAt: d(14),
+      updatedAt: d(1),
+    },
+    {
+      id: 'prd-logitech-mx3s',
+      canonicalSlug: 'logitech-mx-master-3s-mouse',
+      name: 'Logitech MX Master 3S Wireless Performance Mouse',
+      brand: 'Logitech',
+      modelCode: '910-006556',
+      normalizedSpecsKey: 'logitech|mx|master|3s',
+      categoryId: 'cat-audio',
+      description: '8000 DPI Darkfield sensor, quiet clicks, MagSpeed scroll wheel, USB-C rechargeable.',
+      images: [],
+      specs: { Sensor: '8000 DPI', Connectivity: 'Logi Bolt + Bluetooth', Battery: '70 Days', Color: 'Graphite' },
+      searchCount: 142,
+      viewCount: 390,
+      isApproved: true,
+      createdAt: d(10),
+      updatedAt: d(2),
+    },
+  ];
+
+  const listings: ProductListing[] = [
+    {
+      id: 'lst-1',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB Titanium Gray',
+      productUrl: 'https://kigaliheightstech.rw/products/s24-ultra-256',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 11,
+      currentPrice: 1580000,
+      originalPrice: 1690000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(20),
+    },
+    {
+      id: 'lst-2',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-partner-feed',
+      sellerName: 'Chic Mall Electronics Kigali',
+      sellerLocation: 'Kigali, Nyarugenge',
+      countryCode: 'RW',
+      rawTitle: 'Samsung S24 Ultra 256 GB Smartphone Dual SIM',
+      productUrl: 'https://chicmallelectronics.rw/s24-ultra-256gb',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 6,
+      currentPrice: 1645000,
+      originalPrice: 1720000,
+      currencyCode: 'RWF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(19),
+    },
+    {
+      id: 'lst-3',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-eac-nairobi',
+      sellerName: 'Nairobi Mobile Hub (EAC Cross-Border)',
+      sellerLocation: 'Nairobi, Westlands',
+      countryCode: 'KE',
+      rawTitle: 'Galaxy S24 Ultra 256GB Official Warranty',
+      productUrl: 'https://nairobimobilehub.co.ke/galaxy-s24-ultra-256',
+      condition: 'new',
+      availability: 'low_stock',
+      stockQuantity: 3,
+      currentPrice: 158500,
+      originalPrice: 168000,
+      currencyCode: 'KES',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(1),
+      createdAt: d(17),
+    },
+    {
+      id: 'lst-4',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-demo-outlier',
+      sellerName: 'Remera Express Gadgets',
+      sellerLocation: 'Kigali, Remera',
+      countryCode: 'RW',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB Sealed Box',
+      productUrl: 'https://remeraexpress.rw/s24-ultra-256',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 2,
+      currentPrice: 2290000,
+      originalPrice: null,
+      currencyCode: 'RWF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(1),
+      createdAt: d(12),
+    },
+    {
+      id: 'lst-5',
+      productId: 'prd-s24-ultra-512',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Samsung Galaxy S24 Ultra 512GB Titanium Black',
+      productUrl: 'https://kigaliheightstech.rw/products/s24-ultra-512',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 5,
+      currentPrice: 1840000,
+      originalPrice: 1920000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(18),
+    },
+    {
+      id: 'lst-6',
+      productId: 'prd-macbook-pro-14-m3',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Apple MacBook Pro 14 M3 16GB/512GB Space Black',
+      productUrl: 'https://kigaliheightstech.rw/products/mbp-14-m3',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 4,
+      currentPrice: 2450000,
+      originalPrice: 2620000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: true,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(20),
+    },
+    {
+      id: 'lst-7',
+      productId: 'prd-macbook-pro-14-m3',
+      marketplaceId: 'mkt-eac-kampala',
+      sellerName: 'Kampala Pro Workstations',
+      sellerLocation: 'Kampala, Nakasero',
+      countryCode: 'UG',
+      rawTitle: 'MacBook Pro 14 M3 16GB RAM 512GB SSD',
+      productUrl: 'https://kampalapro.ug/macbook-pro-14-m3',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 4,
+      currentPrice: 6950000,
+      originalPrice: null,
+      currencyCode: 'UGX',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(1),
+      createdAt: d(14),
+    },
+    {
+      id: 'lst-8',
+      productId: 'prd-sony-xm5',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Sony WH-1000XM5 Wireless ANC Black',
+      productUrl: 'https://kigaliheightstech.rw/products/sony-xm5',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 9,
+      currentPrice: 465000,
+      originalPrice: 510000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(19),
+    },
+    {
+      id: 'lst-9',
+      productId: 'prd-sony-xm5',
+      marketplaceId: 'mkt-demo-outlier',
+      sellerName: 'Kimironko Sound Studio',
+      sellerLocation: 'Kigali, Kimironko',
+      countryCode: 'RW',
+      rawTitle: 'Sony WH-1000XM5 Refurbished Certified',
+      productUrl: 'https://kimironkosound.rw/xm5-refurb',
+      condition: 'refurbished',
+      availability: 'low_stock',
+      stockQuantity: 2,
+      currentPrice: 385000,
+      originalPrice: 460000,
+      currencyCode: 'RWF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(1),
+      createdAt: d(11),
+    },
+    {
+      id: 'lst-10',
+      productId: 'prd-kivu-coffee-250',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-2',
+      sellerName: 'Kivu Roasters Direct',
+      sellerLocation: 'Rubavu & Kigali',
+      countryCode: 'RW',
+      rawTitle: 'Kivu Single-Origin Rwanda Bourbon 250g Whole Bean',
+      productUrl: 'https://kivuroasters.rw/shop/nyamasheke-250g',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 64,
+      currentPrice: 11500,
+      originalPrice: 13000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(16),
+    },
+    {
+      id: 'lst-11',
+      productId: 'prd-solar-station-1024',
+      marketplaceId: 'mkt-demo-outlier',
+      storeId: 'str-3',
+      sellerName: 'Nyamirambo Solar Hub',
+      sellerLocation: 'Kigali, Nyarugenge',
+      countryCode: 'RW',
+      rawTitle: 'EcoFlow DELTA 2 1024Wh Portable Power Station',
+      productUrl: 'https://nyamirambosolar.rw/delta-2-1024',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 7,
+      currentPrice: 1290000,
+      originalPrice: 1380000,
+      currencyCode: 'RWF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(15),
+    },
+    {
+      id: 'lst-12',
+      productId: 'prd-starlink-kit-rw',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Starlink Standard V4 Hardware Kit (Rwanda)',
+      productUrl: 'https://kigaliheightstech.rw/products/starlink-v4',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 14,
+      currentPrice: 585000,
+      originalPrice: 630000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(14),
+    },
+    {
+      id: 'lst-13',
+      productId: 'prd-logitech-mx3s',
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: 'str-1',
+      sellerName: 'Kigali Heights Tech',
+      sellerLocation: 'Kigali, Gasabo',
+      countryCode: 'RW',
+      rawTitle: 'Logitech MX Master 3S Graphite Wireless',
+      productUrl: 'https://kigaliheightstech.rw/products/mx-master-3s',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 12,
+      currentPrice: 138000,
+      originalPrice: 155000,
+      currencyCode: 'RWF',
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: 'internal_checkout',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: d(0),
+      createdAt: d(10),
+    },
+  ];
+
+  const makeHistory = (
+    id: string,
+    listingId: string,
+    productId: string,
+    prev: number | null,
+    next: number,
+    source: string,
+    recordedAt: string,
+  ): PriceHistoryEntry => ({
+    id,
+    listingId,
+    productId,
+    previousPrice: prev,
+    newPrice: next,
+    price: next,
+    originalCurrency: 'RWF',
+    currencyCode: 'RWF',
+    normalizedCurrency: 'RWF',
+    normalizedRwf: next,
+    source,
+    availabilityBefore: 'in_stock',
+    availabilityAfter: 'in_stock',
+    recordedAt,
+  });
+
+  const priceHistory: PriceHistoryEntry[] = [
+    makeHistory('ph-1', 'lst-1', 'prd-s24-ultra-256', null, 1710000, 'Kigali Heights Tech (Vendor Portal)', d(30)),
+    makeHistory('ph-2', 'lst-1', 'prd-s24-ultra-256', 1710000, 1690000, 'Kigali Heights Tech (Vendor Portal)', d(22)),
+    makeHistory('ph-3', 'lst-1', 'prd-s24-ultra-256', 1690000, 1650000, 'Kigali Heights Tech (Vendor Portal)', d(14)),
+    makeHistory('ph-4', 'lst-1', 'prd-s24-ultra-256', 1650000, 1615000, 'Kigali Heights Tech (Vendor Portal)', d(7)),
+    makeHistory('ph-5', 'lst-1', 'prd-s24-ultra-256', 1615000, 1580000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-6', 'lst-6', 'prd-macbook-pro-14-m3', null, 2650000, 'Kigali Heights Tech (Vendor Portal)', d(25)),
+    makeHistory('ph-7', 'lst-6', 'prd-macbook-pro-14-m3', 2650000, 2590000, 'Kigali Heights Tech (Vendor Portal)', d(15)),
+    makeHistory('ph-8', 'lst-6', 'prd-macbook-pro-14-m3', 2590000, 2510000, 'Kigali Heights Tech (Vendor Portal)', d(6)),
+    makeHistory('ph-9', 'lst-6', 'prd-macbook-pro-14-m3', 2510000, 2450000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-10', 'lst-8', 'prd-sony-xm5', null, 515000, 'Kigali Heights Tech (Vendor Portal)', d(20)),
+    makeHistory('ph-11', 'lst-8', 'prd-sony-xm5', 515000, 495000, 'Kigali Heights Tech (Vendor Portal)', d(10)),
+    makeHistory('ph-12', 'lst-8', 'prd-sony-xm5', 495000, 465000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-13', 'lst-11', 'prd-solar-station-1024', null, 1390000, 'Demo Catalog Baseline', d(20)),
+    makeHistory('ph-14', 'lst-11', 'prd-solar-station-1024', 1390000, 1340000, 'Demo Catalog Baseline', d(10)),
+    makeHistory('ph-15', 'lst-11', 'prd-solar-station-1024', 1340000, 1290000, 'Demo Catalog Baseline', d(0)),
+    makeHistory('ph-16', 'lst-12', 'prd-starlink-kit-rw', null, 630000, 'Kigali Heights Tech (Vendor Portal)', d(18)),
+    makeHistory('ph-17', 'lst-12', 'prd-starlink-kit-rw', 630000, 605000, 'Kigali Heights Tech (Vendor Portal)', d(8)),
+    makeHistory('ph-18', 'lst-12', 'prd-starlink-kit-rw', 605000, 585000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+  ];
+
+  const productMatches: ProductMatchRecord[] = [
+    {
+      id: 'mat-1',
+      canonicalProductId: 'prd-s24-ultra-256',
+      listingId: 'lst-2',
+      candidateTitle: 'Samsung S24 Ultra 256 GB Smartphone Dual SIM',
+      confidenceScore: 0.94,
+      matchMethod: 'deterministic_spec',
+      status: 'approved',
+      rationale: 'Brand (Samsung), model (S24 Ultra), and storage (256GB) match exactly.',
+      createdAt: d(10),
+    },
+    {
+      id: 'mat-2',
+      canonicalProductId: 'prd-s24-ultra-256',
+      listingId: 'lst-5',
+      candidateTitle: 'Samsung Galaxy S24 Ultra 512GB Titanium Black',
+      confidenceScore: 0.15,
+      matchMethod: 'deterministic_spec',
+      status: 'rejected',
+      rationale: 'Storage capacity mismatch (256GB vs 512GB) — kept in separate canonical product.',
+      createdAt: d(9),
+    },
+    {
+      id: 'mat-3',
+      canonicalProductId: 'prd-macbook-pro-14-m3',
+      listingId: 'lst-7',
+      candidateTitle: 'MacBook Pro 14 M3 16GB RAM 512GB SSD',
+      confidenceScore: 0.75,
+      matchMethod: 'deterministic_spec',
+      status: 'pending_review',
+      rationale: 'Cross-border EAC listing matches 14-inch M3 16GB/512GB specs; queued for admin verification.',
+      createdAt: d(2),
+    },
+  ];
+
+  const scanJobs: ScanJob[] = [
+    {
+      id: 'job-seed-1',
+      connectorId: 'con-partner-feed',
+      connectorName: 'Rwanda Authorized Partner JSON Feed',
+      status: 'completed',
+      triggerSource: 'scheduler',
+      attemptCount: 1,
+      maxAttempts: 3,
+      nextRetryAt: null,
+      timeoutMs: 15000,
+      cancelRequested: false,
+      productsDiscovered: 1,
+      productsUpdated: 1,
+      priceChangesDetected: 1,
+      stockChangesDetected: 0,
+      duplicatesSkipped: 0,
+      unavailableMarked: 0,
+      startedAt: d(1),
+      finishedAt: d(1),
+      logs: [
+        { id: 'log-1', scanJobId: 'job-seed-1', level: 'info', message: 'Verified authorized feed endpoint and rate limit budget (30 req/min).', createdAt: d(1) },
+        { id: 'log-2', scanJobId: 'job-seed-1', level: 'info', message: 'Recorded price history update on Samsung Galaxy S24 Ultra 256GB.', createdAt: d(1) },
+      ],
+    },
+    {
+      id: 'job-seed-2',
+      connectorId: 'con-kikuu',
+      connectorName: 'Kikuu Rwanda',
+      status: 'unavailable',
+      triggerSource: 'scheduler',
+      attemptCount: 1,
+      maxAttempts: 3,
+      nextRetryAt: null,
+      timeoutMs: 15000,
+      cancelRequested: false,
+      productsDiscovered: 0,
+      productsUpdated: 0,
+      priceChangesDetected: 0,
+      stockChangesDetected: 0,
+      duplicatesSkipped: 0,
+      unavailableMarked: 0,
+      startedAt: d(2),
+      finishedAt: d(2),
+      logs: [
+        { id: 'log-3', scanJobId: 'job-seed-2', level: 'warn', message: 'kikuu.com/robots.txt declares Disallow: / for automated agents; marked unavailable.', createdAt: d(2) },
+      ],
+    },
+  ];
+
+  return {
+    adminCredentialHash: null,
+    countries: core.countries,
+    currencies: core.currencies,
+    categories: core.categories,
+    users,
+    vendors,
+    stores,
+    products,
+    listings,
+    priceHistory,
+    productMatches,
+    connectors: core.connectors,
+    scanJobs,
+    favorites,
+    priceAlerts,
+    searches: [
+      { id: 'src-1', queryText: 'Starlink Rwanda', countryCode: 'RW', resultsCount: 1, searchedAt: d(1) },
+      { id: 'src-2', queryText: 'Galaxy S24 Ultra 256GB', countryCode: 'RW', resultsCount: 1, searchedAt: d(1) },
+      { id: 'src-3', queryText: 'EcoFlow DELTA 2', countryCode: 'RW', resultsCount: 1, searchedAt: d(0) },
+      { id: 'src-4', queryText: 'MacBook Pro M3', countryCode: 'RW', resultsCount: 1, searchedAt: d(0) },
+    ],
+    notifications,
+    subscriptionPlans: core.subscriptionPlans,
+    orders,
+    auditLogs: [
+      {
+        id: 'aud-1',
+        actorEmail: 'system@rwandamarkethub.rw',
+        action: 'INITIALIZE_CATALOG',
+        targetType: 'system',
+        targetId: 'bootstrap',
+        details: `Initialized Rwanda MarketHub preview catalog (${now}).`,
+        createdAt: d(30),
+      },
+    ],
+    settings: core.settings,
+  };
+}
+
+function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
+  const core = buildCoreReferenceData();
+  const coreConnById = new Map(core.connectors.map((c) => [c.id, c]));
+
+  db.connectors = (db.connectors || []).map((c) => {
+    const def = coreConnById.get(c.id);
+    return {
+      ...c,
+      authConfig: c.authConfig ?? def?.authConfig ?? { type: 'none', configured: false },
+      extractionConfig: c.extractionConfig ?? def?.extractionConfig ?? { format: 'json_feed' },
+      lastSuccessAt: c.lastSuccessAt ?? c.lastScanAt ?? null,
+      lastError: c.lastError ?? null,
+      consecutiveFailures: c.consecutiveFailures ?? 0,
+    };
+  });
+
+  db.priceHistory = (db.priceHistory || []).map((h) => ({
+    ...h,
+    previousPrice: h.previousPrice ?? null,
+    newPrice: h.newPrice ?? h.price,
+    originalCurrency: h.originalCurrency ?? h.currencyCode,
+    normalizedCurrency: h.normalizedCurrency ?? 'RWF',
+    source: h.source ?? 'Recorded catalog snapshot',
+  }));
+
+  db.scanJobs = (db.scanJobs || []).map((j) => ({
+    ...j,
+    triggerSource: j.triggerSource ?? 'manual',
+    attemptCount: j.attemptCount ?? 1,
+    maxAttempts: j.maxAttempts ?? 3,
+    nextRetryAt: j.nextRetryAt ?? null,
+    timeoutMs: j.timeoutMs ?? 15000,
+    cancelRequested: Boolean(j.cancelRequested),
+    stockChangesDetected: j.stockChangesDetected ?? 0,
+    duplicatesSkipped: j.duplicatesSkipped ?? 0,
+  }));
+
+  return db;
+}
+
+export class DevPreviewRepository implements MarketHubRepository {
+  readonly mode = 'dev_preview' as const;
+  private cachedDb: MarketHubDatabase | null = null;
+
+  private getDb(): MarketHubDatabase {
+    if (this.cachedDb) return this.cachedDb;
+    try {
+      if (fs.existsSync(DB_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')) as MarketHubDatabase;
+        this.cachedDb = hydrateLegacyDb(parsed);
+        return this.cachedDb;
+      }
+    } catch (err) {
+      console.error('[DevPreviewRepository] Failed to read JSON store, re-initializing:', err);
+    }
+    this.cachedDb = buildDevPreviewDatabase();
+    this.saveDb(this.cachedDb);
+    return this.cachedDb;
+  }
+
+  private saveDb(db: MarketHubDatabase): void {
+    this.cachedDb = db;
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = path.resolve(DATA_DIR, 'markethub-db.tmp.json');
+    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+  }
+
+  private addAudit(db: MarketHubDatabase, actorEmail: string, action: string, targetType: string, targetId: string, details: string) {
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      actorEmail,
+      action,
+      targetType,
+      targetId,
+      details,
+      createdAt: new Date().toISOString(),
+    });
+    if (db.auditLogs.length > 500) db.auditLogs = db.auditLogs.slice(0, 500);
+  }
+
+  async healthCheck() {
+    this.getDb();
+    return { ok: true, mode: this.mode, latencyMs: 1 };
+  }
+
+  async getBootstrapData(): Promise<BootstrapPayload> {
+    const db = this.getDb();
+    return {
+      countries: db.countries,
+      currencies: db.currencies,
+      categories: db.categories,
+      products: db.products.filter((p) => p.isApproved),
+      listings: db.listings.filter((l) => l.isApproved),
+      stores: db.stores.filter((s) => s.isActive),
+      vendors: db.vendors
+        .filter((v) => v.verificationStatus === 'approved')
+        .map((v) => ({
+          id: v.id,
+          businessName: v.businessName,
+          city: v.city,
+          countryCode: v.countryCode,
+          verificationStatus: v.verificationStatus,
+          internalCheckoutEnabled: v.internalCheckoutEnabled,
+        })),
+      connectors: db.connectors,
+      subscriptionPlans: db.subscriptionPlans,
+      settings: db.settings,
+    };
+  }
+
+  async searchProducts(query: ProductSearchQuery): Promise<ProductSearchResultItem[]> {
+    const db = this.getDb();
+    const q = (query.q ?? '').trim().toLowerCase();
+    const brand = (query.brand ?? '').trim().toLowerCase();
+    const seller = (query.seller ?? '').trim().toLowerCase();
+    const categoryObj = query.categorySlug ? db.categories.find((c) => c.slug === query.categorySlug) : null;
+
+    const results = db.products
+      .filter((p) => p.isApproved)
+      .map((product) => {
+        const productListings = db.listings.filter((l) => {
+          if (!l.isApproved || l.productId !== product.id) return false;
+          if (query.country && l.countryCode !== query.country) return false;
+          if (query.condition && l.condition !== query.condition) return false;
+          if (query.availability && l.availability !== query.availability) return false;
+          if (seller && !l.sellerName.toLowerCase().includes(seller)) return false;
+          return true;
+        });
+        const analytics = computePriceAnalytics(productListings, query.currency, db.currencies);
+        return { product, listings: productListings, analytics };
+      })
+      .filter(({ product, listings, analytics }) => {
+        if (categoryObj && product.categoryId !== categoryObj.id) return false;
+        if (brand && product.brand.toLowerCase() !== brand) return false;
+        if (q) {
+          const haystack = `${product.name} ${product.brand} ${product.modelCode} ${product.description}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        if ((query.country || query.condition || query.availability || seller) && listings.length === 0) return false;
+        if (query.minPrice != null && Number.isFinite(query.minPrice) && (analytics.cheapestPrice === null || analytics.cheapestPrice < query.minPrice)) {
+          return false;
+        }
+        if (query.maxPrice != null && Number.isFinite(query.maxPrice) && (analytics.cheapestPrice === null || analytics.cheapestPrice > query.maxPrice)) {
+          return false;
+        }
+        return true;
+      });
+
+    if (q.length >= 2) {
+      db.searches.unshift({
+        id: `src-${Date.now()}`,
+        queryText: q,
+        countryCode: (query.country || 'RW') as CountryCode,
+        resultsCount: results.length,
+        searchedAt: new Date().toISOString(),
+      });
+      if (db.searches.length > 200) db.searches = db.searches.slice(0, 200);
+      for (const item of results.slice(0, 5)) item.product.searchCount += 1;
+      this.saveDb(db);
+    }
+
+    results.sort((a, b) => {
+      if (query.sort === 'lowest_price') return (a.analytics.cheapestPrice ?? Number.MAX_SAFE_INTEGER) - (b.analytics.cheapestPrice ?? Number.MAX_SAFE_INTEGER);
+      if (query.sort === 'highest_price') return (b.analytics.cheapestPrice ?? 0) - (a.analytics.cheapestPrice ?? 0);
+      if (query.sort === 'newest') return b.product.createdAt.localeCompare(a.product.createdAt);
+      return b.product.searchCount - a.product.searchCount;
+    });
+
+    return results;
+  }
+
+  async getProductDetail(idOrSlug: string, currency: CurrencyCode): Promise<ProductDetailResult | null> {
+    const db = this.getDb();
+    const product = db.products.find((p) => p.id === idOrSlug || p.canonicalSlug === idOrSlug);
+    if (!product) return null;
+
+    product.viewCount += 1;
+    this.saveDb(db);
+
+    const listings = db.listings.filter((l) => l.productId === product.id && l.isApproved);
+    const analytics = computePriceAnalytics(listings, currency, db.currencies);
+    const history = db.priceHistory
+      .filter((h) => h.productId === product.id)
+      .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+    const category = db.categories.find((c) => c.id === product.categoryId);
+    return { product, category, listings, analytics, history };
+  }
+
+  async getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult> {
+    const db = this.getDb();
+    const approvedProducts = db.products.filter((p) => p.isApproved);
+    const productSummaries = approvedProducts.map((p) => {
+      const pListings = db.listings.filter(
+        (l) => l.productId === p.id && l.isApproved && (!country || l.countryCode === country),
+      );
+      const analytics = computePriceAnalytics(pListings, currency, db.currencies);
+      const history = db.priceHistory
+        .filter((h) => h.productId === p.id)
+        .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+      let priceChangePercent = 0;
+      if (history.length >= 2) {
+        const oldest = history[0].normalizedRwf;
+        const newest = history[history.length - 1].normalizedRwf;
+        if (oldest > 0) priceChangePercent = Number((((newest - oldest) / oldest) * 100).toFixed(1));
+      }
+      return { product: p, sellerCount: pListings.length, analytics, priceChangePercent };
+    });
+
+    const categoryDistribution = db.categories.map((cat) => {
+      const count = approvedProducts.filter((p) => p.categoryId === cat.id).length;
+      const listingsCount = db.listings.filter((l) => {
+        const prod = approvedProducts.find((p) => p.id === l.productId);
+        return prod?.categoryId === cat.id && (!country || l.countryCode === country);
+      }).length;
+      return { category: cat.name, slug: cat.slug, products: count, listings: listingsCount };
+    });
+
+    return {
+      mostSearched: [...productSummaries].sort((a, b) => b.product.searchCount - a.product.searchCount).slice(0, 6),
+      decreasingPrices: [...productSummaries].filter((s) => s.priceChangePercent < 0).sort((a, b) => a.priceChangePercent - b.priceChangePercent),
+      increasingPrices: [...productSummaries].filter((s) => s.priceChangePercent > 0).sort((a, b) => b.priceChangePercent - a.priceChangePercent),
+      highCompetition: [...productSummaries].filter((s) => s.sellerCount >= 2).sort((a, b) => b.sellerCount - a.sellerCount),
+      limitedAvailability: productSummaries.filter((s) => s.sellerCount === 1),
+      newlyDiscovered: [...productSummaries].sort((a, b) => b.product.createdAt.localeCompare(a.product.createdAt)).slice(0, 5),
+      categoryDistribution,
+      recentSearches: db.searches.slice(0, 10),
+      totals: {
+        products: approvedProducts.length,
+        listings: db.listings.filter((l) => l.isApproved && (!country || l.countryCode === country)).length,
+        activeConnectors: db.connectors.filter((c) => c.status === 'active').length,
+        totalSearches: approvedProducts.reduce((acc, p) => acc + p.searchCount, 0),
+      },
+    };
+  }
+
+  async getAdminCredentialHash(): Promise<string | null> {
+    return this.getDb().adminCredentialHash;
+  }
+
+  async claimSuperAdmin(input: { email: string; passwordHash: string; fullName: string }): Promise<UserAccount> {
+    const db = this.getDb();
+    if (db.adminCredentialHash) throw new Error('Super Admin access has already been claimed.');
+    db.adminCredentialHash = input.passwordHash;
+    let adminUser = db.users.find((u) => u.role === 'super_admin');
+    if (!adminUser) {
+      adminUser = {
+        id: 'usr-super-admin',
+        email: input.email,
+        passwordHash: input.passwordHash,
+        fullName: input.fullName,
+        role: 'super_admin',
+        countryCode: 'RW',
+        preferredCurrency: 'RWF',
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      };
+      db.users.unshift(adminUser);
+    } else {
+      adminUser.email = input.email;
+      adminUser.passwordHash = input.passwordHash;
+      adminUser.fullName = input.fullName;
+    }
+    this.addAudit(db, input.email, 'CLAIM_SUPER_ADMIN', 'user', adminUser.id, 'First-run Super Admin access claimed.');
+    this.saveDb(db);
+    return adminUser;
+  }
+
+  async ensureEnvAdminUser(email: string, passwordHash: string): Promise<UserAccount> {
+    const db = this.getDb();
+    let adminUser = db.users.find((u) => u.role === 'super_admin');
+    if (!adminUser) {
+      adminUser = {
+        id: 'usr-super-admin',
+        email,
+        passwordHash,
+        fullName: 'Platform Super Admin',
+        role: 'super_admin',
+        countryCode: 'RW',
+        preferredCurrency: 'RWF',
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      };
+      db.users.unshift(adminUser);
+      this.saveDb(db);
+    }
+    return adminUser;
+  }
+
+  async getUserByEmail(email: string) {
+    return this.getDb().users.find((u) => u.email.toLowerCase() === email.toLowerCase()) ?? null;
+  }
+
+  async getUserById(userId: string) {
+    return this.getDb().users.find((u) => u.id === userId) ?? null;
+  }
+
+  async createUser(input: {
+    email: string;
+    passwordHash: string;
+    fullName: string;
+    role: UserRole;
+    countryCode: CountryCode;
+  }): Promise<UserAccount> {
+    const db = this.getDb();
+    const user: UserAccount = {
+      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      email: input.email.toLowerCase(),
+      passwordHash: input.passwordHash,
+      fullName: input.fullName,
+      role: input.role,
+      countryCode: input.countryCode,
+      preferredCurrency: 'RWF',
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    };
+    db.users.push(user);
+    this.saveDb(db);
+    return user;
+  }
+
+  async getUserProfileData(userId: string) {
+    const db = this.getDb();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return null;
+    const vendor = db.vendors.find((v) => v.ownerUserId === user.id) ?? null;
+    const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) ?? null : null;
+    return {
+      user,
+      favorites: db.favorites.filter((f) => f.userId === user.id),
+      priceAlerts: db.priceAlerts.filter((a) => a.userId === user.id),
+      notifications: db.notifications.filter((n) => n.userId === user.id),
+      orders: db.orders.filter((o) => o.customerUserId === user.id),
+      vendor,
+      store,
+      vendorOrders: vendor ? db.orders.filter((o) => o.vendorId === vendor.id) : [],
+    };
+  }
+
+  async toggleFavorite(userId: string, productId: string) {
+    const db = this.getDb();
+    if (!db.products.some((p) => p.id === productId)) throw new Error('Product not found.');
+    const existingIdx = db.favorites.findIndex((f) => f.userId === userId && f.productId === productId);
+    let saved = false;
+    if (existingIdx >= 0) {
+      db.favorites.splice(existingIdx, 1);
+    } else {
+      db.favorites.unshift({
+        id: `fav-${Date.now()}`,
+        userId,
+        productId,
+        createdAt: new Date().toISOString(),
+      });
+      saved = true;
+    }
+    this.saveDb(db);
+    return { saved, favorites: db.favorites.filter((f) => f.userId === userId) };
+  }
+
+  async createPriceAlert(userId: string, productId: string, targetPrice: number, currencyCode: CurrencyCode) {
+    const db = this.getDb();
+    if (!db.products.some((p) => p.id === productId)) throw new Error('Product not found.');
+    const alert = {
+      id: `alt-${Date.now()}`,
+      userId,
+      productId,
+      targetPrice,
+      currencyCode,
+      isActive: true,
+      lastTriggeredAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    db.priceAlerts.unshift(alert);
+    this.saveDb(db);
+    return { alert, priceAlerts: db.priceAlerts.filter((a) => a.userId === userId) };
+  }
+
+  async deletePriceAlert(userId: string, alertId: string): Promise<boolean> {
+    const db = this.getDb();
+    const idx = db.priceAlerts.findIndex((a) => a.id === alertId && a.userId === userId);
+    if (idx === -1) return false;
+    db.priceAlerts.splice(idx, 1);
+    this.saveDb(db);
+    return true;
+  }
+
+  async markNotificationsRead(userId: string): Promise<void> {
+    const db = this.getDb();
+    for (const n of db.notifications) if (n.userId === userId) n.isRead = true;
+    this.saveDb(db);
+  }
+
+  async createOrder(input: {
+    customerUserId: string;
+    items: { listingId: string; quantity: number }[];
+    shippingAddress: string;
+    paymentProvider: string;
+  }): Promise<OrderRecord> {
+    const db = this.getDb();
+    if (!db.settings.internalCheckoutEnabled) throw new Error('Internal marketplace checkout is currently disabled.');
+
+    const orderItems: OrderRecord['items'] = [];
+    let subtotalRwf = 0;
+    let primaryVendorId = '';
+
+    for (const entry of input.items) {
+      const listing = db.listings.find((l) => l.id === entry.listingId && l.isApproved);
+      if (!listing) throw new Error(`Listing ${entry.listingId} not found.`);
+      if (listing.purchaseChannel !== 'internal_checkout') {
+        throw new Error(`Listing "${listing.rawTitle}" is an external seller listing.`);
+      }
+      if (!Number.isInteger(entry.quantity) || entry.quantity < 1 || entry.quantity > 50) {
+        throw new Error('Invalid item quantity.');
+      }
+      const store = db.stores.find((s) => s.id === listing.storeId);
+      if (store && !primaryVendorId) primaryVendorId = store.vendorId;
+      const unitPriceRwf = convertCurrency(listing.currentPrice, listing.currencyCode, 'RWF', db.currencies);
+      const lineTotal = unitPriceRwf * entry.quantity;
+      subtotalRwf += lineTotal;
+      const prod = db.products.find((p) => p.id === listing.productId);
+      orderItems.push({
+        listingId: listing.id,
+        productName: prod?.name ?? listing.rawTitle,
+        quantity: entry.quantity,
+        unitPrice: unitPriceRwf,
+        lineTotal,
+      });
+    }
+
+    const vendor = db.vendors.find((v) => v.id === primaryVendorId);
+    const plan = db.subscriptionPlans.find((p) => p.id === vendor?.subscriptionPlanId);
+    const rate = plan?.commissionRatePercent ?? db.settings.defaultCommissionPercent;
+    const commissionAmount = Math.round((subtotalRwf * rate) / 100);
+
+    const newOrder: OrderRecord = {
+      id: `ord-${Date.now()}`,
+      orderNumber: `RMH-${new Date().getFullYear()}-${String(db.orders.length + 1001)}`,
+      customerUserId: input.customerUserId,
+      vendorId: primaryVendorId || 'vnd-1',
+      status: 'pending',
+      subtotalAmount: subtotalRwf,
+      commissionAmount,
+      totalAmount: subtotalRwf,
+      currencyCode: 'RWF',
+      shippingAddress: input.shippingAddress,
+      paymentProvider: input.paymentProvider,
+      items: orderItems,
+      createdAt: new Date().toISOString(),
+    };
+    db.orders.unshift(newOrder);
+    db.notifications.unshift({
+      id: `ntf-${Date.now()}`,
+      userId: input.customerUserId,
+      title: `Order ${newOrder.orderNumber} Recorded`,
+      body: `Total ${subtotalRwf.toLocaleString()} RWF via ${input.paymentProvider}.`,
+      notificationType: 'order_update',
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.saveDb(db);
+    return newOrder;
+  }
+
+  async reportListing(listingId: string, actorEmail: string, reason: string): Promise<boolean> {
+    const db = this.getDb();
+    const listing = db.listings.find((l) => l.id === listingId);
+    if (!listing) return false;
+    listing.isReported = true;
+    listing.reportReason = reason;
+    this.addAudit(db, actorEmail, 'REPORT_LISTING', 'listing', listing.id, reason);
+    this.saveDb(db);
+    return true;
+  }
+
+  async upsertVendorStore(input: {
+    ownerUserId: string;
+    ownerEmail: string;
+    businessName: string;
+    storeName: string;
+    registrationNumber: string;
+    contactPhone: string;
+    city: string;
+    countryCode: CountryCode;
+    description: string;
+    websiteUrl: string;
+  }) {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    let vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
+    if (!vendor) {
+      vendor = {
+        id: `vnd-${Date.now()}`,
+        ownerUserId: input.ownerUserId,
+        businessName: input.businessName,
+        registrationNumber: input.registrationNumber || 'PENDING-RDB',
+        contactEmail: input.ownerEmail,
+        contactPhone: input.contactPhone,
+        countryCode: input.countryCode,
+        city: input.city,
+        verificationStatus: 'pending',
+        internalCheckoutEnabled: false,
+        subscriptionPlanId: 'plan-starter',
+        createdAt: now,
+      };
+      db.vendors.unshift(vendor);
+    } else {
+      vendor.businessName = input.businessName;
+      vendor.registrationNumber = input.registrationNumber || vendor.registrationNumber;
+      vendor.contactPhone = input.contactPhone || vendor.contactPhone;
+      vendor.city = input.city;
+      vendor.countryCode = input.countryCode;
+    }
+
+    let store = db.stores.find((s) => s.vendorId === vendor!.id);
+    if (!store) {
+      store = {
+        id: `str-${Date.now()}`,
+        vendorId: vendor.id,
+        name: input.storeName,
+        slug: `${input.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
+        description: input.description,
+        websiteUrl: input.websiteUrl,
+        locationLabel: `${input.city}, ${input.countryCode}`,
+        countryCode: input.countryCode,
+        isActive: true,
+        createdAt: now,
+      };
+      db.stores.unshift(store);
+    } else {
+      store.name = input.storeName;
+      store.description = input.description;
+      store.websiteUrl = input.websiteUrl;
+      store.locationLabel = `${input.city}, ${input.countryCode}`;
+      store.countryCode = input.countryCode;
+    }
+    this.saveDb(db);
+    return { vendor, store };
+  }
+
+  async createVendorProduct(input: {
+    ownerUserId: string;
+    ownerEmail: string;
+    name: string;
+    brand: string;
+    modelCode?: string;
+    categoryId: string;
+    description: string;
+    price: number;
+    currencyCode: CurrencyCode;
+    condition: 'new' | 'refurbished' | 'used';
+    stockQuantity: number;
+    productUrl: string;
+  }) {
+    const db = this.getDb();
+    const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
+    const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
+    const now = new Date().toISOString();
+
+    let bestUncertain: { product: Product; score: ReturnType<typeof computeProductMatchScore> } | null = null;
+    let product = db.products.find((p) => {
+      const m = computeProductMatchScore(p.name, input.name);
+      if (m.compatible && !m.shouldGroup && m.needsHumanReview && !bestUncertain) {
+        bestUncertain = { product: p, score: m };
+      }
+      return m.compatible && m.shouldGroup;
+    });
+
+    if (!product) {
+      product = {
+        id: `prd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        canonicalSlug: `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
+        name: input.name,
+        brand: normalizeBrandName(input.brand, input.name) || input.brand,
+        modelCode: input.modelCode || 'VENDOR-SKU',
+        normalizedSpecsKey: input.name.toLowerCase(),
+        categoryId: input.categoryId,
+        description: input.description,
+        images: [],
+        specs: { Brand: input.brand, Condition: input.condition },
+        searchCount: 1,
+        viewCount: 1,
+        isApproved: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.products.unshift(product);
+    }
+
+    const listing: ProductListing = {
+      id: `lst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      productId: product.id,
+      marketplaceId: 'mkt-vendor-portal',
+      storeId: store?.id,
+      sellerName: store?.name ?? vendor?.businessName ?? input.ownerEmail,
+      sellerLocation: store?.locationLabel ?? 'Kigali, Rwanda',
+      countryCode: vendor?.countryCode ?? 'RW',
+      rawTitle: input.name,
+      productUrl: input.productUrl,
+      condition: input.condition,
+      availability: input.stockQuantity > 0 ? (input.stockQuantity <= 3 ? 'low_stock' : 'in_stock') : 'out_of_stock',
+      stockQuantity: Math.max(0, Math.floor(input.stockQuantity)),
+      currentPrice: input.price,
+      originalPrice: null,
+      currencyCode: input.currencyCode,
+      dataProvenance: 'verified_vendor',
+      purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastScannedAt: now,
+      createdAt: now,
+    };
+    db.listings.unshift(listing);
+    db.priceHistory.push({
+      id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      listingId: listing.id,
+      productId: product.id,
+      previousPrice: null,
+      newPrice: input.price,
+      price: input.price,
+      originalCurrency: input.currencyCode,
+      currencyCode: input.currencyCode,
+      normalizedCurrency: 'RWF',
+      normalizedRwf: convertCurrency(input.price, input.currencyCode, 'RWF', db.currencies),
+      source: `${listing.sellerName} (Vendor Portal)`,
+      availabilityBefore: null,
+      availabilityAfter: listing.availability,
+      recordedAt: now,
+    });
+
+    let matchQueued = false;
+    if (bestUncertain && (bestUncertain as { product: Product; score: ReturnType<typeof computeProductMatchScore> }).product.id !== product.id) {
+      const uncertain = bestUncertain as { product: Product; score: ReturnType<typeof computeProductMatchScore> };
+      db.productMatches.unshift({
+        id: `mat-${Date.now()}`,
+        canonicalProductId: uncertain.product.id,
+        listingId: listing.id,
+        candidateTitle: input.name,
+        confidenceScore: uncertain.score.confidence,
+        imageSimilarity: uncertain.score.imageSimilarity,
+        matchMethod: 'deterministic_spec',
+        status: 'pending_review',
+        rationale: `Moderate confidence (${Math.round(uncertain.score.confidence * 100)}%) vs "${uncertain.product.name}"; queued for human review.`,
+        createdAt: now,
+      });
+      matchQueued = true;
+    }
+
+    this.saveDb(db);
+    return { product, listing, matchQueued };
+  }
+
+  async importVendorCsv(input: { ownerUserId: string; ownerEmail: string; csvText: string }) {
+    const db = this.getDb();
+    const parsed = parseCsvListings(input.csvText);
+    if (parsed.rows.length === 0) {
+      throw new Error(parsed.errors[0] || 'No valid rows found in CSV.');
+    }
+
+    const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
+    const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
+    const sellerName = store?.name ?? vendor?.businessName ?? input.ownerEmail;
+    const now = new Date().toISOString();
+    let importedCount = 0;
+    let duplicatesSkipped = 0;
+
+    for (const row of parsed.rows) {
+      const dup = detectDuplicateListing(
+        {
+          marketplaceId: 'mkt-vendor-portal',
+          productUrl: row.productUrl,
+          sellerName,
+          rawTitle: row.title,
+        },
+        db.listings,
+      );
+      if (dup) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+
+      let product = db.products.find((p) => {
+        const m = computeProductMatchScore(p.name, row.title);
+        return m.compatible && m.shouldGroup;
+      });
+      if (!product) {
+        const cat = db.categories.find((c) => c.slug === row.categorySlug) ?? db.categories[0];
+        product = {
+          id: `prd-${Date.now()}-${importedCount}`,
+          canonicalSlug: `${row.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
+          name: row.title,
+          brand: normalizeBrandName(row.brand, row.title) || row.brand,
+          modelCode: `CSV-${importedCount + 1}`,
+          normalizedSpecsKey: row.title.toLowerCase(),
+          categoryId: cat.id,
+          description: row.description,
+          images: [],
+          specs: { Brand: row.brand, Import: 'CSV Feed' },
+          searchCount: 1,
+          viewCount: 1,
+          isApproved: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.products.unshift(product);
+      }
+
+      const listingId = `lst-${Date.now()}-${importedCount}`;
+      const availability: AvailabilityStatus = row.stockQuantity > 0 ? 'in_stock' : 'out_of_stock';
+      db.listings.unshift({
+        id: listingId,
+        productId: product.id,
+        marketplaceId: 'mkt-vendor-portal',
+        storeId: store?.id,
+        sellerName,
+        sellerLocation: store?.locationLabel ?? 'Kigali, Rwanda',
+        countryCode: vendor?.countryCode ?? 'RW',
+        rawTitle: row.title,
+        productUrl: row.productUrl,
+        condition: row.condition,
+        availability,
+        stockQuantity: row.stockQuantity,
+        currentPrice: row.price,
+        originalPrice: null,
+        currencyCode: row.currencyCode,
+        dataProvenance: 'verified_vendor',
+        purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
+        isSponsored: false,
+        isApproved: true,
+        lastScannedAt: now,
+        createdAt: now,
+      });
+      db.priceHistory.push({
+        id: `ph-${Date.now()}-${importedCount}`,
+        listingId,
+        productId: product.id,
+        previousPrice: null,
+        newPrice: row.price,
+        price: row.price,
+        originalCurrency: row.currencyCode,
+        currencyCode: row.currencyCode,
+        normalizedCurrency: 'RWF',
+        normalizedRwf: convertCurrency(row.price, row.currencyCode, 'RWF', db.currencies),
+        source: `${sellerName} (CSV Import)`,
+        availabilityBefore: null,
+        availabilityAfter: availability,
+        recordedAt: now,
+      });
+      importedCount += 1;
+    }
+
+    this.saveDb(db);
+    return { importedCount, duplicatesSkipped, errors: parsed.errors };
+  }
+
+  async updateVendorListing(input: {
+    listingId: string;
+    actorUserId: string;
+    isAdmin: boolean;
+    currentPrice?: number;
+    stockQuantity?: number;
+  }): Promise<ProductListing> {
+    const db = this.getDb();
+    const listing = db.listings.find((l) => l.id === input.listingId);
+    if (!listing) throw new Error('Listing not found.');
+
+    if (!input.isAdmin) {
+      const vendor = db.vendors.find((v) => v.ownerUserId === input.actorUserId);
+      const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : null;
+      if (!store || listing.storeId !== store.id) {
+        throw new Error('FORBIDDEN: You can only modify your own store listings.');
+      }
+    }
+
+    const now = new Date().toISOString();
+    const prevAvailability = listing.availability;
+    const prevPrice = listing.currentPrice;
+    let nextAvailability = listing.availability;
+
+    if (input.stockQuantity !== undefined) {
+      const qty = Math.max(0, Math.floor(input.stockQuantity));
+      listing.stockQuantity = qty;
+      nextAvailability = qty === 0 ? 'out_of_stock' : qty <= 3 ? 'low_stock' : 'in_stock';
+      listing.availability = nextAvailability;
+    }
+
+    const priceChanged = input.currentPrice !== undefined && input.currentPrice !== prevPrice;
+    const availChanged = nextAvailability !== prevAvailability;
+
+    if (priceChanged || availChanged) {
+      const nextPrice = input.currentPrice ?? prevPrice;
+      if (priceChanged) {
+        listing.originalPrice = prevPrice;
+        listing.currentPrice = nextPrice;
+      }
+      db.priceHistory.push({
+        id: `ph-${Date.now()}`,
+        listingId: listing.id,
+        productId: listing.productId,
+        previousPrice: prevPrice,
+        newPrice: nextPrice,
+        price: nextPrice,
+        originalCurrency: listing.currencyCode,
+        currencyCode: listing.currencyCode,
+        normalizedCurrency: 'RWF',
+        normalizedRwf: convertCurrency(nextPrice, listing.currencyCode, 'RWF', db.currencies),
+        source: `${listing.sellerName} (Vendor Update)`,
+        availabilityBefore: prevAvailability,
+        availabilityAfter: nextAvailability,
+        recordedAt: now,
+      });
+
+      if (priceChanged) {
+        for (const alert of db.priceAlerts) {
+          if (alert.isActive && alert.productId === listing.productId) {
+            const converted = convertCurrency(nextPrice, listing.currencyCode, alert.currencyCode, db.currencies);
+            if (converted <= alert.targetPrice) {
+              alert.lastTriggeredAt = now;
+              db.notifications.unshift({
+                id: `ntf-${Date.now()}`,
+                userId: alert.userId,
+                title: `Price Drop Alert: ${listing.rawTitle}`,
+                body: `${listing.sellerName} lowered price to ${nextPrice.toLocaleString()} ${listing.currencyCode}.`,
+                notificationType: 'price_drop',
+                isRead: false,
+                createdAt: now,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    listing.lastScannedAt = now;
+    this.saveDb(db);
+    return listing;
+  }
+
+  async listConnectors() {
+    return this.getDb().connectors;
+  }
+
+  async getConnector(connectorId: string) {
+    return this.getDb().connectors.find((c) => c.id === connectorId) ?? null;
+  }
+
+  async createConnector(input: Parameters<MarketHubRepository['createConnector']>[0]): Promise<MarketplaceConnector> {
+    const db = this.getDb();
+    const connector: MarketplaceConnector = {
+      id: `con-${Date.now()}`,
+      slug: input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name: input.name,
+      baseUrl: input.baseUrl,
+      endpointUrl: input.endpointUrl,
+      countryCode: input.countryCode,
+      accessMode: input.accessMode,
+      status: input.endpointUrl ? 'paused' : 'unavailable',
+      statusNote: input.endpointUrl
+        ? 'Configured by administrator. Ready for authorized connector test.'
+        : 'Awaiting authorized feed or API endpoint.',
+      robotsTxtRespected: true,
+      scanIntervalMinutes: input.scanIntervalMinutes ?? 1440,
+      maxProductsPerScan: input.maxProductsPerScan ?? 100,
+      maxRequestsPerMinute: input.maxRequestsPerMinute ?? 10,
+      autoRetry: true,
+      isEnabled: Boolean(input.endpointUrl),
+      authConfig: input.authConfig ?? { type: 'none', configured: !input.endpointUrl ? false : true },
+      extractionConfig: input.extractionConfig ?? { format: 'json_feed' },
+      lastScanAt: null,
+      lastSuccessAt: null,
+      lastError: null,
+      consecutiveFailures: 0,
+    };
+    db.connectors.push(connector);
+    this.addAudit(db, input.actorEmail, 'ADD_CONNECTOR', 'connector', connector.id, `Added marketplace connector "${input.name}".`);
+    this.saveDb(db);
+    return connector;
+  }
+
+  async updateConnector(connectorId: string, actorEmail: string, patch: Parameters<MarketHubRepository['updateConnector']>[2]) {
+    const db = this.getDb();
+    const connector = db.connectors.find((c) => c.id === connectorId);
+    if (!connector) return null;
+    if (patch.endpointUrl !== undefined && connector.slug !== 'rwanda-partner-feed') {
+      connector.endpointUrl = patch.endpointUrl;
+    }
+    if (typeof patch.isEnabled === 'boolean') connector.isEnabled = patch.isEnabled;
+    if (patch.scanIntervalMinutes !== undefined) connector.scanIntervalMinutes = patch.scanIntervalMinutes;
+    if (patch.maxProductsPerScan !== undefined) connector.maxProductsPerScan = patch.maxProductsPerScan;
+    if (patch.maxRequestsPerMinute !== undefined) connector.maxRequestsPerMinute = patch.maxRequestsPerMinute;
+    if (patch.authConfig) connector.authConfig = patch.authConfig;
+    if (patch.extractionConfig) connector.extractionConfig = patch.extractionConfig;
+    this.addAudit(db, actorEmail, 'UPDATE_CONNECTOR', 'connector', connector.id, `Updated connector "${connector.name}".`);
+    this.saveDb(db);
+    return connector;
+  }
+
+  async createScanJob(input: Parameters<MarketHubRepository['createScanJob']>[0]): Promise<ScanJob> {
+    const db = this.getDb();
+    const job: ScanJob = {
+      id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      connectorId: input.connectorId,
+      connectorName: input.connectorName,
+      status: 'queued',
+      triggerSource: input.triggerSource,
+      attemptCount: 0,
+      maxAttempts: input.maxAttempts,
+      nextRetryAt: null,
+      timeoutMs: input.timeoutMs,
+      cancelRequested: false,
+      productsDiscovered: 0,
+      productsUpdated: 0,
+      priceChangesDetected: 0,
+      stockChangesDetected: 0,
+      duplicatesSkipped: 0,
+      unavailableMarked: 0,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      logs: [],
+    };
+    db.scanJobs.unshift(job);
+    if (db.scanJobs.length > 100) db.scanJobs = db.scanJobs.slice(0, 100);
+    this.saveDb(db);
+    return job;
+  }
+
+  async getScanJob(jobId: string) {
+    return this.getDb().scanJobs.find((j) => j.id === jobId) ?? null;
+  }
+
+  async listDueScanJobs() {
+    const now = Date.now();
+    return this.getDb().scanJobs.filter(
+      (j) => j.status === 'queued' && (!j.nextRetryAt || new Date(j.nextRetryAt).getTime() <= now),
+    );
+  }
+
+  async claimQueuedScanJob(jobId: string) {
+    const db = this.getDb();
+    const job = db.scanJobs.find((j) => j.id === jobId && j.status === 'queued');
+    if (!job) return null;
+    job.status = 'running';
+    job.attemptCount += 1;
+    job.startedAt = new Date().toISOString();
+    this.saveDb(db);
+    return job;
+  }
+
+  async requestCancelScanJob(jobId: string, actorEmail: string) {
+    const db = this.getDb();
+    const job = db.scanJobs.find((j) => j.id === jobId);
+    if (!job) return null;
+    job.cancelRequested = true;
+    if (job.status === 'queued') {
+      job.status = 'cancelled';
+      job.finishedAt = new Date().toISOString();
+    }
+    this.addAudit(db, actorEmail, 'CANCEL_SCAN_JOB', 'scan_job', job.id, `Requested cancellation for scan job ${job.id}.`);
+    this.saveDb(db);
+    return job;
+  }
+
+  async saveScanJobOutcome(input: Parameters<MarketHubRepository['saveScanJobOutcome']>[0]): Promise<ScanJob> {
+    const db = this.getDb();
+    const jobIdx = db.scanJobs.findIndex((j) => j.id === input.job.id);
+    if (jobIdx >= 0) db.scanJobs[jobIdx] = input.job;
+    else db.scanJobs.unshift(input.job);
+    const con = db.connectors.find((c) => c.id === input.job.connectorId);
+    if (con) {
+      con.status = input.connectorStatus;
+      con.statusNote = input.connectorStatusNote;
+      con.lastScanAt = input.job.finishedAt ?? new Date().toISOString();
+      con.lastError = input.lastError;
+      con.lastSuccessAt = input.lastSuccessAt ?? con.lastSuccessAt;
+      con.consecutiveFailures = input.consecutiveFailures;
+    }
+    this.saveDb(db);
+    return input.job;
+  }
+
+  async applyScannedListingsBatch(input: Parameters<MarketHubRepository['applyScannedListingsBatch']>[0]) {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    const limit = Math.min(input.items.length, input.connector.maxProductsPerScan);
+    let productsDiscovered = 0;
+    let productsUpdated = 0;
+    let priceChangesDetected = 0;
+    let stockChangesDetected = 0;
+    let duplicatesSkipped = 0;
+    const logs: ScanLogEntry[] = [];
+    const pushLog = (level: ScanLogEntry['level'], message: string) => {
+      logs.push({
+        id: `slog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scanJobId: input.job.id,
+        level,
+        message,
+        createdAt: now,
+      });
+    };
+
+    const seenExternalIds = new Set<string>();
+
+    for (let i = 0; i < limit; i++) {
+      const item = input.items[i];
+      if (seenExternalIds.has(item.externalId)) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      seenExternalIds.add(item.externalId);
+
+      const urlCheck = validateSafeExternalUrl(item.productUrl, { allowLocalhost: false });
+      if (!urlCheck.valid) {
+        pushLog('warn', `Skipped item "${item.title}": invalid URL (${urlCheck.reason}).`);
+        continue;
+      }
+
+      const existingListing = db.listings.find(
+        (l) => l.marketplaceId === input.connector.id && l.externalListingId === item.externalId,
+      );
+
+      if (existingListing) {
+        const prevPrice = existingListing.currentPrice;
+        const prevAvail = existingListing.availability;
+        existingListing.lastScannedAt = now;
+        existingListing.availability = item.availability;
+        if (item.imageUrl) existingListing.imageUrl = item.imageUrl;
+
+        const priceChanged = prevPrice !== item.price;
+        const stockChanged = prevAvail !== item.availability;
+
+        if (priceChanged) {
+          existingListing.originalPrice = prevPrice;
+          existingListing.currentPrice = item.price;
+          priceChangesDetected += 1;
+        }
+        if (stockChanged) {
+          stockChangesDetected += 1;
+        }
+
+        if (priceChanged || stockChanged) {
+          const rwfAmount = convertCurrency(item.price, item.currency, 'RWF', db.currencies);
+          db.priceHistory.push({
+            id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            listingId: existingListing.id,
+            productId: existingListing.productId,
+            previousPrice: prevPrice,
+            newPrice: item.price,
+            price: item.price,
+            originalCurrency: item.currency,
+            currencyCode: item.currency,
+            normalizedCurrency: 'RWF',
+            normalizedRwf: rwfAmount,
+            source: input.connector.name,
+            availabilityBefore: prevAvail,
+            availabilityAfter: item.availability,
+            recordedAt: now,
+          });
+
+          if (priceChanged) {
+            for (const alert of db.priceAlerts) {
+              if (alert.isActive && alert.productId === existingListing.productId) {
+                const normalizedCurrent = convertCurrency(item.price, item.currency, alert.currencyCode, db.currencies);
+                if (normalizedCurrent <= alert.targetPrice) {
+                  alert.lastTriggeredAt = now;
+                  db.notifications.unshift({
+                    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    userId: alert.userId,
+                    title: `Price Alert Triggered: ${item.title}`,
+                    body: `${item.sellerName} listed at ${item.price.toLocaleString()} ${item.currency}.`,
+                    notificationType: 'price_drop',
+                    isRead: false,
+                    createdAt: now,
+                  });
+                }
+              }
+            }
+          }
+        }
+        productsUpdated += 1;
+        continue;
+      }
+
+      // Check cross-feed duplicate by URL or seller+title before creating new listing
+      const dup = detectDuplicateListing(
+        {
+          marketplaceId: input.connector.id,
+          externalListingId: item.externalId,
+          productUrl: item.productUrl,
+          sellerName: item.sellerName,
+          rawTitle: item.title,
+        },
+        db.listings,
+      );
+      if (dup) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+
+      let bestReviewCandidate: { product: Product; score: ReturnType<typeof computeProductMatchScore> } | null = null;
+      let matchedProduct = db.products.find((p) => {
+        const score = computeProductMatchScore(p.name, item.title, {
+          imageUrlA: p.images[0],
+          imageUrlB: item.imageUrl,
+        });
+        if (score.compatible && !score.shouldGroup && score.needsHumanReview && !bestReviewCandidate) {
+          bestReviewCandidate = { product: p, score };
+        }
+        return score.compatible && score.shouldGroup;
+      });
+
+      if (!matchedProduct) {
+        const category = db.categories.find((c) => c.slug === item.categorySlug) ?? db.categories[0];
+        const slug = `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}`;
+        matchedProduct = {
+          id: `prd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          canonicalSlug: slug,
+          name: item.title,
+          brand: normalizeBrandName(item.brand, item.title) || item.brand,
+          modelCode: item.externalId,
+          normalizedSpecsKey: item.title.toLowerCase(),
+          categoryId: category.id,
+          description: item.description,
+          images: item.imageUrl ? [item.imageUrl] : [],
+          specs: { Source: input.connector.name, Availability: item.availability },
+          searchCount: 1,
+          viewCount: 1,
+          isApproved: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.products.unshift(matchedProduct);
+        productsDiscovered += 1;
+      } else {
+        productsUpdated += 1;
+      }
+
+      const newListingId = `lst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      db.listings.unshift({
+        id: newListingId,
+        productId: matchedProduct.id,
+        marketplaceId: input.connector.id,
+        externalListingId: item.externalId,
+        sellerName: item.sellerName,
+        sellerLocation: item.sellerLocation,
+        countryCode: item.countryCode,
+        rawTitle: item.title,
+        productUrl: item.productUrl,
+        imageUrl: item.imageUrl,
+        condition: item.condition,
+        availability: item.availability,
+        stockQuantity: null,
+        currentPrice: item.price,
+        originalPrice: null,
+        currencyCode: item.currency,
+        dataProvenance: 'authorized_feed',
+        purchaseChannel: 'external_seller',
+        isSponsored: false,
+        isApproved: true,
+        lastScannedAt: now,
+        createdAt: now,
+      });
+
+      const rwfAmount = convertCurrency(item.price, item.currency, 'RWF', db.currencies);
+      db.priceHistory.push({
+        id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        listingId: newListingId,
+        productId: matchedProduct.id,
+        previousPrice: null,
+        newPrice: item.price,
+        price: item.price,
+        originalCurrency: item.currency,
+        currencyCode: item.currency,
+        normalizedCurrency: 'RWF',
+        normalizedRwf: rwfAmount,
+        source: input.connector.name,
+        availabilityBefore: null,
+        availabilityAfter: item.availability,
+        recordedAt: now,
+      });
+
+      if (bestReviewCandidate) {
+        const rev = bestReviewCandidate as { product: Product; score: ReturnType<typeof computeProductMatchScore> };
+        db.productMatches.unshift({
+          id: `mat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          canonicalProductId: rev.product.id,
+          listingId: newListingId,
+          candidateTitle: item.title,
+          confidenceScore: rev.score.confidence,
+          imageSimilarity: rev.score.imageSimilarity,
+          matchMethod: 'deterministic_spec',
+          status: 'pending_review',
+          rationale: `Uncertain match (${Math.round(rev.score.confidence * 100)}%) with "${rev.product.name}"; requires human review.`,
+          createdAt: now,
+        });
+      }
+    }
+
+    this.saveDb(db);
+    return {
+      productsDiscovered,
+      productsUpdated,
+      priceChangesDetected,
+      stockChangesDetected,
+      duplicatesSkipped,
+      unavailableMarked: 0,
+      logs,
+    };
+  }
+
+  async getMarketBriefStats(country: string) {
+    const db = this.getDb();
+    const approvedProducts = db.products.filter((p) => p.isApproved);
+    const topSearched = [...approvedProducts]
+      .sort((a, b) => b.searchCount - a.searchCount)
+      .slice(0, 4)
+      .map((p) => ({ name: p.name, searches: p.searchCount }));
+
+    const priceDrops = approvedProducts
+      .map((p) => {
+        const hist = db.priceHistory
+          .filter((h) => h.productId === p.id)
+          .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+        if (hist.length < 2) return null;
+        const oldest = hist[0].normalizedRwf;
+        const newest = hist[hist.length - 1].normalizedRwf;
+        const dropPercent = oldest > 0 ? Number((((oldest - newest) / oldest) * 100).toFixed(1)) : 0;
+        return dropPercent > 0 ? { name: p.name, dropPercent } : null;
+      })
+      .filter((x): x is { name: string; dropPercent: number } => Boolean(x));
+
+    return {
+      country,
+      totalProducts: approvedProducts.length,
+      totalListings: db.listings.filter((l) => l.isApproved).length,
+      topSearched,
+      priceDrops,
+    };
+  }
+
+  async getAdminOverview(): Promise<AdminOverviewData> {
+    const db = this.getDb();
+    return {
+      users: db.users.map(toPublicUser),
+      vendors: db.vendors,
+      stores: db.stores,
+      products: db.products,
+      listings: db.listings,
+      connectors: db.connectors,
+      scanJobs: db.scanJobs,
+      productMatches: db.productMatches,
+      orders: db.orders,
+      auditLogs: db.auditLogs,
+      categories: db.categories,
+      currencies: db.currencies,
+      countries: db.countries,
+      subscriptionPlans: db.subscriptionPlans,
+      settings: db.settings,
+    };
+  }
+
+  async updateVendorStatus(vendorId: string, actorEmail: string, status: Vendor['verificationStatus'], internalCheckoutEnabled?: boolean) {
+    const db = this.getDb();
+    const vendor = db.vendors.find((v) => v.id === vendorId);
+    if (!vendor) return null;
+    vendor.verificationStatus = status;
+    if (typeof internalCheckoutEnabled === 'boolean') vendor.internalCheckoutEnabled = internalCheckoutEnabled;
+    this.addAudit(db, actorEmail, 'UPDATE_VENDOR_STATUS', 'vendor', vendor.id, `Set status=${status}, checkout=${vendor.internalCheckoutEnabled}.`);
+    this.saveDb(db);
+    return vendor;
+  }
+
+  async updateUserAccount(userId: string, actorEmail: string, patch: { isActive?: boolean; role?: UserRole }) {
+    const db = this.getDb();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) return null;
+    if (typeof patch.isActive === 'boolean') target.isActive = patch.isActive;
+    if (patch.role && ['customer', 'vendor', 'market_researcher', 'admin'].includes(patch.role)) {
+      target.role = patch.role;
+    }
+    this.addAudit(db, actorEmail, 'UPDATE_USER', 'user', target.id, `Updated role=${target.role}, active=${target.isActive}.`);
+    this.saveDb(db);
+    return toPublicUser(target);
+  }
+
+  async moderateListing(listingId: string, actorEmail: string, patch: { isApproved?: boolean; isSponsored?: boolean; isReported?: boolean }) {
+    const db = this.getDb();
+    const listing = db.listings.find((l) => l.id === listingId);
+    if (!listing) return null;
+    if (typeof patch.isApproved === 'boolean') listing.isApproved = patch.isApproved;
+    if (typeof patch.isSponsored === 'boolean') listing.isSponsored = patch.isSponsored;
+    if (typeof patch.isReported === 'boolean') listing.isReported = patch.isReported;
+    this.addAudit(db, actorEmail, 'MODERATE_LISTING', 'listing', listing.id, `Approved=${listing.isApproved}, Sponsored=${listing.isSponsored}.`);
+    this.saveDb(db);
+    return listing;
+  }
+
+  async decideProductMatch(matchId: string, actorEmail: string, status: 'approved' | 'rejected') {
+    const db = this.getDb();
+    const match = db.productMatches.find((m) => m.id === matchId);
+    if (!match) return null;
+    match.status = status;
+    match.reviewedByEmail = actorEmail;
+    match.reviewedAt = new Date().toISOString();
+    if (status === 'approved') {
+      const listing = db.listings.find((l) => l.id === match.listingId);
+      if (listing) listing.productId = match.canonicalProductId;
+    }
+    this.addAudit(db, actorEmail, 'REVIEW_PRODUCT_MATCH', 'product_match', match.id, `Marked match ${status}.`);
+    this.saveDb(db);
+    return match;
+  }
+
+  async createCategory(actorEmail: string, name: string): Promise<Category> {
+    const db = this.getDb();
+    const cat: Category = {
+      id: `cat-${Date.now()}`,
+      slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name,
+      sortOrder: db.categories.length + 1,
+    };
+    db.categories.push(cat);
+    this.addAudit(db, actorEmail, 'CREATE_CATEGORY', 'category', cat.id, `Created category "${name}".`);
+    this.saveDb(db);
+    return cat;
+  }
+
+  async updateSystemSettings(actorEmail: string, patch: Parameters<MarketHubRepository['updateSystemSettings']>[1]) {
+    const db = this.getDb();
+    if (patch.defaultCommissionPercent !== undefined) db.settings.defaultCommissionPercent = patch.defaultCommissionPercent;
+    if (typeof patch.internalCheckoutEnabled === 'boolean') db.settings.internalCheckoutEnabled = patch.internalCheckoutEnabled;
+    if (typeof patch.sponsoredPlacementEnabled === 'boolean') db.settings.sponsoredPlacementEnabled = patch.sponsoredPlacementEnabled;
+    if (typeof patch.schedulerEnabled === 'boolean') db.settings.schedulerEnabled = patch.schedulerEnabled;
+    if (typeof patch.activeAdBannerText === 'string') db.settings.activeAdBannerText = patch.activeAdBannerText.slice(0, 220);
+    if (patch.toggleCountryCode) {
+      const country = db.countries.find((c) => c.code === patch.toggleCountryCode);
+      if (country && country.code !== 'RW') country.isEnabled = !country.isEnabled;
+    }
+    if (patch.currencyRateUpdate) {
+      const curr = db.currencies.find((c) => c.code === patch.currencyRateUpdate!.code);
+      if (curr && Number.isFinite(patch.currencyRateUpdate.rateFromRwf) && patch.currencyRateUpdate.rateFromRwf > 0) {
+        curr.rateFromRwf = patch.currencyRateUpdate.rateFromRwf;
+        curr.updatedAt = new Date().toISOString();
+      }
+    }
+    this.addAudit(db, actorEmail, 'UPDATE_SYSTEM_SETTINGS', 'system', 'settings', 'Updated platform governance settings.');
+    this.saveDb(db);
+    return { settings: db.settings, countries: db.countries, currencies: db.currencies };
+  }
+
+  async appendAuditLog(actorEmail: string, action: string, targetType: string, targetId: string, details: string) {
+    const db = this.getDb();
+    this.addAudit(db, actorEmail, action, targetType, targetId, details);
+    this.saveDb(db);
+  }
+}

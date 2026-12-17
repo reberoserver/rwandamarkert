@@ -6,11 +6,11 @@ An e-commerce aggregation, price comparison, and market intelligence platform bu
 
 ## Key Capabilities
 
-- **Unified Marketplace & Price Comparison**: Search across verified local vendors and authorized marketplace feeds with RWF, USD, KES, UGX, and TZS conversion, seller comparison tables, historical price charts, and clear distinction between external seller links and internal checkout listings.
-- **AI Product Matching Engine**: Combines Gemini (`@google/genai` Interactions API) with deterministic specification conflict detection so equivalent listings are grouped while distinct specs (e.g., `256GB` vs `512GB`) are never merged.
-- **Multi-Marketplace Connector Framework**: Independently configurable connectors for Rwandan marketplaces (`Kikuu`, `Gurisha`, `Vuba Vuba`, `Carisoko`, independent stores, and authorized JSON/CSV feeds) respecting `robots.txt`, rate limits, and honest `unavailable` reporting.
-- **Market Trends & Research**: AutoDS-inspired analytics showing observed search demand, price drops, competition density, and category distributions.
-- **Vendor, Customer & Super Admin Portals**: Full RBAC (`super_admin`, `admin`, `vendor`, `customer`, `market_researcher`), CSV bulk imports, price alerts, internal checkout foundation, regional expansion controls, and immutable audit logs.
+- **PostgreSQL-Backed Persistence**: Transactional `pg.Pool` repository layer (`server/repositories/postgres.ts`), idempotent SQL migrations (`npm run migrate`), reference seeding (`npm run seed`), and JSON-to-PostgreSQL data migration (`npm run migrate:json`).
+- **Modular Marketplace Scanner & Worker Queue**: Supports authorized JSON feeds, official partner APIs (`bearer_env`, `header_env`, `query_env`, `basic_env`), Shopify `/products.json`, WooCommerce Store API, HTML `schema.org` JSON-LD, remote CSV feeds, and vendor portal uploads with `robots.txt` compliance, SSRF + DNS protection, rate limiting, exponential backoff retries, timeouts, and Super Admin dry-run **Connector Testing**.
+- **Honest Rwanda Source Coverage**: Verified access status for `Kikuu`, `Gurisha`, `Vuba Vuba`, and `Carisoko` (kept `unavailable` until official partner feeds/credentials are supplied), paired with verified merchant onboarding and CSV imports.
+- **Product Intelligence & Price History**: Brand alias normalization, storage/RAM/weight/volume/screen conflict guards, image similarity scoring, URL canonicalization, duplicate listing detection, and full price/availability transition history.
+- **Security Hardening**: Mandatory 32+ char `SESSION_SECRET` in production, demo evaluation sessions disabled in production (`NODE_ENV=production`), `scrypt` password hashing, brute-force exponential login lockout, and audit trails.
 
 ## Local Installation & Running
 
@@ -20,34 +20,34 @@ An e-commerce aggregation, price comparison, and market intelligence platform bu
    ```
 
 2. **Configure environment variables**:
-   Copy `.env.example` to `.env` and configure:
-   - `GEMINI_API_KEY` (optional; enables Gemini-backed product matching & market briefs—falls back cleanly to deterministic spec matching when unset)
-   - `ADMIN_PASSCODE` (optional; if unset, claim Super Admin access via the first-run setup form in the Sign In modal)
+   Copy `.env.example` to `.env`:
+   - Configure `DATABASE_URL` (or `PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`) for PostgreSQL.
+   - Set `SESSION_SECRET` (`openssl rand -hex 32`) — mandatory when `NODE_ENV=production`.
+   - Optionally set `GEMINI_API_KEY` for Gemini-backed product matching & market briefs.
 
-3. **Run unit tests**:
+3. **Run PostgreSQL migrations and seed reference data**:
+   ```bash
+   npm run migrate
+   npm run seed
+   ```
+
+4. **Run automated tests**:
    ```bash
    npm test
    ```
 
-4. **Start the full-stack application** (port `3000`):
+5. **Start the full-stack application** (port `3000`):
    ```bash
    npm run dev
    ```
 
-5. **Run the standalone scanning worker** (independently deployable):
+6. **Run the standalone scanning worker** (independently of the web server):
    ```bash
-   npx tsx scanner/worker.ts
+   npm run worker
+   # Or run continuously as a queue daemon:
+   npx tsx scanner/worker.ts --daemon
    ```
 
 ## Production & Linux VPS / cPanel Deployment
 
-1. Provision PostgreSQL 15+ and apply `/database/migrations/001_initial_schema.sql`.
-2. Build the frontend bundle:
-   ```bash
-   npm run build
-   ```
-3. Start the Node.js server (`PORT=3000`):
-   ```bash
-   NODE_ENV=production npm run start
-   ```
-4. Schedule `npx tsx scanner/worker.ts` on a cron interval (e.g., every 6 hours) to execute enabled connectors independently of the web process.
+See `/docs/DEPLOYMENT_VPS_CPANEL.md` for complete Ubuntu Linux VPS (`PostgreSQL + Nginx + systemd/cron`) and cPanel (`Node.js Selector + PostgreSQL + Cron`) instructions, including migrating legacy Phase 1 JSON data (`npm run migrate:json -- --skip-demo`).

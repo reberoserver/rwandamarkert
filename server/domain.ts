@@ -1,3 +1,5 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import type {
   CurrencyCode,
   CurrencyInfo,
@@ -26,7 +28,6 @@ export function convertCurrency(
     throw new Error(`Unsupported currency conversion: ${fromCurrency} -> ${toCurrency}`);
   }
 
-  // rateFromRwf represents how many units of `code` equal 1 RWF
   const amountInRwf = amount / fromInfo.rateFromRwf;
   const converted = amountInRwf * toInfo.rateFromRwf;
   return Number(converted.toFixed(toInfo.decimalPlaces));
@@ -39,7 +40,9 @@ export interface ExtractedSpecs {
   ramGb: number | null;
   screenInches: number | null;
   weightGrams: number | null;
+  volumeMl: number | null;
   modelVariants: string[];
+  modelCodes: string[];
   tokens: string[];
 }
 
@@ -61,12 +64,61 @@ const KNOWN_BRANDS = [
   'hisense',
 ];
 
+const BRAND_ALIASES: Record<string, string> = {
+  'hewlett packard': 'hp',
+  'hewlett-packard': 'hp',
+  macbook: 'apple',
+  iphone: 'apple',
+  ipad: 'apple',
+  airpods: 'apple',
+  galaxy: 'samsung',
+  redmi: 'xiaomi',
+  poco: 'xiaomi',
+  thinkpad: 'lenovo',
+  ideapad: 'lenovo',
+  bravia: 'sony',
+  kivu: 'kivu',
+};
+
 const VARIANT_MARKERS = ['ultra', 'pro', 'max', 'plus', 'mini', 'lite', 'fe', 'air'];
+const STOP_WORDS = new Set([
+  'smartphone',
+  'phone',
+  'laptop',
+  'computer',
+  'new',
+  'original',
+  'sealed',
+  'official',
+  'rwanda',
+  'kigali',
+  'with',
+  'and',
+  'for',
+  'the',
+  'edition',
+  'authorized',
+  'feed',
+]);
+
+export function normalizeBrandName(rawBrand: string, rawTitle = ''): string {
+  const combined = `${rawBrand} ${rawTitle}`.toLowerCase();
+  for (const [alias, canonical] of Object.entries(BRAND_ALIASES)) {
+    if (new RegExp(`\\b${alias.replace(/[-]/g, '[-\\s]?')}\\b`, 'i').test(combined)) {
+      const explicitBrand = KNOWN_BRANDS.find((b) => new RegExp(`\\b${b}\\b`, 'i').test(combined));
+      return explicitBrand || canonical;
+    }
+  }
+  const direct = KNOWN_BRANDS.find((b) => new RegExp(`\\b${b}\\b`, 'i').test(combined));
+  return direct ?? rawBrand.trim().toLowerCase();
+}
 
 export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
   const cleaned = rawTitle
     .toLowerCase()
-    .replace(/(\d+)\s*(gb|tb|mb|mah|wh|w|kg|g|ml|l|inch|"|in)\b/gi, '$1$2')
+    .replace(/hewlett[\s-]+packard/gi, 'hp')
+    .replace(/(\d+(?:\.\d+)?)\s*(gb|tb|mb|mah|wh|w|kg|g|ml|l|inch|"|in)\b/gi, '$1$2')
+    .replace(/(\d+(?:\.\d+)?)"/g, '$1inch')
     .replace(/[^a-z0-9\s.]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -75,39 +127,57 @@ export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
   const tbMatch = cleaned.match(/\b(\d+(?:\.\d+)?)tb\b/);
   const gbMatches = [...cleaned.matchAll(/\b(\d+)gb\b/g)].map((m) => Number(m[1]));
 
+  const explicitRamMatch = cleaned.match(/\b(\d+)gb\s*(?:ram|memory|ddr\d*|lpddr\d*)\b/);
+  const explicitRam = explicitRamMatch ? Number(explicitRamMatch[1]) : null;
+
   if (tbMatch) {
     storageGb = Math.round(Number(tbMatch[1]) * 1024);
-  } else if (gbMatches.length > 0) {
-    // Larger GB number is typically storage (e.g., 16GB RAM + 512GB SSD -> 512GB storage)
+  } else if (gbMatches.length >= 2) {
     storageGb = Math.max(...gbMatches);
+  } else if (gbMatches.length === 1) {
+    const val = gbMatches[0];
+    if (explicitRam !== null && val === explicitRam) {
+      storageGb = null;
+    } else if (val >= 64) {
+      storageGb = val;
+    }
   }
 
-  let ramGb: number | null = null;
-  if (gbMatches.length >= 2) {
-    ramGb = Math.min(...gbMatches);
-  } else {
-    const ramMatch = cleaned.match(/\b(\d+)gb\s*(?:ram|memory)\b/);
-    if (ramMatch) ramGb = Number(ramMatch[1]);
+  let ramGb: number | null = explicitRam;
+  if (ramGb === null && gbMatches.length >= 2) {
+    const smallest = Math.min(...gbMatches);
+    if (smallest <= 64) ramGb = smallest;
+  } else if (ramGb === null && gbMatches.length === 1 && gbMatches[0] <= 32 && tbMatch) {
+    ramGb = gbMatches[0];
   }
 
   let screenInches: number | null = null;
-  const screenMatch = cleaned.match(/\b(\d{2}(?:\.\d)?)(?:inch|in)\b/);
+  const screenMatch = cleaned.match(/\b(\d{1,2}(?:\.\d)?)(?:inch|in)\b/);
   if (screenMatch) {
     screenInches = Number(screenMatch[1]);
   }
 
   let weightGrams: number | null = null;
   const kgMatch = cleaned.match(/\b(\d+(?:\.\d+)?)kg\b/);
-  const gMatch = cleaned.match(/\b(\d+)g\b/);
+  const gMatch = cleaned.match(/\b(\d+(?:\.\d+)?)g\b/);
   if (kgMatch) weightGrams = Math.round(Number(kgMatch[1]) * 1000);
-  else if (gMatch) weightGrams = Number(gMatch[1]);
+  else if (gMatch) weightGrams = Math.round(Number(gMatch[1]));
+
+  let volumeMl: number | null = null;
+  const lMatch = cleaned.match(/\b(\d+(?:\.\d+)?)l\b/);
+  const mlMatch = cleaned.match(/\b(\d+)ml\b/);
+  if (lMatch) volumeMl = Math.round(Number(lMatch[1]) * 1000);
+  else if (mlMatch) volumeMl = Number(mlMatch[1]);
 
   const tokens = cleaned
     .split(' ')
-    .filter((t) => t.length > 1 && !['smartphone', 'laptop', 'new', 'original', 'rwanda', 'kigali', 'with', 'and', 'for'].includes(t));
+    .filter((t) => t.length > 1 && !STOP_WORDS.has(t));
 
-  const brand = KNOWN_BRANDS.find((b) => tokens.includes(b)) ?? '';
+  const brand = normalizeBrandName('', rawTitle);
   const modelVariants = VARIANT_MARKERS.filter((m) => tokens.includes(m));
+  const modelCodes = tokens.filter(
+    (t) => /[a-z]/.test(t) && /\d/.test(t) && !/^\d+(?:\.\d+)?(gb|tb|w|wh|g|kg|ml|l|inch|in)$/.test(t),
+  );
 
   return {
     normalizedTitle: cleaned,
@@ -116,21 +186,56 @@ export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
     ramGb,
     screenInches,
     weightGrams,
+    volumeMl,
     modelVariants,
+    modelCodes,
     tokens,
   };
+}
+
+export function computeImageSimilarity(imageUrlA?: string, imageUrlB?: string): number | null {
+  if (!imageUrlA || !imageUrlB) return null;
+  const cleanName = (url: string) => {
+    try {
+      const parsed = new URL(url, 'https://rwandamarkethub.rw');
+      const base = parsed.pathname.split('/').pop() ?? '';
+      return base
+        .toLowerCase()
+        .replace(/\.[a-z0-9]+$/i, '')
+        .replace(/-\d{3,4}x\d{3,4}/g, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .split(' ')
+        .filter((t) => t.length > 1 && !/^\d{10,}$/.test(t));
+    } catch {
+      return [];
+    }
+  };
+  const tokensA = new Set(cleanName(imageUrlA));
+  const tokensB = new Set(cleanName(imageUrlB));
+  if (tokensA.size === 0 || tokensB.size === 0) return null;
+  const overlap = [...tokensA].filter((t) => tokensB.has(t)).length;
+  const union = new Set([...tokensA, ...tokensB]).size;
+  return Number((overlap / union).toFixed(2));
 }
 
 export interface MatchEvaluation {
   compatible: boolean;
   confidence: number;
   shouldGroup: boolean;
+  needsHumanReview: boolean;
+  imageSimilarity: number | null;
   mismatchReason: string | null;
 }
 
-export function computeProductMatchScore(titleA: string, titleB: string): MatchEvaluation {
+export function computeProductMatchScore(
+  titleA: string,
+  titleB: string,
+  options: { imageUrlA?: string; imageUrlB?: string } = {},
+): MatchEvaluation {
   const specA = normalizeProductTitle(titleA);
   const specB = normalizeProductTitle(titleB);
+  const imageSimilarity = computeImageSimilarity(options.imageUrlA, options.imageUrlB);
 
   // Strict specification compatibility checks — never combine materially different specs
   if (specA.brand && specB.brand && specA.brand !== specB.brand) {
@@ -138,6 +243,8 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
       compatible: false,
       confidence: 0,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Brand mismatch (${specA.brand} vs ${specB.brand})`,
     };
   }
@@ -147,6 +254,8 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
       compatible: false,
       confidence: 0.15,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Storage capacity mismatch (${specA.storageGb}GB vs ${specB.storageGb}GB)`,
     };
   }
@@ -156,6 +265,8 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
       compatible: false,
       confidence: 0.2,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Memory mismatch (${specA.ramGb}GB vs ${specB.ramGb}GB)`,
     };
   }
@@ -165,6 +276,8 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
       compatible: false,
       confidence: 0.2,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Screen size mismatch (${specA.screenInches}" vs ${specB.screenInches}")`,
     };
   }
@@ -174,33 +287,46 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
       compatible: false,
       confidence: 0.2,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Weight/pack size mismatch (${specA.weightGrams}g vs ${specB.weightGrams}g)`,
     };
   }
 
-  // Model variant markers must match when at least one title carries a tier marker like ultra/pro/max
-  const variantsA = specA.modelVariants.sort().join(',');
-  const variantsB = specB.modelVariants.sort().join(',');
+  if (specA.volumeMl !== null && specB.volumeMl !== null && specA.volumeMl !== specB.volumeMl) {
+    return {
+      compatible: false,
+      confidence: 0.2,
+      shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
+      mismatchReason: `Volume size mismatch (${specA.volumeMl}ml vs ${specB.volumeMl}ml)`,
+    };
+  }
+
+  const variantsA = [...specA.modelVariants].sort().join(',');
+  const variantsB = [...specB.modelVariants].sort().join(',');
   if (variantsA !== variantsB) {
     return {
       compatible: false,
       confidence: 0.25,
       shouldGroup: false,
+      needsHumanReview: false,
+      imageSimilarity,
       mismatchReason: `Model tier mismatch (${variantsA || 'standard'} vs ${variantsB || 'standard'})`,
     };
   }
 
-  // Check alphanumeric model numbers like s24, xm5, m3, s23, xm4
-  const modelCodesA = specA.tokens.filter((t) => /[a-z]/.test(t) && /\d/.test(t) && !/^\d+(gb|tb|w|wh|g|kg)$/.test(t));
-  const modelCodesB = specB.tokens.filter((t) => /[a-z]/.test(t) && /\d/.test(t) && !/^\d+(gb|tb|w|wh|g|kg)$/.test(t));
-  if (modelCodesA.length > 0 && modelCodesB.length > 0) {
-    const overlap = modelCodesA.some((c) => modelCodesB.includes(c));
+  if (specA.modelCodes.length > 0 && specB.modelCodes.length > 0) {
+    const overlap = specA.modelCodes.some((c) => specB.modelCodes.includes(c));
     if (!overlap) {
       return {
         compatible: false,
         confidence: 0.1,
         shouldGroup: false,
-        mismatchReason: `Model code mismatch (${modelCodesA.join(',')} vs ${modelCodesB.join(',')})`,
+        needsHumanReview: false,
+        imageSimilarity,
+        mismatchReason: `Model code mismatch (${specA.modelCodes.join(',')} vs ${specB.modelCodes.join(',')})`,
       };
     }
   }
@@ -211,19 +337,72 @@ export function computeProductMatchScore(titleA: string, titleB: string): MatchE
   const union = new Set([...setA, ...setB]).size;
   const jaccard = union === 0 ? 0 : intersection / union;
 
-  // Boost when core model codes and brand align
   let bonus = 0;
   if (specA.brand && specA.brand === specB.brand) bonus += 0.12;
   if (specA.storageGb !== null && specA.storageGb === specB.storageGb) bonus += 0.12;
-  if (modelCodesA.some((c) => modelCodesB.includes(c))) bonus += 0.14;
+  if (specA.ramGb !== null && specA.ramGb === specB.ramGb) bonus += 0.08;
+  if (specA.modelCodes.some((c) => specB.modelCodes.includes(c))) bonus += 0.14;
+  if (imageSimilarity !== null && imageSimilarity >= 0.5) bonus += 0.06;
 
   const confidence = Number(Math.min(0.99, jaccard + bonus).toFixed(2));
+  const shouldGroup = confidence >= 0.68;
+  const needsHumanReview = confidence >= 0.48 && confidence < 0.78;
+
   return {
     compatible: true,
     confidence,
-    shouldGroup: confidence >= 0.68,
+    shouldGroup,
+    needsHumanReview,
+    imageSimilarity,
     mismatchReason: null,
   };
+}
+
+export function canonicalizeProductUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key.startsWith('utm_') || key === 'fbclid' || key === 'gclid' || key === 'ref') {
+        parsed.searchParams.delete(key);
+      }
+    }
+    parsed.hash = '';
+    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+  } catch {
+    return rawUrl.trim().toLowerCase();
+  }
+}
+
+export function detectDuplicateListing(
+  candidate: {
+    marketplaceId: string;
+    externalListingId?: string;
+    productUrl: string;
+    sellerName: string;
+    rawTitle: string;
+  },
+  existingListings: ProductListing[],
+): ProductListing | null {
+  if (candidate.externalListingId) {
+    const byExt = existingListings.find(
+      (l) => l.marketplaceId === candidate.marketplaceId && l.externalListingId === candidate.externalListingId,
+    );
+    if (byExt) return byExt;
+  }
+
+  const candUrl = canonicalizeProductUrl(candidate.productUrl);
+  const byUrl = existingListings.find((l) => canonicalizeProductUrl(l.productUrl) === candUrl);
+  if (byUrl) return byUrl;
+
+  const normSeller = candidate.sellerName.trim().toLowerCase();
+  const normTitle = normalizeProductTitle(candidate.rawTitle).normalizedTitle;
+  return (
+    existingListings.find(
+      (l) =>
+        l.sellerName.trim().toLowerCase() === normSeller &&
+        normalizeProductTitle(l.rawTitle).normalizedTitle === normTitle,
+    ) ?? null
+  );
 }
 
 export function computePriceAnalytics(
@@ -264,7 +443,6 @@ export function computePriceAnalytics(
       ? Number((((highest.price - cheapest.price) / cheapest.price) * 100).toFixed(1))
       : 0;
 
-  // Flag unusually expensive listings (> 30% above market average when >= 2 sellers)
   const outlierListingIds =
     converted.length >= 2
       ? converted.filter((item) => item.price > averagePrice * 1.3).map((item) => item.id)
@@ -396,6 +574,29 @@ export function parseCsvListings(csvText: string): CsvParseResult {
   return { rows, errors };
 }
 
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.toLowerCase().replace(/^\[|\]$/g, '');
+  if (clean.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(clean.slice('::ffff:'.length));
+  }
+  if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+    return true;
+  }
+
+  if (net.isIPv4(clean)) {
+    const [a, b] = clean.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
+    if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+  return false;
+}
+
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
@@ -404,22 +605,16 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     lower === '0.0.0.0' ||
     lower === '::1' ||
     lower.endsWith('.local') ||
-    lower.endsWith('.internal')
+    lower.endsWith('.internal') ||
+    lower.endsWith('.localhost')
   ) {
     return true;
   }
-
-  const ipv4Match = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [, a, b] = ipv4Match.map(Number);
-    if (a === 10) return true;
-    if (a === 127) return true;
-    if (a === 0) return true;
-    if (a === 169 && b === 254) return true; // link-local & cloud metadata 169.254.169.254
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+  if (isPrivateOrReservedIp(lower)) return true;
+  // Block integer/hex/octal obfuscated IPv4 hostnames like http://2130706433 or http://0x7f000001
+  if (/^(0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(lower)) {
+    return true;
   }
-
   return false;
 }
 
@@ -431,6 +626,9 @@ export function validateSafeExternalUrl(
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { valid: false, reason: 'Only http and https URLs are permitted.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { valid: false, reason: 'Embedded URL credentials are not permitted.' };
     }
     if (!options.allowLocalhost && isPrivateOrLoopbackHost(parsed.hostname)) {
       return { valid: false, reason: 'Private, loopback, and metadata addresses are blocked.' };
@@ -448,4 +646,80 @@ export function validateSafeExternalUrl(
   } catch {
     return { valid: false, reason: 'Malformed URL.' };
   }
+}
+
+export async function resolveAndValidateExternalUrl(
+  rawUrl: string,
+  options: { allowLocalhost?: boolean; allowedHosts?: string[] } = {},
+): Promise<{ valid: boolean; reason?: string; parsed?: URL }> {
+  const syntactic = validateSafeExternalUrl(rawUrl, options);
+  if (!syntactic.valid || !syntactic.parsed) return syntactic;
+
+  if (options.allowLocalhost) return syntactic;
+
+  const host = syntactic.parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      return { valid: false, reason: 'Target IP address resolves to a private or reserved network.' };
+    }
+    return syntactic;
+  }
+
+  try {
+    const addresses = await dns.lookup(host, { all: true });
+    for (const addr of addresses) {
+      if (isPrivateOrReservedIp(addr.address)) {
+        return {
+          valid: false,
+          reason: `DNS resolution blocked: "${host}" resolves to non-public address ${addr.address}.`,
+        };
+      }
+    }
+  } catch {
+    // Let subsequent fetch handle unreachable host honestly if DNS fails
+  }
+  return syntactic;
+}
+
+export async function safeFetchExternal(
+  rawUrl: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+  options: { allowLocalhost?: boolean; allowedHosts?: string[]; maxRedirects?: number } = {},
+): Promise<globalThis.Response> {
+  const maxRedirects = options.maxRedirects ?? 3;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = await resolveAndValidateExternalUrl(currentUrl, options);
+    if (!check.valid) {
+      throw new Error(`SSRF check blocked outbound request: ${check.reason}`);
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), init.timeoutMs ?? 8000);
+    try {
+      const resp = await fetch(currentUrl, {
+        ...init,
+        redirect: 'manual',
+        signal: init.signal ?? controller.signal,
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        if (!location) {
+          throw new Error(`HTTP ${resp.status} redirect missing Location header.`);
+        }
+        if (hop === maxRedirects) {
+          throw new Error(`Too many HTTP redirects (>${maxRedirects}).`);
+        }
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+      return resp;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error('Exceeded maximum safe redirect hops.');
 }
