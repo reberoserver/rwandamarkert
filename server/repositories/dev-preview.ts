@@ -3,12 +3,18 @@ import path from 'node:path';
 import type {
   AdminCountryScope,
   AvailabilityStatus,
+  BiSubscriptionStatus,
+  BusinessIntelAccessStatus,
+  BusinessIntelligencePlan,
+  BusinessIntelligenceSubscription,
+  BusinessReportKey,
   Category,
   CountryCode,
   CountryRegion,
   CurrencyCode,
   DeliveryDestination,
   FxProviderConfig,
+  IntelligenceReportExport,
   ListingType,
   MarketplaceConnector,
   OrderRecord,
@@ -1244,6 +1250,30 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     ],
     notifications,
     subscriptionPlans: core.subscriptionPlans,
+    businessIntelligencePlans: core.businessIntelligencePlans,
+    businessIntelligenceSubscriptions: areDemoAccountsEnabled()
+      ? [
+          {
+            id: 'bisub-demo-researcher',
+            userId: 'usr-researcher-1',
+            userEmail: 'analyst@markethub.rw',
+            userFullName: 'Eric Nshimiyimana',
+            planId: 'bi-analyst-pro',
+            planName: 'East Africa Retail Analyst',
+            organizationName: 'Kigali Retail Insights Group',
+            status: 'active',
+            billingCycle: 'monthly',
+            paymentProvider: 'MTN MoMo Rwanda',
+            paymentReference: 'MOMO-BI-2026-001',
+            startedAt: d(15),
+            expiresAt: new Date(Date.now() + 180 * 86400_000).toISOString(),
+            grantedByAdminEmail: 'admin@rwandamarkethub.rw',
+            createdAt: d(15),
+            updatedAt: d(15),
+          },
+        ]
+      : [],
+    intelligenceReportExports: [],
     vendorIntegrations: [],
     orders,
     auditLogs: [
@@ -1455,6 +1485,12 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
       db.priceHistory.push(seedHist);
     }
   }
+
+  db.businessIntelligencePlans = db.businessIntelligencePlans?.length
+    ? db.businessIntelligencePlans
+    : core.businessIntelligencePlans;
+  db.businessIntelligenceSubscriptions = db.businessIntelligenceSubscriptions ?? freshSeed.businessIntelligenceSubscriptions;
+  db.intelligenceReportExports = db.intelligenceReportExports ?? [];
 
   return db;
 }
@@ -1728,6 +1764,285 @@ export class DevPreviewRepository implements MarketHubRepository {
         totalSearches: approvedProducts.reduce((acc, p) => acc + p.searchCount, 0),
       },
     };
+  }
+
+  async getIntelligenceContextData() {
+    const db = this.getDb();
+    return {
+      products: db.products,
+      listings: db.listings,
+      priceHistory: db.priceHistory,
+      categories: db.categories,
+      countries: db.countries,
+      currencies: db.currencies,
+      searches: db.searches,
+      vendors: db.vendors,
+    };
+  }
+
+  async listBusinessIntelligencePlans(): Promise<BusinessIntelligencePlan[]> {
+    const db = this.getDb();
+    return db.businessIntelligencePlans.filter((p) => p.isActive);
+  }
+
+  async getUserBusinessIntelAccess(userId: string, userRole: UserRole): Promise<BusinessIntelAccessStatus> {
+    const db = this.getDb();
+    if (userRole === 'super_admin' || userRole === 'admin') {
+      return {
+        hasAccess: true,
+        accessReason: 'admin',
+        canExportCsv: true,
+        planId: 'bi-enterprise-intel',
+        planName: 'Administrator Governance Access',
+        expiresAt: null,
+        subscription: null,
+        upgradeRequired: false,
+      };
+    }
+
+    const nowMs = Date.now();
+    const activeSubs = db.businessIntelligenceSubscriptions
+      .filter((s) => s.userId === userId && (s.status === 'active' || s.status === 'trialing'))
+      .filter((s) => !s.expiresAt || Date.parse(s.expiresAt) > nowMs)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+
+    for (const sub of activeSubs) {
+      const plan = db.businessIntelligencePlans.find((p) => p.id === sub.planId);
+      if (plan && plan.reportsEnabled) {
+        return {
+          hasAccess: true,
+          accessReason: 'bi_subscription',
+          canExportCsv: plan.csvExportEnabled,
+          planId: plan.id,
+          planName: plan.name,
+          expiresAt: sub.expiresAt,
+          subscription: { ...sub, planName: plan.name },
+          upgradeRequired: false,
+        };
+      }
+    }
+
+    // Paid vendor plans (monthlyPriceRwf > 0) with marketIntelAccess also qualify
+    const vendor = db.vendors.find((v) => v.ownerUserId === userId);
+    if (vendor && vendor.subscriptionStatus === 'active') {
+      const vendorPlan = db.subscriptionPlans.find((p) => p.id === vendor.subscriptionPlanId);
+      if (vendorPlan && vendorPlan.monthlyPriceRwf > 0 && vendorPlan.marketIntelAccess) {
+        return {
+          hasAccess: true,
+          accessReason: 'vendor_paid_plan',
+          canExportCsv: true,
+          planId: vendorPlan.id,
+          planName: `${vendorPlan.name} Merchant Plan`,
+          expiresAt: null,
+          subscription: null,
+          upgradeRequired: false,
+        };
+      }
+    }
+
+    return {
+      hasAccess: false,
+      accessReason: 'none',
+      canExportCsv: false,
+      planId: 'bi-free-preview',
+      planName: 'Market Explorer (Free Preview)',
+      expiresAt: null,
+      subscription: activeSubs[0] ?? null,
+      upgradeRequired: true,
+    };
+  }
+
+  async subscribeBusinessIntelligence(input: {
+    userId: string;
+    userEmail: string;
+    planId: string;
+    organizationName: string;
+    billingCycle: 'monthly' | 'annual';
+    paymentProvider: string;
+    paymentReference?: string;
+  }): Promise<BusinessIntelligenceSubscription> {
+    const db = this.getDb();
+    const plan = db.businessIntelligencePlans.find((p) => p.id === input.planId && p.isActive);
+    if (!plan) {
+      throw new Error('Selected Business Intelligence plan was not found.');
+    }
+    const user = db.users.find((u) => u.id === input.userId);
+    const now = new Date();
+    const durationDays = input.billingCycle === 'annual' ? 365 : 30;
+    const expiresAt = plan.monthlyPriceRwf > 0
+      ? new Date(now.getTime() + durationDays * 86400_000).toISOString()
+      : null;
+
+    const existing = db.businessIntelligenceSubscriptions.find((s) => s.userId === input.userId);
+    if (existing) {
+      existing.planId = plan.id;
+      existing.planName = plan.name;
+      existing.organizationName = input.organizationName.trim() || user?.fullName || input.userEmail;
+      existing.status = 'active';
+      existing.billingCycle = input.billingCycle;
+      existing.paymentProvider = input.paymentProvider;
+      existing.paymentReference = input.paymentReference ?? `BI-${Date.now()}`;
+      existing.startedAt = now.toISOString();
+      existing.expiresAt = expiresAt;
+      existing.updatedAt = now.toISOString();
+      this.addAudit(
+        db,
+        input.userEmail,
+        'SUBSCRIBE_BUSINESS_INTEL',
+        'bi_subscription',
+        existing.id,
+        `Subscribed to ${plan.name} (${input.billingCycle}) for "${existing.organizationName}".`,
+      );
+      this.saveDb(db);
+      return existing;
+    }
+
+    const sub: BusinessIntelligenceSubscription = {
+      id: `bisub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: input.userId,
+      userEmail: user?.email ?? input.userEmail,
+      userFullName: user?.fullName,
+      planId: plan.id,
+      planName: plan.name,
+      organizationName: input.organizationName.trim() || user?.fullName || input.userEmail,
+      status: 'active',
+      billingCycle: input.billingCycle,
+      paymentProvider: input.paymentProvider,
+      paymentReference: input.paymentReference ?? `BI-${Date.now()}`,
+      startedAt: now.toISOString(),
+      expiresAt,
+      grantedByAdminEmail: null,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+    db.businessIntelligenceSubscriptions.unshift(sub);
+    this.addAudit(
+      db,
+      input.userEmail,
+      'SUBSCRIBE_BUSINESS_INTEL',
+      'bi_subscription',
+      sub.id,
+      `Activated ${plan.name} (${input.billingCycle}) for "${sub.organizationName}".`,
+    );
+    this.saveDb(db);
+    return sub;
+  }
+
+  async adminListBusinessIntelligenceOverview() {
+    const db = this.getDb();
+    const userById = new Map(db.users.map((u) => [u.id, u]));
+    const planById = new Map(db.businessIntelligencePlans.map((p) => [p.id, p]));
+    return {
+      plans: db.businessIntelligencePlans,
+      subscriptions: db.businessIntelligenceSubscriptions.map((s) => {
+        const u = userById.get(s.userId);
+        const p = planById.get(s.planId);
+        return {
+          ...s,
+          userEmail: s.userEmail ?? u?.email,
+          userFullName: s.userFullName ?? u?.fullName,
+          planName: s.planName ?? p?.name,
+        };
+      }),
+      exports: db.intelligenceReportExports.slice(0, 100),
+    };
+  }
+
+  async adminUpdateBusinessIntelligenceSubscription(input: {
+    userId: string;
+    actorEmail: string;
+    planId: string;
+    status: BiSubscriptionStatus;
+    organizationName?: string;
+    billingCycle?: 'monthly' | 'annual';
+    expiresAt?: string | null;
+  }): Promise<BusinessIntelligenceSubscription> {
+    const db = this.getDb();
+    const user = db.users.find((u) => u.id === input.userId);
+    if (!user) throw new Error('Target user not found.');
+    const plan = db.businessIntelligencePlans.find((p) => p.id === input.planId);
+    if (!plan) throw new Error('Business Intelligence plan not found.');
+
+    const now = new Date().toISOString();
+    let sub = db.businessIntelligenceSubscriptions.find((s) => s.userId === input.userId);
+    if (!sub) {
+      sub = {
+        id: `bisub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId: user.id,
+        userEmail: user.email,
+        userFullName: user.fullName,
+        planId: plan.id,
+        planName: plan.name,
+        organizationName: input.organizationName?.trim() || user.fullName,
+        status: input.status,
+        billingCycle: input.billingCycle ?? 'monthly',
+        paymentProvider: 'Admin Grant',
+        paymentReference: null,
+        startedAt: now,
+        expiresAt: input.expiresAt !== undefined ? input.expiresAt : new Date(Date.now() + 90 * 86400_000).toISOString(),
+        grantedByAdminEmail: input.actorEmail,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.businessIntelligenceSubscriptions.unshift(sub);
+    } else {
+      sub.planId = plan.id;
+      sub.planName = plan.name;
+      sub.status = input.status;
+      if (input.organizationName !== undefined) sub.organizationName = input.organizationName.trim();
+      if (input.billingCycle) sub.billingCycle = input.billingCycle;
+      if (input.expiresAt !== undefined) sub.expiresAt = input.expiresAt;
+      sub.grantedByAdminEmail = input.actorEmail;
+      sub.updatedAt = now;
+    }
+
+    this.addAudit(
+      db,
+      input.actorEmail,
+      'ADMIN_UPDATE_BI_SUBSCRIPTION',
+      'bi_subscription',
+      sub.id,
+      `Set user=${user.email} plan=${plan.id} status=${input.status}.`,
+    );
+    this.saveDb(db);
+    return sub;
+  }
+
+  async recordIntelligenceReportExport(input: {
+    userId: string | null;
+    actorEmail: string;
+    reportType: BusinessReportKey | 'all';
+    countryCode: CountryCode | 'ALL';
+    currencyCode: CurrencyCode;
+    dateFrom: string | null;
+    dateTo: string | null;
+    rowCount: number;
+  }): Promise<IntelligenceReportExport> {
+    const db = this.getDb();
+    const entry: IntelligenceReportExport = {
+      id: `biexp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: input.userId,
+      actorEmail: input.actorEmail,
+      reportType: input.reportType,
+      countryCode: input.countryCode,
+      currencyCode: input.currencyCode,
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      rowCount: input.rowCount,
+      exportedAt: new Date().toISOString(),
+    };
+    db.intelligenceReportExports.unshift(entry);
+    db.intelligenceReportExports = db.intelligenceReportExports.slice(0, 250);
+    this.addAudit(
+      db,
+      input.actorEmail,
+      'EXPORT_BI_REPORT_CSV',
+      'intelligence_report',
+      input.reportType,
+      `Exported CSV report=${input.reportType}, country=${input.countryCode}, currency=${input.currencyCode}, rows=${input.rowCount}.`,
+    );
+    this.saveDb(db);
+    return entry;
   }
 
   async getAdminCredentialHash(): Promise<string | null> {
@@ -3231,6 +3546,9 @@ export class DevPreviewRepository implements MarketHubRepository {
       fxProviderConfig: db.fxProviderConfig,
       fxRateHistory: db.fxRateHistory,
       subscriptionPlans: db.subscriptionPlans,
+      businessIntelligencePlans: db.businessIntelligencePlans,
+      businessIntelligenceSubscriptions: db.businessIntelligenceSubscriptions,
+      intelligenceReportExports: db.intelligenceReportExports,
       settings: db.settings,
     };
   }

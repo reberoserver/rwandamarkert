@@ -4,6 +4,9 @@ import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import type {
+  BiSubscriptionStatus,
+  BusinessIntelAccessStatus,
+  BusinessReportKey,
   ConnectorAuthConfig,
   ConnectorExtractionConfig,
   CountryCode,
@@ -41,6 +44,11 @@ import {
   buildPriceHistorySummary,
   buildRegionalProductComparison,
 } from './server/comparison-engine.ts';
+import {
+  buildBusinessReports,
+  buildIntelligenceDashboard,
+  exportBusinessReportCsv,
+} from './server/intelligence-engine.ts';
 import { evaluateProductMatch, generateMarketIntelligenceBrief } from './server/ai.ts';
 import {
   getDemoRwandaPartnerFeed,
@@ -491,6 +499,252 @@ async function startServer() {
       });
 
       res.json(overview);
+    }),
+  );
+
+  const VALID_REPORT_KEYS: BusinessReportKey[] = [
+    'price_distribution',
+    'average_selling_prices',
+    'country_comparisons',
+    'seller_rankings',
+    'category_performance',
+    'import_price_opportunities',
+    'product_shortages',
+    'price_movement_over_time',
+  ];
+
+  const parseIntelligenceFilterQuery = (req: express.Request) => {
+    const rawCountry = String(req.query.country ?? 'ALL').trim().toUpperCase();
+    const countryCode = (rawCountry === '' || rawCountry === 'ALL' ? 'ALL' : rawCountry) as CountryCode | 'ALL';
+    const displayCurrency = (String(req.query.currency ?? 'RWF').trim().toUpperCase() || 'RWF') as CurrencyCode;
+    const dateFrom = req.query.dateFrom ? String(req.query.dateFrom).trim() : null;
+    const dateTo = req.query.dateTo ? String(req.query.dateTo).trim() : null;
+    const verifiedOnly = String(req.query.verifiedOnly ?? 'false').toLowerCase() === 'true';
+    return { countryCode, displayCurrency, dateFrom, dateTo, verifiedOnly };
+  };
+
+  // 10-Pillar East African Retail Market-Intelligence Dashboard (Public)
+  app.get(
+    '/api/intelligence/dashboard',
+    asyncHandler(async (req, res) => {
+      const filters = parseIntelligenceFilterQuery(req);
+      const ctx = await repo.getIntelligenceContextData();
+      const importsStore = getInternationalImportsStore();
+
+      const dashboard = buildIntelligenceDashboard(
+        {
+          ...ctx,
+          internationalProducts: importsStore.getProducts(),
+          internationalSuppliers: importsStore.getSuppliers(),
+          internationalCountryConfigs: importsStore.getCountryConfigs(),
+        },
+        filters,
+      );
+      res.json(dashboard);
+    }),
+  );
+
+  // Business Intelligence Subscription Plans & Caller Access Status
+  app.get(
+    '/api/intelligence/plans',
+    asyncHandler(async (req, res) => {
+      const plans = await repo.listBusinessIntelligencePlans();
+      const authHeader = req.headers.authorization;
+      let access: BusinessIntelAccessStatus = {
+        hasAccess: false,
+        accessReason: 'none',
+        canExportCsv: false,
+        planId: 'bi-free-preview',
+        planName: 'Market Explorer (Free Preview)',
+        expiresAt: null,
+        subscription: null,
+        upgradeRequired: true,
+      };
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        const session = verifySessionToken(authHeader.slice('Bearer '.length).trim());
+        if (session) {
+          access = await repo.getUserBusinessIntelAccess(session.userId, session.role);
+        }
+      }
+      res.json({ plans, access });
+    }),
+  );
+
+  // Subscribe to Paid Business Intelligence Plan
+  app.post(
+    '/api/intelligence/subscribe',
+    requireAuth,
+    rateLimit(15, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const planId = String(req.body?.planId ?? '').trim();
+      const organizationName = String(req.body?.organizationName ?? '').trim().slice(0, 180);
+      const billingCycle = req.body?.billingCycle === 'annual' ? 'annual' : 'monthly';
+      const paymentProvider = String(req.body?.paymentProvider ?? 'MTN MoMo Rwanda').trim().slice(0, 80);
+      const paymentReference = req.body?.paymentReference
+        ? String(req.body.paymentReference).trim().slice(0, 140)
+        : undefined;
+
+      if (!planId) {
+        res.status(400).json({ error: 'Please select a Business Intelligence subscription plan.' });
+        return;
+      }
+
+      try {
+        const subscription = await repo.subscribeBusinessIntelligence({
+          userId: req.auth!.userId,
+          userEmail: req.auth!.email,
+          planId,
+          organizationName,
+          billingCycle,
+          paymentProvider,
+          paymentReference,
+        });
+        const access = await repo.getUserBusinessIntelAccess(req.auth!.userId, req.auth!.role);
+        res.status(201).json({ subscription, access });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to activate subscription.',
+        });
+      }
+    }),
+  );
+
+  // 8 Paid Business Reports (Restricted to Admins & Paid Business Subscribers)
+  app.get(
+    '/api/intelligence/reports',
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const access = await repo.getUserBusinessIntelAccess(req.auth!.userId, req.auth!.role);
+      if (!access.hasAccess) {
+        const plans = await repo.listBusinessIntelligencePlans();
+        res.status(403).json({
+          error: 'An active Business Intelligence subscription or administrator role is required to view executive business reports.',
+          upgradeRequired: true,
+          access,
+          plans,
+        });
+        return;
+      }
+
+      const filters = parseIntelligenceFilterQuery(req);
+      const ctx = await repo.getIntelligenceContextData();
+      const importsStore = getInternationalImportsStore();
+
+      const reports = buildBusinessReports(
+        {
+          ...ctx,
+          internationalProducts: importsStore.getProducts(),
+          internationalSuppliers: importsStore.getSuppliers(),
+          internationalCountryConfigs: importsStore.getCountryConfigs(),
+        },
+        filters,
+      );
+
+      res.json({ access, reports });
+    }),
+  );
+
+  // Secure Downloadable CSV Reports (Restricted to Admins & Paid Business Subscribers)
+  app.get(
+    '/api/intelligence/reports/export.csv',
+    requireAuth,
+    rateLimit(30, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const access = await repo.getUserBusinessIntelAccess(req.auth!.userId, req.auth!.role);
+      if (!access.hasAccess || !access.canExportCsv) {
+        res.status(403).json({
+          error: 'An active paid Business Intelligence subscription is required to export CSV reports.',
+          upgradeRequired: true,
+        });
+        return;
+      }
+
+      const reportKey = String(req.query.report ?? 'price_distribution').trim() as BusinessReportKey;
+      if (!VALID_REPORT_KEYS.includes(reportKey)) {
+        res.status(400).json({ error: `Unsupported report type "${reportKey}".` });
+        return;
+      }
+
+      const filters = parseIntelligenceFilterQuery(req);
+      const ctx = await repo.getIntelligenceContextData();
+      const importsStore = getInternationalImportsStore();
+
+      const reports = buildBusinessReports(
+        {
+          ...ctx,
+          internationalProducts: importsStore.getProducts(),
+          internationalSuppliers: importsStore.getSuppliers(),
+          internationalCountryConfigs: importsStore.getCountryConfigs(),
+        },
+        filters,
+      );
+
+      const exported = exportBusinessReportCsv(reports, reportKey);
+      await repo.recordIntelligenceReportExport({
+        userId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        reportType: reportKey,
+        countryCode: filters.countryCode,
+        currencyCode: filters.displayCurrency,
+        dateFrom: reports.filters.dateFrom,
+        dateTo: reports.filters.dateTo,
+        rowCount: exported.rowCount,
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      res.status(200).send(exported.csv);
+    }),
+  );
+
+  // Admin BI Subscription & Export Governance
+  app.get(
+    '/api/admin/intelligence/subscriptions',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (_req, res) => {
+      const data = await repo.adminListBusinessIntelligenceOverview();
+      res.json(data);
+    }),
+  );
+
+  app.patch(
+    '/api/admin/intelligence/subscriptions/:userId',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({
+          error: 'Global settings permission is required to manage Business Intelligence subscriptions.',
+        });
+        return;
+      }
+      const userId = String(req.params.userId);
+      const planId = String(req.body?.planId ?? '').trim();
+      const status = String(req.body?.status ?? 'active').trim() as BiSubscriptionStatus;
+      const validStatuses: BiSubscriptionStatus[] = ['trialing', 'active', 'past_due', 'canceled', 'pending_payment'];
+      if (!planId || !validStatuses.includes(status)) {
+        res.status(400).json({ error: 'Valid planId and subscription status are required.' });
+        return;
+      }
+
+      try {
+        const subscription = await repo.adminUpdateBusinessIntelligenceSubscription({
+          userId,
+          actorEmail: req.auth!.email,
+          planId,
+          status,
+          organizationName:
+            req.body?.organizationName !== undefined ? String(req.body.organizationName) : undefined,
+          billingCycle: req.body?.billingCycle === 'annual' ? 'annual' : 'monthly',
+          expiresAt: req.body?.expiresAt !== undefined ? (req.body.expiresAt ? String(req.body.expiresAt) : null) : undefined,
+        });
+        res.json({ subscription });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to update BI subscription.',
+        });
+      }
     }),
   );
 

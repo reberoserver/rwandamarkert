@@ -1,4 +1,5 @@
 import type {
+  BusinessIntelligencePlan,
   Category,
   CountryRegion,
   CurrencyInfo,
@@ -338,6 +339,70 @@ export function buildCoreReferenceData() {
     },
   ];
 
+  const businessIntelligencePlans: BusinessIntelligencePlan[] = [
+    {
+      id: 'bi-free-preview',
+      slug: 'bi-free-preview',
+      name: 'Market Explorer',
+      targetAudience: 'Public market overview & live price comparisons',
+      monthlyPriceRwf: 0,
+      monthlyPriceUsd: 0,
+      reportsEnabled: false,
+      csvExportEnabled: false,
+      apiExportEnabled: false,
+      maxCountries: 1,
+      historyWindowDays: 14,
+      features: [
+        '10-pillar market intelligence overview',
+        '14-day public trend window',
+        'Data quality & freshness badges',
+      ],
+      isActive: true,
+    },
+    {
+      id: 'bi-analyst-pro',
+      slug: 'bi-analyst-pro',
+      name: 'East Africa Retail Analyst',
+      targetAudience: 'For brand managers, procurement teams, and market researchers',
+      monthlyPriceRwf: 85000,
+      monthlyPriceUsd: 62,
+      reportsEnabled: true,
+      csvExportEnabled: true,
+      apiExportEnabled: false,
+      maxCountries: 6,
+      historyWindowDays: 180,
+      features: [
+        'All 8 executive business reports',
+        'Unlimited CSV report downloads',
+        '6 East African country comparisons',
+        '180-day historical price movement',
+        'Import arbitrage & shortage alerts',
+      ],
+      isActive: true,
+    },
+    {
+      id: 'bi-enterprise-intel',
+      slug: 'bi-enterprise-intel',
+      name: 'Enterprise Market Intelligence',
+      targetAudience: 'For retail chains, distributors, banks, and regional trade bodies',
+      monthlyPriceRwf: 240000,
+      monthlyPriceUsd: 175,
+      reportsEnabled: true,
+      csvExportEnabled: true,
+      apiExportEnabled: true,
+      maxCountries: 20,
+      historyWindowDays: 365,
+      features: [
+        'All 8 executive business reports',
+        'Unlimited CSV & structured JSON exports',
+        'Full EAC + Great Lakes historical archive',
+        'Seller pricing dispersion & rank benchmarks',
+        'Dedicated regional analyst support',
+      ],
+      isActive: true,
+    },
+  ];
+
   const connectors: MarketplaceConnector[] = buildRegionalConnectors(now);
 
   const settings: SystemSettings = {
@@ -357,6 +422,7 @@ export function buildCoreReferenceData() {
     deliveryDestinations,
     categories,
     subscriptionPlans,
+    businessIntelligencePlans,
     connectors,
     settings,
   };
@@ -378,6 +444,7 @@ if (isMain) {
       deliveryDestinations,
       categories,
       subscriptionPlans,
+      businessIntelligencePlans,
       connectors,
       settings,
     } = buildCoreReferenceData();
@@ -547,6 +614,43 @@ if (isMain) {
             Boolean(plan.feedIntegrationsEnabled),
             plan.maxVariantsPerProduct ?? 10,
             plan.isActive !== false,
+          ],
+        );
+      }
+
+      for (const biPlan of businessIntelligencePlans) {
+        await client.query(
+          `INSERT INTO business_intelligence_plans (
+             id, slug, name, target_audience, monthly_price_rwf, monthly_price_usd,
+             reports_enabled, csv_export_enabled, api_export_enabled,
+             max_countries, history_window_days, features_json, is_active
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             target_audience = EXCLUDED.target_audience,
+             monthly_price_rwf = EXCLUDED.monthly_price_rwf,
+             monthly_price_usd = EXCLUDED.monthly_price_usd,
+             reports_enabled = EXCLUDED.reports_enabled,
+             csv_export_enabled = EXCLUDED.csv_export_enabled,
+             api_export_enabled = EXCLUDED.api_export_enabled,
+             max_countries = EXCLUDED.max_countries,
+             history_window_days = EXCLUDED.history_window_days,
+             features_json = EXCLUDED.features_json,
+             is_active = EXCLUDED.is_active`,
+          [
+            biPlan.id,
+            biPlan.slug,
+            biPlan.name,
+            biPlan.targetAudience,
+            biPlan.monthlyPriceRwf,
+            biPlan.monthlyPriceUsd,
+            biPlan.reportsEnabled,
+            biPlan.csvExportEnabled,
+            biPlan.apiExportEnabled,
+            biPlan.maxCountries,
+            biPlan.historyWindowDays,
+            JSON.stringify(biPlan.features),
+            biPlan.isActive,
           ],
         );
       }

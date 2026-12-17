@@ -391,7 +391,7 @@ export default function App() {
               { id: 'explore', label: 'Explore' },
               { id: 'imports', label: 'Imports' },
               { id: 'compare', label: 'Compare' },
-              { id: 'trends', label: 'Trends' },
+              { id: 'trends', label: 'Intelligence' },
               { id: 'workspace', label: 'Workspace' },
             ] as const).map((link) => (
               <button
@@ -439,7 +439,7 @@ export default function App() {
               { id: 'explore', label: 'Explore' },
               { id: 'imports', label: 'Imports' },
               { id: 'compare', label: 'Compare' },
-              { id: 'trends', label: 'Trends' },
+              { id: 'trends', label: 'Intelligence' },
               { id: 'workspace', label: 'Workspace' },
             ] as const).map((link) => (
               <button

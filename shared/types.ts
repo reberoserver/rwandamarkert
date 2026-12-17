@@ -984,5 +984,492 @@ export interface VendorAnalyticsReport {
   inventoryAlerts: VendorProductPerformanceItem[];
 }
 
+// ============================================================================
+// East African Retail Market-Intelligence Platform Types
+// ============================================================================
+
+export type DataQualityStatus = 'verified' | 'estimated' | 'insufficient_data' | 'stale';
+
+export interface DataQualityMeta {
+  status: DataQualityStatus;
+  label: string;
+  reason: string;
+  verifiedCount: number;
+  estimatedCount: number;
+  totalObservations: number;
+  lastObservedAt: string | null;
+  isStale: boolean;
+}
+
+export type BusinessReportKey =
+  | 'price_distribution'
+  | 'average_selling_prices'
+  | 'country_comparisons'
+  | 'seller_rankings'
+  | 'category_performance'
+  | 'import_price_opportunities'
+  | 'product_shortages'
+  | 'price_movement_over_time';
+
+export type BiSubscriptionStatus =
+  | 'trialing'
+  | 'active'
+  | 'past_due'
+  | 'canceled'
+  | 'pending_payment';
+
+export interface BusinessIntelligencePlan {
+  id: string;
+  slug: string;
+  name: string;
+  targetAudience: string;
+  monthlyPriceRwf: number;
+  monthlyPriceUsd: number;
+  reportsEnabled: boolean;
+  csvExportEnabled: boolean;
+  apiExportEnabled: boolean;
+  maxCountries: number;
+  historyWindowDays: number;
+  features: string[];
+  isActive: boolean;
+}
+
+export interface BusinessIntelligenceSubscription {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  userFullName?: string;
+  planId: string;
+  planName?: string;
+  organizationName: string;
+  status: BiSubscriptionStatus;
+  billingCycle: 'monthly' | 'annual';
+  paymentProvider: string;
+  paymentReference: string | null;
+  startedAt: string;
+  expiresAt: string | null;
+  grantedByAdminEmail: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessIntelAccessStatus {
+  hasAccess: boolean;
+  accessReason: 'admin' | 'bi_subscription' | 'vendor_paid_plan' | 'none';
+  canExportCsv: boolean;
+  planId: string | null;
+  planName: string | null;
+  expiresAt: string | null;
+  subscription: BusinessIntelligenceSubscription | null;
+  upgradeRequired: boolean;
+}
+
+export interface IntelligenceReportExport {
+  id: string;
+  userId: string | null;
+  actorEmail: string;
+  reportType: BusinessReportKey | 'all';
+  countryCode: CountryCode | 'ALL';
+  currencyCode: CurrencyCode;
+  dateFrom: string | null;
+  dateTo: string | null;
+  rowCount: number;
+  exportedAt: string;
+}
+
+export interface IntelligenceFilterParams {
+  countryCode: CountryCode | 'ALL';
+  displayCurrency: CurrencyCode;
+  dateFrom: string | null;
+  dateTo: string | null;
+  verifiedOnly: boolean;
+  staleAfterDays?: number;
+}
+
+// 10 Dashboard Pillars
+
+export interface PopularProductByCountryItem {
+  countryCode: CountryCode;
+  countryName: string;
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  offerCount: number;
+  verifiedOfferCount: number;
+  totalClicks: number;
+  totalSearchAppearances: number;
+  searchInterest: number;
+  lowestPrice: number | null;
+  averagePrice: number | null;
+  lastObservedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface SearchedCategoryInsight {
+  categoryId: string;
+  categoryName: string;
+  matchedSearchEvents: number;
+  cumulativeProductSearches: number;
+  trackedProducts: number;
+  activeListings: number;
+  verifiedListings: number;
+  shareOfSearchesPercent: number;
+  lastSearchedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface PriceChangeInsightItem {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  countryCode: CountryCode;
+  listingId: string;
+  sellerName: string;
+  previousPriceDisplay: number;
+  currentPriceDisplay: number;
+  changeAmountDisplay: number;
+  changePercent: number;
+  snapshotCount: number;
+  previousRecordedAt: string;
+  latestRecordedAt: string;
+  dataProvenance: DataProvenance;
+  dataQuality: DataQualityMeta;
+}
+
+export interface ProductAvailabilityOverview {
+  totalTrackedListings: number;
+  inStockCount: number;
+  lowStockCount: number;
+  outOfStockCount: number;
+  unavailableCount: number;
+  inStockRatePercent: number;
+  verifiedCoveragePercent: number;
+  recentStockTransitions: Array<{
+    id: string;
+    productId: string;
+    productName: string;
+    listingId: string;
+    sellerName: string;
+    countryCode: CountryCode;
+    fromStatus: AvailabilityStatus;
+    toStatus: AvailabilityStatus;
+    recordedAt: string;
+  }>;
+  atRiskProducts: Array<{
+    productId: string;
+    productName: string;
+    brand: string;
+    countryCode: CountryCode;
+    inStockOffers: number;
+    lowStockOffers: number;
+    outOfStockOffers: number;
+    totalUnitsKnown: number | null;
+    lastVerifiedAt: string | null;
+    dataQuality: DataQualityMeta;
+  }>;
+  dataQuality: DataQualityMeta;
+}
+
+export interface SellerCompetitionItem {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  activeListingCount: number;
+  distinctSellerCount: number;
+  verifiedSellerCount: number;
+  countryCount: number;
+  lowestPrice: number | null;
+  highestPrice: number | null;
+  averagePrice: number | null;
+  priceSpreadPercent: number;
+  competitionIntensity: 'high' | 'moderate' | 'low' | 'monopoly' | 'insufficient_data';
+  lastVerifiedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface CrossCountryPriceCell {
+  countryCode: CountryCode;
+  countryName: string;
+  offerCount: number;
+  verifiedOfferCount: number;
+  cheapestPrice: number | null;
+  averagePrice: number | null;
+  lastVerifiedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface CrossCountryPriceDifferenceItem {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  cheapestCountryCode: CountryCode | null;
+  cheapestPrice: number | null;
+  priciestCountryCode: CountryCode | null;
+  priciestPrice: number | null;
+  crossBorderGapPercent: number | null;
+  byCountry: CrossCountryPriceCell[];
+  dataQuality: DataQualityMeta;
+}
+
+export interface ImportedProductTrendItem {
+  id: string;
+  sourceKind: 'international_catalog' | 'regional_import_listing';
+  title: string;
+  supplierOrSeller: string;
+  categoryName: string;
+  destinationCountry: CountryCode;
+  originPriceConverted: number;
+  shippingKnown: boolean;
+  landedCostConverted: number | null;
+  localVerifiedAvgPrice: number | null;
+  priceAdvantagePercent: number | null;
+  deliveryDaysLabel: string;
+  orderVolume: number | null;
+  rating: number | null;
+  lastVerifiedAt: string;
+  dataQuality: DataQualityMeta;
+}
+
+export interface BrandPopularityItem {
+  brand: string;
+  productCount: number;
+  listingCount: number;
+  verifiedListingCount: number;
+  countryCount: number;
+  searchInterest: number;
+  totalClicks: number;
+  averagePrice: number | null;
+  lastObservedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface DemandTrendPoint {
+  bucketDate: string;
+  searchCount: number;
+  priceSnapshotsCount: number;
+}
+
+export interface DemandTrendsSummary {
+  totalSearchLogsInWindow: number;
+  zeroResultSearchesInWindow: number;
+  trackedProductSearchesTotal: number;
+  topSearchQueries: Array<{
+    queryText: string;
+    countryCode: CountryCode | 'ALL';
+    searchCount: number;
+    avgResultsCount: number;
+    lastSearchedAt: string;
+  }>;
+  timeSeries: DemandTrendPoint[];
+  topDemandProducts: Array<{
+    productId: string;
+    productName: string;
+    brand: string;
+    categoryName: string;
+    searchCount: number;
+    viewCount: number;
+    listingClicks: number;
+    searchAppearances: number;
+    lastUpdatedAt: string;
+    dataQuality: DataQualityMeta;
+  }>;
+  dataQuality: DataQualityMeta;
+}
+
+export interface MarketIntelligenceDashboardPayload {
+  generatedAt: string;
+  filters: IntelligenceFilterParams;
+  summary: {
+    trackedProducts: number;
+    activeListings: number;
+    verifiedListings: number;
+    estimatedOrDemoListings: number;
+    staleListings: number;
+    searchEventsInWindow: number;
+    priceObservationsInWindow: number;
+    activeCountriesCount: number;
+  };
+  dataQualityBreakdown: {
+    verifiedCount: number;
+    estimatedCount: number;
+    insufficientDataCount: number;
+    staleCount: number;
+  };
+  popularByCountry: PopularProductByCountryItem[];
+  mostSearchedCategories: SearchedCategoryInsight[];
+  fastRisingPrices: PriceChangeInsightItem[];
+  fallingPrices: PriceChangeInsightItem[];
+  productAvailability: ProductAvailabilityOverview;
+  sellerCompetition: SellerCompetitionItem[];
+  crossCountryPriceDifferences: CrossCountryPriceDifferenceItem[];
+  importedProductTrends: ImportedProductTrendItem[];
+  brandPopularity: BrandPopularityItem[];
+  demandTrends: DemandTrendsSummary;
+}
+
+// 8 Paid Business Reports
+
+export interface PriceDistributionReportRow {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  sampleCount: number;
+  verifiedSampleCount: number;
+  minPrice: number | null;
+  p25Price: number | null;
+  medianPrice: number | null;
+  averagePrice: number | null;
+  p75Price: number | null;
+  maxPrice: number | null;
+  stdDev: number | null;
+  lastObservedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface AverageSellingPriceReportRow {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  countryScope: CountryCode | 'ALL';
+  verifiedAvgPrice: number | null;
+  allOffersAvgPrice: number | null;
+  crossBorderAvgPrice: number | null;
+  spreadPercent: number | null;
+  offerCount: number;
+  verifiedOfferCount: number;
+  lastObservedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface CountryComparisonReportRow {
+  countryCode: CountryCode;
+  countryName: string;
+  defaultCurrency: CurrencyCode;
+  trackedProducts: number;
+  activeListings: number;
+  verifiedListings: number;
+  verifiedSharePercent: number;
+  averageItemPrice: number | null;
+  medianItemPrice: number | null;
+  inStockRatePercent: number;
+  searchesInWindow: number;
+  lastVerifiedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface SellerRankingReportRow {
+  rank: number;
+  sellerName: string;
+  sellerCountryCode: CountryCode;
+  dataProvenance: DataProvenance;
+  activeListings: number;
+  verifiedListings: number;
+  productsCovered: number;
+  cheapestPriceWins: number;
+  avgPriceDeltaVsMarketPercent: number | null;
+  inStockRatePercent: number;
+  totalClicks: number;
+  searchAppearances: number;
+  lastVerifiedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface CategoryPerformanceReportRow {
+  categoryId: string;
+  categoryName: string;
+  productCount: number;
+  activeListings: number;
+  verifiedListings: number;
+  verifiedSharePercent: number;
+  searchEventsInWindow: number;
+  cumulativeSearches: number;
+  averagePrice: number | null;
+  lowOrOutStockCount: number;
+  lastObservedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface ImportOpportunityReportRow {
+  id: string;
+  title: string;
+  matchedProductId: string | null;
+  supplierName: string;
+  destinationCountry: CountryCode;
+  productPriceConverted: number;
+  shippingCostConverted: number | null;
+  estimatedDutyAndTaxConverted: number | null;
+  totalLandedCostConverted: number | null;
+  localVerifiedAvgPrice: number | null;
+  estimatedSavingsConverted: number | null;
+  estimatedSavingsPercent: number | null;
+  deliveryEtaDays: string;
+  lastVerifiedAt: string;
+  dataQuality: DataQualityMeta;
+}
+
+export interface ProductShortageReportRow {
+  productId: string;
+  productName: string;
+  brand: string;
+  categoryName: string;
+  countryScope: CountryCode | 'ALL';
+  totalOffers: number;
+  inStockOffers: number;
+  lowStockOffers: number;
+  outOfStockOffers: number;
+  totalKnownUnits: number | null;
+  shortageReason: string;
+  lastStockTransitionAt: string | null;
+  lastVerifiedAt: string | null;
+  dataQuality: DataQualityMeta;
+}
+
+export interface PriceMovementPoint {
+  date: string;
+  averageNormalizedPrice: number;
+  minNormalizedPrice: number;
+  maxNormalizedPrice: number;
+  verifiedSnapshotCount: number;
+  totalSnapshotCount: number;
+}
+
+export interface PriceMovementEventRow {
+  id: string;
+  productId: string;
+  productName: string;
+  countryCode: CountryCode;
+  sellerName: string;
+  previousPriceDisplay: number | null;
+  newPriceDisplay: number;
+  changePercent: number | null;
+  source: string;
+  recordedAt: string;
+  dataQuality: DataQualityMeta;
+}
+
+export interface BusinessReportsPayload {
+  generatedAt: string;
+  filters: IntelligenceFilterParams;
+  priceDistribution: PriceDistributionReportRow[];
+  averageSellingPrices: AverageSellingPriceReportRow[];
+  countryComparisons: CountryComparisonReportRow[];
+  sellerRankings: SellerRankingReportRow[];
+  categoryPerformance: CategoryPerformanceReportRow[];
+  importPriceOpportunities: ImportOpportunityReportRow[];
+  productShortages: ProductShortageReportRow[];
+  priceMovementOverTime: {
+    series: PriceMovementPoint[];
+    events: PriceMovementEventRow[];
+    dataQuality: DataQualityMeta;
+  };
+}
+
+
 
 

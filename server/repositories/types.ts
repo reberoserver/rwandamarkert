@@ -1,6 +1,11 @@
 import type {
   AdminCountryScope,
   AuditLogEntry,
+  BiSubscriptionStatus,
+  BusinessIntelAccessStatus,
+  BusinessIntelligencePlan,
+  BusinessIntelligenceSubscription,
+  BusinessReportKey,
   Category,
   ConnectorAccessMode,
   ConnectorAuthConfig,
@@ -16,6 +21,7 @@ import type {
   FavoriteItem,
   FxProviderConfig,
   FxRateHistoryEntry,
+  IntelligenceReportExport,
   ListingType,
   MarketplaceConnector,
   NotificationItem,
@@ -67,6 +73,9 @@ export interface MarketHubDatabase {
   searches: SearchRecord[];
   notifications: NotificationItem[];
   subscriptionPlans: SubscriptionPlan[];
+  businessIntelligencePlans: BusinessIntelligencePlan[];
+  businessIntelligenceSubscriptions: BusinessIntelligenceSubscription[];
+  intelligenceReportExports: IntelligenceReportExport[];
   vendorIntegrations: VendorIntegration[];
   orders: OrderRecord[];
   auditLogs: AuditLogEntry[];
@@ -194,6 +203,9 @@ export interface AdminOverviewData {
   fxProviderConfig: FxProviderConfig;
   fxRateHistory: FxRateHistoryEntry[];
   subscriptionPlans: SubscriptionPlan[];
+  businessIntelligencePlans: BusinessIntelligencePlan[];
+  businessIntelligenceSubscriptions: BusinessIntelligenceSubscription[];
+  intelligenceReportExports: IntelligenceReportExport[];
   settings: SystemSettings;
 }
 
@@ -221,6 +233,51 @@ export interface MarketHubRepository {
   ): Promise<ProductDetailResult | null>;
   getPriceHistory(productId?: string): Promise<PriceHistoryEntry[]>;
   getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult>;
+  getIntelligenceContextData(): Promise<{
+    products: Product[];
+    listings: ProductListing[];
+    priceHistory: PriceHistoryEntry[];
+    categories: Category[];
+    countries: CountryRegion[];
+    currencies: CurrencyInfo[];
+    searches: SearchRecord[];
+    vendors: Vendor[];
+  }>;
+  listBusinessIntelligencePlans(): Promise<BusinessIntelligencePlan[]>;
+  getUserBusinessIntelAccess(userId: string, userRole: UserRole): Promise<BusinessIntelAccessStatus>;
+  subscribeBusinessIntelligence(input: {
+    userId: string;
+    userEmail: string;
+    planId: string;
+    organizationName: string;
+    billingCycle: 'monthly' | 'annual';
+    paymentProvider: string;
+    paymentReference?: string;
+  }): Promise<BusinessIntelligenceSubscription>;
+  adminListBusinessIntelligenceOverview(): Promise<{
+    plans: BusinessIntelligencePlan[];
+    subscriptions: BusinessIntelligenceSubscription[];
+    exports: IntelligenceReportExport[];
+  }>;
+  adminUpdateBusinessIntelligenceSubscription(input: {
+    userId: string;
+    actorEmail: string;
+    planId: string;
+    status: BiSubscriptionStatus;
+    organizationName?: string;
+    billingCycle?: 'monthly' | 'annual';
+    expiresAt?: string | null;
+  }): Promise<BusinessIntelligenceSubscription>;
+  recordIntelligenceReportExport(input: {
+    userId: string | null;
+    actorEmail: string;
+    reportType: BusinessReportKey | 'all';
+    countryCode: CountryCode | 'ALL';
+    currencyCode: CurrencyCode;
+    dateFrom: string | null;
+    dateTo: string | null;
+    rowCount: number;
+  }): Promise<IntelligenceReportExport>;
 
   // Auth & Users
   getAdminCredentialHash(): Promise<string | null>;

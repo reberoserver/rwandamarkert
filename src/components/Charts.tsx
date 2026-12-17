@@ -2,8 +2,12 @@ import { useMemo, useState } from 'react';
 import type {
   CurrencyCode,
   CurrencyInfo,
+  DataQualityMeta,
+  DemandTrendPoint,
   PriceHistoryEntry,
   PriceHistorySummary,
+  PriceMovementPoint,
+  ProductAvailabilityOverview,
 } from '../../shared/types.ts';
 import { convertAmount, formatDateShort, formatMoney } from '../utils/format.ts';
 
@@ -15,6 +19,41 @@ interface PriceHistoryChartProps {
 }
 
 type RangeKey = 'all' | '30d' | '14d' | '7d';
+
+export function DataQualityLabel({
+  meta,
+  compact = false,
+}: {
+  meta: DataQualityMeta;
+  compact?: boolean;
+}) {
+  const tone =
+    meta.status === 'verified'
+      ? 'text-emerald-700'
+      : meta.status === 'estimated'
+        ? 'text-amber-700'
+        : meta.status === 'stale'
+          ? 'text-orange-700'
+          : 'text-slate-500';
+
+  const shortText =
+    meta.status === 'verified'
+      ? 'Verified'
+      : meta.status === 'estimated'
+        ? 'Estimated'
+        : meta.status === 'stale'
+          ? 'Stale'
+          : 'Insufficient data';
+
+  return (
+    <span
+      title={`${meta.label}: ${meta.reason}`}
+      className={`text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap ${tone}`}
+    >
+      {compact ? shortText : meta.label}
+    </span>
+  );
+}
 
 export function PriceHistoryChart({
   history,
@@ -399,3 +438,254 @@ export function CategoryDistributionChart({ data }: { data: CategoryBarItem[] })
     </div>
   );
 }
+
+export function AvailabilityBreakdownChart({
+  overview,
+}: {
+  overview: ProductAvailabilityOverview;
+}) {
+  const total = Math.max(1, overview.totalTrackedListings);
+  const inPct = (overview.inStockCount / total) * 100;
+  const lowPct = (overview.lowStockCount / total) * 100;
+  const outPct = (overview.outOfStockCount / total) * 100;
+  const unavailPct = (overview.unavailableCount / total) * 100;
+
+  return (
+    <div className="space-y-4">
+      <div className="h-3.5 w-full bg-slate-100 rounded-sm overflow-hidden flex">
+        {overview.inStockCount > 0 ? (
+          <div className="bg-emerald-600 h-full" style={{ width: `${inPct}%` }} title={`In Stock: ${overview.inStockCount}`} />
+        ) : null}
+        {overview.lowStockCount > 0 ? (
+          <div className="bg-amber-500 h-full" style={{ width: `${lowPct}%` }} title={`Low Stock: ${overview.lowStockCount}`} />
+        ) : null}
+        {overview.outOfStockCount > 0 ? (
+          <div className="bg-red-600 h-full" style={{ width: `${outPct}%` }} title={`Out of Stock: ${overview.outOfStockCount}`} />
+        ) : null}
+        {overview.unavailableCount > 0 ? (
+          <div className="bg-slate-400 h-full" style={{ width: `${unavailPct}%` }} title={`Unavailable: ${overview.unavailableCount}`} />
+        ) : null}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+          <p className="text-slate-500">In Stock</p>
+          <p className="text-lg font-bold text-emerald-700 mt-0.5">{overview.inStockCount}</p>
+        </div>
+        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+          <p className="text-slate-500">Low Stock</p>
+          <p className="text-lg font-bold text-amber-700 mt-0.5">{overview.lowStockCount}</p>
+        </div>
+        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+          <p className="text-slate-500">Out of Stock</p>
+          <p className="text-lg font-bold text-red-700 mt-0.5">{overview.outOfStockCount}</p>
+        </div>
+        <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+          <p className="text-slate-500">Unavailable</p>
+          <p className="text-lg font-bold text-slate-600 mt-0.5">{overview.unavailableCount}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function HorizontalMetricBarChart({
+  title,
+  items,
+  emptyText,
+}: {
+  title?: string;
+  items: Array<{ label: string; value: number; formattedValue: string; subLabel?: string }>;
+  emptyText?: string;
+}) {
+  if (items.length === 0) {
+    return (
+      <div className="p-4 border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
+        {emptyText ?? 'No verified observations in selected filter window.'}
+      </div>
+    );
+  }
+  const maxVal = Math.max(1, ...items.map((i) => i.value));
+
+  return (
+    <div className="space-y-3">
+      {title ? <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{title}</h4> : null}
+      {items.map((item) => {
+        const pct = Math.max(3, Math.round((item.value / maxVal) * 100));
+        return (
+          <div key={item.label} className="space-y-1">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="font-medium text-slate-800 truncate">{item.label}</span>
+              <span className="text-slate-600 tabular-nums whitespace-nowrap shrink-0">
+                {item.formattedValue}
+                {item.subLabel ? ` · ${item.subLabel}` : ''}
+              </span>
+            </div>
+            <div className="h-2 bg-slate-100 rounded-sm overflow-hidden">
+              <div className="h-full bg-emerald-700" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function DemandTimelineChart({ series }: { series: DemandTrendPoint[] }) {
+  if (series.length === 0) {
+    return (
+      <div className="h-44 flex items-center justify-center border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
+        Insufficient timestamped demand events in selected date window.
+      </div>
+    );
+  }
+
+  const width = 620;
+  const height = 180;
+  const padX = 28;
+  const padY = 20;
+  const maxVal = Math.max(1, ...series.map((s) => Math.max(s.searchCount, s.priceSnapshotsCount)));
+  const slotWidth = (width - padX * 2) / Math.max(1, series.length);
+  const barWidth = Math.max(6, Math.min(24, slotWidth * 0.34));
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between text-xs text-slate-500">
+        <span>Timestamped Search Events &amp; Price Snapshots by Day</span>
+        <div className="flex items-center gap-4">
+          <span className="text-emerald-700 font-medium">Searches</span>
+          <span className="text-slate-700 font-medium">Price Snapshots</span>
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-44 bg-white border border-slate-200 rounded-lg"
+        role="img"
+        aria-label="Daily demand and price snapshot timeline chart"
+      >
+        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#CBD5E1" />
+        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#F1F5F9" strokeDasharray="3 3" />
+        {series.map((pt, idx) => {
+          const centerX = padX + idx * slotWidth + slotWidth / 2;
+          const usableH = height - padY * 2;
+          const searchH = (pt.searchCount / maxVal) * usableH;
+          const snapH = (pt.priceSnapshotsCount / maxVal) * usableH;
+          return (
+            <g key={pt.bucketDate}>
+              <title>{`${pt.bucketDate}: ${pt.searchCount} search(es), ${pt.priceSnapshotsCount} price snapshot(s)`}</title>
+              <rect
+                x={centerX - barWidth - 1}
+                y={height - padY - searchH}
+                width={barWidth}
+                height={Math.max(2, searchH)}
+                fill="#047857"
+                rx="1"
+              />
+              <rect
+                x={centerX + 1}
+                y={height - padY - snapH}
+                width={barWidth}
+                height={Math.max(2, snapH)}
+                fill="#334155"
+                rx="1"
+              />
+              {series.length <= 10 || idx === 0 || idx === series.length - 1 ? (
+                <text
+                  x={centerX}
+                  y={height - 5}
+                  textAnchor="middle"
+                  fontSize="9"
+                  fill="#64748B"
+                >
+                  {pt.bucketDate.slice(5)}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+export function PriceBandSeriesChart({
+  series,
+  currency,
+  currencies,
+}: {
+  series: PriceMovementPoint[];
+  currency: CurrencyCode;
+  currencies: CurrencyInfo[];
+}) {
+  if (series.length < 2) {
+    return (
+      <div className="h-44 flex items-center justify-center border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
+        Insufficient time-series points ({series.length} day observed; need 2+ days to plot price movement).
+      </div>
+    );
+  }
+
+  const width = 640;
+  const height = 190;
+  const padX = 28;
+  const padY = 22;
+  const allVals = series.flatMap((s) => [s.minNormalizedPrice, s.maxNormalizedPrice]);
+  const minVal = Math.min(...allVals);
+  const maxVal = Math.max(...allVals);
+  const span = maxVal - minVal || Math.max(1, maxVal * 0.1);
+
+  const toCoord = (idx: number, val: number) => ({
+    x: padX + (idx / (series.length - 1)) * (width - padX * 2),
+    y: padY + ((maxVal - val) / span) * (height - padY * 2),
+  });
+
+  const avgPath = series
+    .map((pt, i) => {
+      const c = toCoord(i, pt.averageNormalizedPrice);
+      return `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`;
+    })
+    .join(' ');
+
+  const upperPts = series.map((pt, i) => toCoord(i, pt.maxNormalizedPrice));
+  const lowerPts = [...series].reverse().map((pt, i) => toCoord(series.length - 1 - i, pt.minNormalizedPrice));
+  const bandPath =
+    `M ${upperPts[0].x} ${upperPts[0].y} ` +
+    upperPts.slice(1).map((c) => `L ${c.x} ${c.y}`).join(' ') +
+    ' ' +
+    lowerPts.map((c) => `L ${c.x} ${c.y}`).join(' ') +
+    ' Z';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 tabular-nums">
+        <span>Observed Market Price Band ({series[0].date} to {series[series.length - 1].date})</span>
+        <span>
+          Range: {formatMoney(minVal, currency, currencies)} – {formatMoney(maxVal, currency, currencies)}
+        </span>
+      </div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-48 bg-white border border-slate-200 rounded-lg"
+        role="img"
+        aria-label="Average price movement and min-max band over time"
+      >
+        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#E2E8F0" strokeDasharray="3 3" />
+        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#E2E8F0" />
+        <path d={bandPath} fill="rgba(4, 120, 87, 0.1)" />
+        <path d={avgPath} fill="none" stroke="#047857" strokeWidth="2.5" strokeLinecap="round" />
+        {series.map((pt, idx) => {
+          const c = toCoord(idx, pt.averageNormalizedPrice);
+          return (
+            <g key={pt.date}>
+              <title>
+                {`${pt.date}: Avg ${formatMoney(pt.averageNormalizedPrice, currency, currencies)} (${pt.totalSnapshotCount} snapshots)`}
+              </title>
+              <circle cx={c.x} cy={c.y} r="4" fill="#FFFFFF" stroke="#047857" strokeWidth="2" />
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+

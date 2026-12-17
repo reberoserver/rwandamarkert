@@ -11,6 +11,9 @@ import {
 import type {
   AdminCountryScope,
   AuditLogEntry,
+  BiSubscriptionStatus,
+  BusinessIntelligencePlan,
+  BusinessIntelligenceSubscription,
   Category,
   CountryCode,
   CountryRegion,
@@ -19,6 +22,7 @@ import type {
   DeliveryDestination,
   FxProviderConfig,
   FxRateHistoryEntry,
+  IntelligenceReportExport,
   ListingVisibilityTier,
   MarketplaceConnector,
   OrderRecord,
@@ -38,6 +42,7 @@ import type {
 import { formatDateShort, formatMoney } from '../utils/format.ts';
 import { ConnectorManagerPanel } from './ConnectorManagerPanel.tsx';
 import { AdminInternationalImportsPanel } from './AdminInternationalImportsPanel.tsx';
+import { BusinessReportsPanel } from './BusinessReportsPanel.tsx';
 
 interface AdminOverviewPayload {
   users: PublicUser[];
@@ -57,6 +62,9 @@ interface AdminOverviewPayload {
   fxProviderConfig: FxProviderConfig;
   fxRateHistory: FxRateHistoryEntry[];
   subscriptionPlans: SubscriptionPlan[];
+  businessIntelligencePlans: BusinessIntelligencePlan[];
+  businessIntelligenceSubscriptions: BusinessIntelligenceSubscription[];
+  intelligenceReportExports: IntelligenceReportExport[];
   settings: SystemSettings;
 }
 
@@ -76,6 +84,8 @@ type AdminSection =
   | 'vendors'
   | 'products'
   | 'users'
+  | 'bi_subscriptions'
+  | 'bi_reports'
   | 'categories'
   | 'regional'
   | 'settings'
@@ -174,6 +184,21 @@ export function AdminDashboard({
   >({});
   const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
   const [savingVendorId, setSavingVendorId] = useState<string | null>(null);
+
+  // Business Intelligence Subscription Admin Editor & Embedded Report Filters
+  const [biTargetUserId, setBiTargetUserId] = useState('');
+  const [biPlanId, setBiPlanId] = useState('bi-analyst-pro');
+  const [biStatus, setBiStatus] = useState<BiSubscriptionStatus>('active');
+  const [biOrganizationName, setBiOrganizationName] = useState('');
+  const [biBillingCycle, setBiBillingCycle] = useState<'monthly' | 'annual'>('monthly');
+  const [biExpiresAt, setBiExpiresAt] = useState('');
+  const [savingBiSub, setSavingBiSub] = useState(false);
+
+  const [adminReportCountry, setAdminReportCountry] = useState<CountryCode | 'ALL'>('ALL');
+  const [adminReportCurrency, setAdminReportCurrency] = useState<CurrencyCode>('RWF');
+  const [adminReportDateFrom, setAdminReportDateFrom] = useState('');
+  const [adminReportDateTo, setAdminReportDateTo] = useState('');
+  const [adminReportVerifiedOnly, setAdminReportVerifiedOnly] = useState(false);
 
   const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'super_admin'));
 
@@ -735,8 +760,75 @@ export function AdminDashboard({
     }
   }
 
+  async function saveBiSubscription(e: React.FormEvent) {
+    e.preventDefault();
+    if (!biTargetUserId) {
+      setError('Select a user account to assign or update a Business Intelligence subscription.');
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    setSavingBiSub(true);
+    try {
+      const resp = await fetch(`/api/admin/intelligence/subscriptions/${encodeURIComponent(biTargetUserId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          planId: biPlanId,
+          status: biStatus,
+          organizationName: biOrganizationName.trim() || undefined,
+          billingCycle: biBillingCycle,
+          expiresAt: biExpiresAt ? new Date(`${biExpiresAt}T23:59:59Z`).toISOString() : null,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json.error || 'Failed to save Business Intelligence subscription.');
+      }
+      await loadOverview();
+      setFeedback(
+        `Saved BI subscription (${json.subscription?.planId ?? biPlanId} · ${json.subscription?.status ?? biStatus}).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save BI subscription.');
+    } finally {
+      setSavingBiSub(false);
+    }
+  }
+
+  async function quickUpdateBiStatus(sub: BusinessIntelligenceSubscription, nextStatus: BiSubscriptionStatus) {
+    setError(null);
+    setFeedback(null);
+    setSavingBiSub(true);
+    try {
+      const resp = await fetch(`/api/admin/intelligence/subscriptions/${encodeURIComponent(sub.userId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          planId: sub.planId,
+          status: nextStatus,
+          organizationName: sub.organizationName,
+          billingCycle: sub.billingCycle,
+          expiresAt: sub.expiresAt,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json.error || 'Failed to update BI subscription status.');
+      }
+      await loadOverview();
+      setFeedback(`Updated BI subscription for ${sub.userEmail ?? sub.userId} to ${nextStatus}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update BI subscription.');
+    } finally {
+      setSavingBiSub(false);
+    }
+  }
+
   const sidebarItems: { id: AdminSection; label: string }[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'bi_reports', label: 'Executive BI Reports' },
+    { id: 'bi_subscriptions', label: 'BI Subscriptions & Exports' },
     { id: 'marketplaces', label: 'Marketplaces & Scanner' },
     { id: 'international_imports', label: 'International Imports' },
     { id: 'scan_history', label: 'Scan History & Logs' },
@@ -1622,6 +1714,347 @@ export function AdminDashboard({
                       ) : null}
                     </div>
                   ))}
+                </div>
+              </div>
+            ) : null}
+
+            {section === 'bi_reports' ? (
+              <div className="space-y-4">
+                <div className="border border-slate-200 bg-white rounded-xl p-4 flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">Executive Business Intelligence Reports</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Authorized administrator view of all 8 verified market reports and downloadable CSV exports.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <select
+                      aria-label="Admin report country"
+                      value={adminReportCountry}
+                      onChange={(e) => setAdminReportCountry(e.target.value as CountryCode | 'ALL')}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="ALL">All Countries</option>
+                      {data.countries.map((c) => (
+                        <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Admin report currency"
+                      value={adminReportCurrency}
+                      onChange={(e) => setAdminReportCurrency(e.target.value as CurrencyCode)}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {data.currencies.map((curr) => (
+                        <option key={curr.code} value={curr.code}>{curr.code}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="date"
+                      aria-label="Admin report start date"
+                      value={adminReportDateFrom}
+                      onChange={(e) => setAdminReportDateFrom(e.target.value)}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <input
+                      type="date"
+                      aria-label="Admin report end date"
+                      value={adminReportDateTo}
+                      onChange={(e) => setAdminReportDateTo(e.target.value)}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <label className="flex items-center gap-1.5 text-slate-700 px-2">
+                      <input
+                        type="checkbox"
+                        checked={adminReportVerifiedOnly}
+                        onChange={(e) => setAdminReportVerifiedOnly(e.target.checked)}
+                      />
+                      Verified only
+                    </label>
+                  </div>
+                </div>
+
+                <BusinessReportsPanel
+                  authToken={authToken}
+                  countryFilter={adminReportCountry}
+                  currency={adminReportCurrency}
+                  currencies={data.currencies}
+                  dateFrom={adminReportDateFrom}
+                  dateTo={adminReportDateTo}
+                  verifiedOnly={adminReportVerifiedOnly}
+                  initialSubTab="reports"
+                  onRequireAuth={onRequireAuth}
+                />
+              </div>
+            ) : null}
+
+            {section === 'bi_subscriptions' ? (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="border border-slate-200 bg-white rounded-xl p-4">
+                    <p className="text-xs text-slate-500">Active BI Subscribers</p>
+                    <p className="text-2xl font-bold text-emerald-700 tabular-nums mt-1">
+                      {(data.businessIntelligenceSubscriptions ?? []).filter(
+                        (s) => s.status === 'active' || s.status === 'trialing',
+                      ).length}
+                    </p>
+                  </div>
+                  <div className="border border-slate-200 bg-white rounded-xl p-4">
+                    <p className="text-xs text-slate-500">BI Tiers Configured</p>
+                    <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                      {(data.businessIntelligencePlans ?? []).length}
+                    </p>
+                  </div>
+                  <div className="border border-slate-200 bg-white rounded-xl p-4">
+                    <p className="text-xs text-slate-500">CSV Report Exports Logged</p>
+                    <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                      {(data.intelligenceReportExports ?? []).length}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Grant or Update User BI Subscription */}
+                <form
+                  onSubmit={saveBiSubscription}
+                  className="border border-slate-200 bg-white rounded-xl p-5 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Manage Business Intelligence Subscriptions
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Assign paid Business Intelligence subscriptions, enterprise trials, or revoke report export access for user accounts.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                      <label htmlFor="bi-user" className="block font-medium text-slate-700 mb-1">
+                        User Account
+                      </label>
+                      <select
+                        id="bi-user"
+                        required
+                        value={biTargetUserId}
+                        onChange={(e) => setBiTargetUserId(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="">Select user...</option>
+                        {data.users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.email} ({u.role})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="bi-plan" className="block font-medium text-slate-700 mb-1">
+                        BI Plan Tier
+                      </label>
+                      <select
+                        id="bi-plan"
+                        value={biPlanId}
+                        onChange={(e) => setBiPlanId(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {(data.businessIntelligencePlans ?? []).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({formatMoney(p.monthlyPriceRwf, 'RWF', data.currencies)}/mo)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="bi-status" className="block font-medium text-slate-700 mb-1">
+                        Subscription Status
+                      </label>
+                      <select
+                        id="bi-status"
+                        value={biStatus}
+                        onChange={(e) => setBiStatus(e.target.value as BiSubscriptionStatus)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="active">active</option>
+                        <option value="trialing">trialing</option>
+                        <option value="past_due">past_due</option>
+                        <option value="pending_payment">pending_payment</option>
+                        <option value="canceled">canceled</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="bi-org" className="block font-medium text-slate-700 mb-1">
+                        Organization Name
+                      </label>
+                      <input
+                        id="bi-org"
+                        value={biOrganizationName}
+                        onChange={(e) => setBiOrganizationName(e.target.value)}
+                        placeholder="e.g. Kigali Retail Advisory"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="bi-cycle" className="block font-medium text-slate-700 mb-1">
+                        Billing Cycle
+                      </label>
+                      <select
+                        id="bi-cycle"
+                        value={biBillingCycle}
+                        onChange={(e) => setBiBillingCycle(e.target.value as 'monthly' | 'annual')}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="monthly">monthly</option>
+                        <option value="annual">annual</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="bi-expiry" className="block font-medium text-slate-700 mb-1">
+                        Expires On (optional)
+                      </label>
+                      <input
+                        id="bi-expiry"
+                        type="date"
+                        value={biExpiresAt}
+                        onChange={(e) => setBiExpiresAt(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingBiSub}
+                    className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg"
+                  >
+                    {savingBiSub ? 'Saving BI Subscription...' : 'Save BI Subscription'}
+                  </button>
+                </form>
+
+                {/* Active & Historical BI Subscriptions */}
+                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Business Intelligence Subscribers ({(data.businessIntelligenceSubscriptions ?? []).length})
+                  </h3>
+                  {(data.businessIntelligenceSubscriptions ?? []).length === 0 ? (
+                    <p className="text-xs text-slate-500">No Business Intelligence subscriptions recorded yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 pr-3 font-medium">Subscriber</th>
+                            <th className="py-2 pr-3 font-medium">Organization</th>
+                            <th className="py-2 pr-3 font-medium">Plan</th>
+                            <th className="py-2 pr-3 font-medium">Status</th>
+                            <th className="py-2 pr-3 font-medium">Expires</th>
+                            <th className="py-2 font-medium text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums">
+                          {(data.businessIntelligenceSubscriptions ?? []).map((sub) => (
+                            <tr key={sub.id}>
+                              <td className="py-2.5 pr-3">
+                                <p className="font-medium text-slate-900">{sub.userEmail || sub.userId}</p>
+                                <p className="text-[11px] text-slate-500">{sub.paymentProvider}</p>
+                              </td>
+                              <td className="py-2.5 pr-3 text-slate-700">{sub.organizationName}</td>
+                              <td className="py-2.5 pr-3 font-medium text-slate-900">
+                                {sub.planName || sub.planId} ({sub.billingCycle})
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                <span
+                                  className={`font-semibold ${
+                                    sub.status === 'active' || sub.status === 'trialing'
+                                      ? 'text-emerald-700'
+                                      : sub.status === 'canceled'
+                                        ? 'text-red-700'
+                                        : 'text-amber-700'
+                                  }`}
+                                >
+                                  {sub.status}
+                                </span>
+                              </td>
+                              <td className="py-2.5 pr-3 text-slate-500 whitespace-nowrap">
+                                {sub.expiresAt ? formatDateShort(sub.expiresAt) : 'No expiry'}
+                              </td>
+                              <td className="py-2.5 text-right whitespace-nowrap space-x-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBiTargetUserId(sub.userId);
+                                    setBiPlanId(sub.planId);
+                                    setBiStatus(sub.status);
+                                    setBiOrganizationName(sub.organizationName);
+                                    setBiBillingCycle(sub.billingCycle);
+                                    setBiExpiresAt(sub.expiresAt ? sub.expiresAt.slice(0, 10) : '');
+                                  }}
+                                  className="px-2.5 py-1 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                                >
+                                  Edit
+                                </button>
+                                {sub.status !== 'canceled' ? (
+                                  <button
+                                    type="button"
+                                    disabled={savingBiSub}
+                                    onClick={() => quickUpdateBiStatus(sub, 'canceled')}
+                                    className="px-2.5 py-1 bg-red-50 text-red-700 rounded hover:bg-red-100"
+                                  >
+                                    Revoke
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={savingBiSub}
+                                    onClick={() => quickUpdateBiStatus(sub, 'active')}
+                                    className="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded hover:bg-emerald-100"
+                                  >
+                                    Reactivate
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* CSV Report Export Audit Log */}
+                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Intelligence CSV Report Export Log ({(data.intelligenceReportExports ?? []).length})
+                  </h3>
+                  {(data.intelligenceReportExports ?? []).length === 0 ? (
+                    <p className="text-xs text-slate-500">No CSV report exports recorded yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 pr-3 font-medium">Actor</th>
+                            <th className="py-2 pr-3 font-medium">Report</th>
+                            <th className="py-2 pr-3 font-medium">Scope</th>
+                            <th className="py-2 pr-3 font-medium">Rows</th>
+                            <th className="py-2 font-medium text-right">Exported</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums">
+                          {(data.intelligenceReportExports ?? []).map((exp) => (
+                            <tr key={exp.id}>
+                              <td className="py-2 pr-3 font-medium text-slate-900">{exp.actorEmail}</td>
+                              <td className="py-2 pr-3 font-mono text-slate-700">{exp.reportType}</td>
+                              <td className="py-2 pr-3 text-slate-600">
+                                {exp.countryCode} · {exp.currencyCode}
+                              </td>
+                              <td className="py-2 pr-3 text-slate-700">{exp.rowCount}</td>
+                              <td className="py-2 text-right text-slate-500 whitespace-nowrap">
+                                {formatDateShort(exp.exportedAt)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}

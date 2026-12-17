@@ -3,6 +3,11 @@ import type {
   AdminCountryScope,
   AuditLogEntry,
   AvailabilityStatus,
+  BiSubscriptionStatus,
+  BusinessIntelAccessStatus,
+  BusinessIntelligencePlan,
+  BusinessIntelligenceSubscription,
+  BusinessReportKey,
   Category,
   CountryCode,
   CountryRegion,
@@ -12,6 +17,7 @@ import type {
   FavoriteItem,
   FxProviderConfig,
   FxRateHistoryEntry,
+  IntelligenceReportExport,
   ListingType,
   MarketplaceConnector,
   NotificationItem,
@@ -792,6 +798,435 @@ export class PostgresRepository implements MarketHubRepository {
         totalSearches: products.reduce((acc, p) => acc + p.searchCount, 0),
       },
     };
+  }
+
+  private mapBiPlanRow(r: Record<string, unknown>): BusinessIntelligencePlan {
+    return {
+      id: String(r.id),
+      slug: String(r.slug),
+      name: String(r.name),
+      targetAudience: String(r.target_audience),
+      monthlyPriceRwf: Number(r.monthly_price_rwf),
+      monthlyPriceUsd: Number(r.monthly_price_usd),
+      reportsEnabled: Boolean(r.reports_enabled),
+      csvExportEnabled: Boolean(r.csv_export_enabled),
+      apiExportEnabled: Boolean(r.api_export_enabled),
+      maxCountries: Number(r.max_countries),
+      historyWindowDays: Number(r.history_window_days),
+      features: Array.isArray(r.features_json) ? (r.features_json as string[]) : [],
+      isActive: Boolean(r.is_active),
+    };
+  }
+
+  private mapBiSubscriptionRow(r: Record<string, unknown>): BusinessIntelligenceSubscription {
+    return {
+      id: String(r.external_id || r.id),
+      userId: String(r.user_ext_id ?? r.user_id),
+      userEmail: r.user_email ? String(r.user_email) : undefined,
+      userFullName: r.user_full_name ? String(r.user_full_name) : undefined,
+      planId: String(r.plan_id),
+      planName: r.plan_name ? String(r.plan_name) : undefined,
+      organizationName: String(r.organization_name || ''),
+      status: r.status as BiSubscriptionStatus,
+      billingCycle: (r.billing_cycle === 'annual' ? 'annual' : 'monthly'),
+      paymentProvider: String(r.payment_provider || 'MTN MoMo Rwanda'),
+      paymentReference: r.payment_reference ? String(r.payment_reference) : null,
+      startedAt: iso(r.started_at),
+      expiresAt: r.expires_at ? iso(r.expires_at) : null,
+      grantedByAdminEmail: r.granted_by_admin_email ? String(r.granted_by_admin_email) : null,
+      createdAt: iso(r.created_at),
+      updatedAt: iso(r.updated_at),
+    };
+  }
+
+  async getIntelligenceContextData() {
+    const [categories, countries, currencies, products, listings, priceHistory, searchesRes, vendorsRes] =
+      await Promise.all([
+        this.getCategoriesTx(),
+        this.getCountriesTx(),
+        this.getCurrenciesTx(),
+        this.getProductsTx(false),
+        this.getListingsTx(false),
+        this.getPriceHistoryTx(),
+        pgQuery(
+          `SELECT COALESCE(external_id, id::text) AS ext_id, query_text, country_code, results_count, searched_at
+           FROM searches ORDER BY searched_at DESC LIMIT 5000`,
+        ),
+        pgQuery(
+          `SELECT v.*, COALESCE(u.external_id, u.id::text) AS owner_ext_id
+           FROM vendors v JOIN users u ON u.id = v.owner_user_id WHERE v.deleted_at IS NULL`,
+        ),
+      ]);
+
+    const searches: SearchRecord[] = searchesRes.rows.map((r) => ({
+      id: String(r.ext_id),
+      queryText: String(r.query_text),
+      countryCode: (r.country_code || 'RW') as CountryCode,
+      resultsCount: Number(r.results_count ?? 0),
+      searchedAt: iso(r.searched_at),
+    }));
+    const vendors: Vendor[] = vendorsRes.rows.map((r) => mapPgVendorRow(r, String(r.owner_ext_id)));
+
+    return { products, listings, priceHistory, categories, countries, currencies, searches, vendors };
+  }
+
+  async listBusinessIntelligencePlans(): Promise<BusinessIntelligencePlan[]> {
+    const res = await pgQuery(
+      `SELECT * FROM business_intelligence_plans WHERE is_active = TRUE ORDER BY monthly_price_rwf ASC`,
+    );
+    return res.rows.map((r) => this.mapBiPlanRow(r));
+  }
+
+  async getUserBusinessIntelAccess(userId: string, userRole: UserRole): Promise<BusinessIntelAccessStatus> {
+    if (userRole === 'super_admin' || userRole === 'admin') {
+      return {
+        hasAccess: true,
+        accessReason: 'admin',
+        canExportCsv: true,
+        planId: 'bi-enterprise-intel',
+        planName: 'Administrator Governance Access',
+        expiresAt: null,
+        subscription: null,
+        upgradeRequired: false,
+      };
+    }
+
+    const subRes = await pgQuery(
+      `SELECT s.*, COALESCE(u.external_id, u.id::text) AS user_ext_id, u.email AS user_email, u.full_name AS user_full_name,
+              p.name AS plan_name, p.reports_enabled, p.csv_export_enabled
+       FROM business_intelligence_subscriptions s
+       JOIN users u ON u.id = s.user_id
+       JOIN business_intelligence_plans p ON p.id = s.plan_id
+       WHERE (u.external_id = $1 OR u.id::text = $1)
+         AND s.status IN ('active', 'trialing')
+         AND (s.expires_at IS NULL OR s.expires_at > NOW())
+       ORDER BY s.updated_at DESC
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (subRes.rowCount && subRes.rows[0].reports_enabled) {
+      const row = subRes.rows[0];
+      return {
+        hasAccess: true,
+        accessReason: 'bi_subscription',
+        canExportCsv: Boolean(row.csv_export_enabled),
+        planId: String(row.plan_id),
+        planName: String(row.plan_name),
+        expiresAt: row.expires_at ? iso(row.expires_at) : null,
+        subscription: this.mapBiSubscriptionRow(row),
+        upgradeRequired: false,
+      };
+    }
+
+    const vndRes = await pgQuery(
+      `SELECT sp.id AS plan_id, sp.name AS plan_name, sp.monthly_price_rwf, sp.market_intel_access
+       FROM vendors v
+       JOIN users u ON u.id = v.owner_user_id
+       JOIN subscription_plans sp ON sp.id = v.subscription_plan_id
+       WHERE (u.external_id = $1 OR u.id::text = $1)
+         AND v.deleted_at IS NULL
+         AND v.subscription_status = 'active'
+         AND sp.monthly_price_rwf > 0
+         AND sp.market_intel_access = TRUE
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (vndRes.rowCount) {
+      const row = vndRes.rows[0];
+      return {
+        hasAccess: true,
+        accessReason: 'vendor_paid_plan',
+        canExportCsv: true,
+        planId: String(row.plan_id),
+        planName: `${String(row.plan_name)} Merchant Plan`,
+        expiresAt: null,
+        subscription: null,
+        upgradeRequired: false,
+      };
+    }
+
+    return {
+      hasAccess: false,
+      accessReason: 'none',
+      canExportCsv: false,
+      planId: 'bi-free-preview',
+      planName: 'Market Explorer (Free Preview)',
+      expiresAt: null,
+      subscription: null,
+      upgradeRequired: true,
+    };
+  }
+
+  async subscribeBusinessIntelligence(input: {
+    userId: string;
+    userEmail: string;
+    planId: string;
+    organizationName: string;
+    billingCycle: 'monthly' | 'annual';
+    paymentProvider: string;
+    paymentReference?: string;
+  }): Promise<BusinessIntelligenceSubscription> {
+    return withTransaction(async (client) => {
+      const planRes = await client.query(
+        `SELECT * FROM business_intelligence_plans WHERE id = $1 AND is_active = TRUE`,
+        [input.planId],
+      );
+      if (!planRes.rowCount) {
+        throw new Error('Selected Business Intelligence plan was not found.');
+      }
+      const plan = planRes.rows[0];
+      const userRes = await client.query(
+        `SELECT id, external_id, email, full_name FROM users WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
+        [input.userId],
+      );
+      if (!userRes.rowCount) {
+        throw new Error('User account not found.');
+      }
+      const userRow = userRes.rows[0];
+      const orgName = input.organizationName.trim() || String(userRow.full_name);
+      const durationDays = input.billingCycle === 'annual' ? 365 : 30;
+      const expiresAt =
+        Number(plan.monthly_price_rwf) > 0
+          ? new Date(Date.now() + durationDays * 86400_000).toISOString()
+          : null;
+      const ref = input.paymentReference ?? `BI-${Date.now()}`;
+
+      const existing = await client.query(
+        `SELECT id FROM business_intelligence_subscriptions WHERE user_id = $1 LIMIT 1`,
+        [userRow.id],
+      );
+
+      let subRow: Record<string, unknown>;
+      if (existing.rowCount) {
+        const upd = await client.query(
+          `UPDATE business_intelligence_subscriptions
+           SET plan_id = $2, organization_name = $3, status = 'active', billing_cycle = $4,
+               payment_provider = $5, payment_reference = $6, started_at = NOW(), expires_at = $7, updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [existing.rows[0].id, plan.id, orgName, input.billingCycle, input.paymentProvider, ref, expiresAt],
+        );
+        subRow = upd.rows[0];
+      } else {
+        const extId = `bisub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const ins = await client.query(
+          `INSERT INTO business_intelligence_subscriptions (
+             external_id, user_id, plan_id, organization_name, status, billing_cycle,
+             payment_provider, payment_reference, started_at, expires_at
+           ) VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, NOW(), $8)
+           RETURNING *`,
+          [extId, userRow.id, plan.id, orgName, input.billingCycle, input.paymentProvider, ref, expiresAt],
+        );
+        subRow = ins.rows[0];
+      }
+
+      await this.insertAuditTx(
+        client,
+        input.userEmail,
+        'SUBSCRIBE_BUSINESS_INTEL',
+        'bi_subscription',
+        String(subRow.external_id || subRow.id),
+        `Subscribed to ${String(plan.name)} (${input.billingCycle}) for "${orgName}".`,
+      );
+
+      return this.mapBiSubscriptionRow({
+        ...subRow,
+        user_ext_id: String(userRow.external_id || userRow.id),
+        user_email: String(userRow.email),
+        user_full_name: String(userRow.full_name),
+        plan_name: String(plan.name),
+      });
+    });
+  }
+
+  async adminListBusinessIntelligenceOverview() {
+    const [plansRes, subsRes, exportsRes] = await Promise.all([
+      pgQuery(`SELECT * FROM business_intelligence_plans ORDER BY monthly_price_rwf ASC`),
+      pgQuery(
+        `SELECT s.*, COALESCE(u.external_id, u.id::text) AS user_ext_id,
+                u.email AS user_email, u.full_name AS user_full_name, p.name AS plan_name
+         FROM business_intelligence_subscriptions s
+         JOIN users u ON u.id = s.user_id
+         JOIN business_intelligence_plans p ON p.id = s.plan_id
+         ORDER BY s.updated_at DESC`,
+      ),
+      pgQuery(
+        `SELECT e.*, COALESCE(u.external_id, u.id::text) AS user_ext_id
+         FROM intelligence_report_exports e
+         LEFT JOIN users u ON u.id = e.user_id
+         ORDER BY e.exported_at DESC
+         LIMIT 100`,
+      ),
+    ]);
+
+    return {
+      plans: plansRes.rows.map((r) => this.mapBiPlanRow(r)),
+      subscriptions: subsRes.rows.map((r) => this.mapBiSubscriptionRow(r)),
+      exports: exportsRes.rows.map((r) => ({
+        id: String(r.external_id || r.id),
+        userId: r.user_ext_id ? String(r.user_ext_id) : null,
+        actorEmail: String(r.actor_email),
+        reportType: r.report_type as BusinessReportKey | 'all',
+        countryCode: (r.country_code || 'ALL') as CountryCode | 'ALL',
+        currencyCode: (r.currency_code || 'RWF') as CurrencyCode,
+        dateFrom: r.date_from ? iso(r.date_from) : null,
+        dateTo: r.date_to ? iso(r.date_to) : null,
+        rowCount: Number(r.row_count ?? 0),
+        exportedAt: iso(r.exported_at),
+      })),
+    };
+  }
+
+  async adminUpdateBusinessIntelligenceSubscription(input: {
+    userId: string;
+    actorEmail: string;
+    planId: string;
+    status: BiSubscriptionStatus;
+    organizationName?: string;
+    billingCycle?: 'monthly' | 'annual';
+    expiresAt?: string | null;
+  }): Promise<BusinessIntelligenceSubscription> {
+    return withTransaction(async (client) => {
+      const userRes = await client.query(
+        `SELECT id, external_id, email, full_name FROM users WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
+        [input.userId],
+      );
+      if (!userRes.rowCount) throw new Error('Target user not found.');
+      const userRow = userRes.rows[0];
+
+      const planRes = await client.query(`SELECT * FROM business_intelligence_plans WHERE id = $1`, [input.planId]);
+      if (!planRes.rowCount) throw new Error('Business Intelligence plan not found.');
+      const plan = planRes.rows[0];
+
+      const existing = await client.query(
+        `SELECT id, organization_name, billing_cycle, expires_at FROM business_intelligence_subscriptions WHERE user_id = $1 LIMIT 1`,
+        [userRow.id],
+      );
+
+      let subRow: Record<string, unknown>;
+      if (existing.rowCount) {
+        const cur = existing.rows[0];
+        const upd = await client.query(
+          `UPDATE business_intelligence_subscriptions
+           SET plan_id = $2, status = $3, organization_name = $4, billing_cycle = $5,
+               expires_at = $6, granted_by_admin_email = $7, updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [
+            cur.id,
+            plan.id,
+            input.status,
+            input.organizationName !== undefined ? input.organizationName.trim() : cur.organization_name,
+            input.billingCycle ?? cur.billing_cycle,
+            input.expiresAt !== undefined ? input.expiresAt : cur.expires_at,
+            input.actorEmail,
+          ],
+        );
+        subRow = upd.rows[0];
+      } else {
+        const extId = `bisub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const defaultExp = new Date(Date.now() + 90 * 86400_000).toISOString();
+        const ins = await client.query(
+          `INSERT INTO business_intelligence_subscriptions (
+             external_id, user_id, plan_id, organization_name, status, billing_cycle,
+             payment_provider, expires_at, granted_by_admin_email
+           ) VALUES ($1, $2, $3, $4, $5, $6, 'Admin Grant', $7, $8)
+           RETURNING *`,
+          [
+            extId,
+            userRow.id,
+            plan.id,
+            input.organizationName?.trim() || String(userRow.full_name),
+            input.status,
+            input.billingCycle ?? 'monthly',
+            input.expiresAt !== undefined ? input.expiresAt : defaultExp,
+            input.actorEmail,
+          ],
+        );
+        subRow = ins.rows[0];
+      }
+
+      await this.insertAuditTx(
+        client,
+        input.actorEmail,
+        'ADMIN_UPDATE_BI_SUBSCRIPTION',
+        'bi_subscription',
+        String(subRow.external_id || subRow.id),
+        `Set user=${String(userRow.email)} plan=${plan.id} status=${input.status}.`,
+      );
+
+      return this.mapBiSubscriptionRow({
+        ...subRow,
+        user_ext_id: String(userRow.external_id || userRow.id),
+        user_email: String(userRow.email),
+        user_full_name: String(userRow.full_name),
+        plan_name: String(plan.name),
+      });
+    });
+  }
+
+  async recordIntelligenceReportExport(input: {
+    userId: string | null;
+    actorEmail: string;
+    reportType: BusinessReportKey | 'all';
+    countryCode: CountryCode | 'ALL';
+    currencyCode: CurrencyCode;
+    dateFrom: string | null;
+    dateTo: string | null;
+    rowCount: number;
+  }): Promise<IntelligenceReportExport> {
+    return withTransaction(async (client) => {
+      let pgUserId: number | null = null;
+      if (input.userId) {
+        const uRes = await client.query<{ id: number }>(
+          `SELECT id FROM users WHERE external_id = $1 OR id::text = $1 LIMIT 1`,
+          [input.userId],
+        );
+        pgUserId = uRes.rows[0]?.id ?? null;
+      }
+      const extId = `biexp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const res = await client.query(
+        `INSERT INTO intelligence_report_exports (
+           external_id, user_id, actor_email, report_type, country_code, currency_code,
+           date_from, date_to, row_count
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING *`,
+        [
+          extId,
+          pgUserId,
+          input.actorEmail,
+          input.reportType,
+          input.countryCode,
+          input.currencyCode,
+          input.dateFrom,
+          input.dateTo,
+          input.rowCount,
+        ],
+      );
+      await this.insertAuditTx(
+        client,
+        input.actorEmail,
+        'EXPORT_BI_REPORT_CSV',
+        'intelligence_report',
+        input.reportType,
+        `Exported CSV report=${input.reportType}, country=${input.countryCode}, currency=${input.currencyCode}, rows=${input.rowCount}.`,
+      );
+      const r = res.rows[0];
+      return {
+        id: String(r.external_id || r.id),
+        userId: input.userId,
+        actorEmail: String(r.actor_email),
+        reportType: r.report_type as BusinessReportKey | 'all',
+        countryCode: (r.country_code || 'ALL') as CountryCode | 'ALL',
+        currencyCode: (r.currency_code || 'RWF') as CurrencyCode,
+        dateFrom: r.date_from ? iso(r.date_from) : null,
+        dateTo: r.date_to ? iso(r.date_to) : null,
+        rowCount: Number(r.row_count ?? 0),
+        exportedAt: iso(r.exported_at),
+      };
+    });
   }
 
   async getAdminCredentialHash(): Promise<string | null> {
@@ -2592,7 +3027,15 @@ export class PostgresRepository implements MarketHubRepository {
       deliveryDestinations,
       fxProviderConfig,
       fxRateHistory,
-      subscriptionPlans,
+      subscriptionPlans: plansRes.rows.map((r) => mapPgPlanRow(r)),
+      ...(await (async () => {
+        const bi = await this.adminListBusinessIntelligenceOverview();
+        return {
+          businessIntelligencePlans: bi.plans,
+          businessIntelligenceSubscriptions: bi.subscriptions,
+          intelligenceReportExports: bi.exports,
+        };
+      })()),
       settings,
     };
   }
