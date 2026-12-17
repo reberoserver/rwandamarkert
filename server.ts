@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import express from 'express';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import type {
   BiSubscriptionStatus,
@@ -64,6 +65,7 @@ import {
 } from './server/scanner.ts';
 import { fetchExchangeRatesFromProvider, isFxStale } from './server/services/fx.ts';
 import { DevPreviewRepository } from './server/repositories/dev-preview.ts';
+import { isPostgresConfigured } from './server/db/pool.ts';
 import { getRepository, setRepositoryForTest, type MarketHubRepository } from './server/storage.ts';
 import {
   calculateInternationalLandedCost,
@@ -74,6 +76,13 @@ import {
   fetchAliExpressAffiliateCategories,
   inspectAliExpressAutonomousCredentials,
 } from './server/imports/aliexpress-adapter.ts';
+import {
+  getUnifiedInternationalProductById,
+  hydrateSweepStoreFromPostgres,
+  listUnifiedInternationalCategories,
+  listUnifiedInternationalProducts,
+  listUnifiedSuppliers,
+} from './server/imports/catalog-source.ts';
 import { computeSweepAnalytics } from './server/imports/markup.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
 import {
@@ -84,8 +93,10 @@ import {
   persistSweepStateToPostgres,
   publishSweepItem,
   rejectSweepItem,
+  repairMissingImportCatalogLinks,
   resolveExceptionItem,
   runAutonomousDiscoveryCycle,
+  runImportVisibilityDiagnostics,
   runSweepMonitoringCycle,
   updateSweepConfiguration,
 } from './server/imports/sweep-service.ts';
@@ -260,7 +271,10 @@ function parseConnectorExtractionConfig(
   };
 }
 
-async function startServer() {
+export async function createMarketHubApp(options: {
+  repo?: MarketHubRepository;
+  serveClientAssets?: boolean;
+} = {}): Promise<{ app: express.Express; repo: MarketHubRepository }> {
   try {
     assertProductionSecurityConfig();
   } catch (err) {
@@ -272,28 +286,43 @@ async function startServer() {
   }
 
   let repo: MarketHubRepository;
-  try {
-    repo = getRepository();
-  } catch (err) {
-    console.warn(
-      '[AI Studio] PostgreSQL not configured — falling back to in-memory DevPreviewRepository:',
-      err instanceof Error ? err.message : err,
-    );
-    repo = new DevPreviewRepository();
-    setRepositoryForTest(repo);
-  }
-
-  if (repo.mode === 'postgresql') {
-    const health = await repo.healthCheck();
-    if (!health.ok) {
+  if (options.repo) {
+    repo = options.repo;
+  } else {
+    try {
+      repo = getRepository();
+    } catch (err) {
       console.warn(
-        '[AI Studio] PostgreSQL is unreachable — falling back to in-memory DevPreviewRepository:',
-        health.error ?? 'connection failed',
+        '[AI Studio] PostgreSQL not configured — falling back to in-memory DevPreviewRepository:',
+        err instanceof Error ? err.message : err,
       );
       repo = new DevPreviewRepository();
       setRepositoryForTest(repo);
     }
+
+    if (repo.mode === 'postgresql') {
+      const health = await repo.healthCheck();
+      if (!health.ok) {
+        console.warn(
+          '[AI Studio] PostgreSQL is unreachable — falling back to in-memory DevPreviewRepository:',
+          health.error ?? 'connection failed',
+        );
+        repo = new DevPreviewRepository();
+        setRepositoryForTest(repo);
+      }
+    }
   }
+
+  let pgImportsHydrated = false;
+  async function ensureImportsHydrated(force = false): Promise<void> {
+    if (repo.mode !== 'postgresql' || !isPostgresConfigured()) return;
+    if (force || !pgImportsHydrated) {
+      await hydrateSweepStoreFromPostgres(getInternationalImportsStore());
+      pgImportsHydrated = true;
+    }
+  }
+
+  await ensureImportsHydrated();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -423,10 +452,16 @@ async function startServer() {
       );
       const allProductHistory = await repo.getPriceHistory(detail.product.id);
       const destCode: CountryCode = country || 'RW';
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const intlCountryCfg = isEastAfricaImportCountry(String(destCode))
         ? importsStore.getCountryConfig(String(destCode) as 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD')
         : undefined;
+      const unifiedIntlProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: bootstrap.currencies,
+      });
+      const unifiedIntlSuppliers = listUnifiedSuppliers(importsStore, unifiedIntlProducts);
 
       const regionalComparison = buildRegionalProductComparison({
         product: detail.product,
@@ -437,8 +472,8 @@ async function startServer() {
         countries: bootstrap.countries,
         currencies: bootstrap.currencies,
         deliveryDestinations: bootstrap.deliveryDestinations,
-        internationalProducts: importsStore.getProducts(),
-        internationalSuppliers: importsStore.getSuppliers(),
+        internationalProducts: unifiedIntlProducts,
+        internationalSuppliers: unifiedIntlSuppliers,
         internationalCountryConfig: intlCountryCfg,
       });
 
@@ -480,10 +515,16 @@ async function startServer() {
         (l) => l.productId === product.id && l.isApproved,
       );
       const allProductHistory = await repo.getPriceHistory(product.id);
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const intlCountryCfg = isEastAfricaImportCountry(String(destination))
         ? importsStore.getCountryConfig(String(destination) as 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD')
         : undefined;
+      const unifiedIntlProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: bootstrap.currencies,
+      });
+      const unifiedIntlSuppliers = listUnifiedSuppliers(importsStore, unifiedIntlProducts);
 
       const comparison = buildRegionalProductComparison({
         product,
@@ -494,8 +535,8 @@ async function startServer() {
         countries: bootstrap.countries,
         currencies: bootstrap.currencies,
         deliveryDestinations: bootstrap.deliveryDestinations,
-        internationalProducts: importsStore.getProducts(),
-        internationalSuppliers: importsStore.getSuppliers(),
+        internationalProducts: unifiedIntlProducts,
+        internationalSuppliers: unifiedIntlSuppliers,
         internationalCountryConfig: intlCountryCfg,
       });
 
@@ -557,13 +598,18 @@ async function startServer() {
     asyncHandler(async (req, res) => {
       const filters = parseIntelligenceFilterQuery(req);
       const ctx = await repo.getIntelligenceContextData();
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
+      const unifiedIntlProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: ctx.currencies,
+      });
 
       const dashboard = buildIntelligenceDashboard(
         {
           ...ctx,
-          internationalProducts: importsStore.getProducts(),
-          internationalSuppliers: importsStore.getSuppliers(),
+          internationalProducts: unifiedIntlProducts,
+          internationalSuppliers: listUnifiedSuppliers(importsStore, unifiedIntlProducts),
           internationalCountryConfigs: importsStore.getCountryConfigs(),
         },
         filters,
@@ -656,13 +702,18 @@ async function startServer() {
 
       const filters = parseIntelligenceFilterQuery(req);
       const ctx = await repo.getIntelligenceContextData();
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
+      const unifiedIntlProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: ctx.currencies,
+      });
 
       const reports = buildBusinessReports(
         {
           ...ctx,
-          internationalProducts: importsStore.getProducts(),
-          internationalSuppliers: importsStore.getSuppliers(),
+          internationalProducts: unifiedIntlProducts,
+          internationalSuppliers: listUnifiedSuppliers(importsStore, unifiedIntlProducts),
           internationalCountryConfigs: importsStore.getCountryConfigs(),
         },
         filters,
@@ -695,13 +746,18 @@ async function startServer() {
 
       const filters = parseIntelligenceFilterQuery(req);
       const ctx = await repo.getIntelligenceContextData();
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
+      const unifiedIntlProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: ctx.currencies,
+      });
 
       const reports = buildBusinessReports(
         {
           ...ctx,
-          internationalProducts: importsStore.getProducts(),
-          internationalSuppliers: importsStore.getSuppliers(),
+          internationalProducts: unifiedIntlProducts,
+          internationalSuppliers: listUnifiedSuppliers(importsStore, unifiedIntlProducts),
           internationalCountryConfigs: importsStore.getCountryConfigs(),
         },
         filters,
@@ -2606,10 +2662,22 @@ async function startServer() {
   app.get(
     '/api/imports/bootstrap',
     asyncHandler(async (_req, res) => {
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
-      const suppliers = importsStore.getSuppliers();
+      const [unifiedProducts, categories] = await Promise.all([
+        listUnifiedInternationalProducts({
+          store: importsStore,
+          currencies: fxState.currencies,
+        }),
+        listUnifiedInternationalCategories(importsStore),
+      ]);
+      const suppliers = listUnifiedSuppliers(importsStore, unifiedProducts);
       const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
+      const sweepConfig = importsStore.getSweepConfig();
+      const hasSuccessfulDiscoveryRun = importsStore
+        .getDiscoveryRuns()
+        .some((r) => r.status === 'completed' || r.status === 'partial');
 
       // Expose only non-sensitive supplier discovery info publicly (never env var names or secrets)
       const publicSuppliers = suppliers.map((s) => ({
@@ -2629,13 +2697,15 @@ async function startServer() {
 
       res.json({
         countries: importsStore.getCountryConfigs().filter((c) => c.isEnabled),
-        categories: importsStore.getCategories().filter((c) => c.isActive),
+        categories,
         suppliers: publicSuppliers,
         currencies: fxState.currencies,
         liveAliExpressConnected: Boolean(
           aliExpress?.isEnabled && aliExpress.credentialConfig.allCredentialsConfigured,
         ),
         aliExpressStatus: aliExpress?.status ?? 'awaiting_credentials',
+        hasSuccessfulDiscoveryRun,
+        lastDiscoveryAt: sweepConfig.lastDiscoveryAt,
       });
     }),
   );
@@ -2643,6 +2713,7 @@ async function startServer() {
   app.get(
     '/api/imports/products',
     asyncHandler(async (req, res) => {
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
       const rawCountry = String(req.query.country ?? 'RW').trim().toUpperCase();
@@ -2668,13 +2739,21 @@ async function startServer() {
         ? (rawShipping as 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery')
         : 'all';
 
+      const rawAvailability = String(req.query.availability ?? 'all').trim();
+      const availability = ['all', 'in_stock', 'low_stock'].includes(rawAvailability)
+        ? (rawAvailability as 'all' | 'in_stock' | 'low_stock')
+        : 'all';
+
       const rawSort = String(req.query.sort ?? 'best_value').trim();
       const sort = ['best_value', 'lowest_total', 'fast_delivery', 'lowest_price'].includes(rawSort)
         ? (rawSort as 'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price')
         : 'best_value';
 
-      const suppliers = importsStore.getSuppliers();
-      const allProducts = importsStore.getProducts();
+      const allProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: fxState.currencies,
+      });
+      const suppliers = listUnifiedSuppliers(importsStore, allProducts);
 
       const items = filterAndSortInternationalCatalog({
         products: allProducts,
@@ -2688,6 +2767,7 @@ async function startServer() {
           category: req.query.category ? String(req.query.category) : undefined,
           supplier: req.query.supplier ? String(req.query.supplier) : undefined,
           shippingFilter,
+          availability,
           sort,
         },
       });
@@ -2713,6 +2793,14 @@ async function startServer() {
         query: { country: rawCountry, currency, shippingFilter: 'free_shipping' },
       }).length;
 
+      const paidShippingCount = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: { country: rawCountry, currency, shippingFilter: 'paid_shipping' },
+      }).length;
+
       const fastDeliveryCount = filterAndSortInternationalCatalog({
         products: allProducts,
         suppliers,
@@ -2722,6 +2810,10 @@ async function startServer() {
       }).length;
 
       const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
+      const sweepConfig = importsStore.getSweepConfig();
+      const hasSuccessfulDiscoveryRun = importsStore
+        .getDiscoveryRuns()
+        .some((r) => r.status === 'completed' || r.status === 'partial');
 
       res.json({
         countryConfig,
@@ -2729,10 +2821,13 @@ async function startServer() {
         items,
         totalForDestination: allForDestination.length,
         freeShippingCount,
+        paidShippingCount,
         fastDeliveryCount,
         liveAliExpressConnected: Boolean(
           aliExpress?.isEnabled && aliExpress.credentialConfig.allCredentialsConfigured,
         ),
+        hasSuccessfulDiscoveryRun,
+        lastDiscoveryAt: sweepConfig.lastDiscoveryAt,
       });
     }),
   );
@@ -2740,15 +2835,23 @@ async function startServer() {
   app.get(
     '/api/imports/products/:id',
     asyncHandler(async (req, res) => {
+      await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
-      const product = importsStore.getProductById(String(req.params.id));
+      const allProducts = await listUnifiedInternationalProducts({
+        store: importsStore,
+        currencies: fxState.currencies,
+      });
+      const product = await getUnifiedInternationalProductById({
+        id: String(req.params.id),
+        store: importsStore,
+        currencies: fxState.currencies,
+      });
       if (
         !product ||
-        (product.isSweepImported &&
-          (product.isPublished === false ||
-            product.availability === 'unavailable' ||
-            product.availability === 'out_of_stock'))
+        (product.isSweepImported && product.isPublished === false) ||
+        product.availability === 'unavailable' ||
+        product.availability === 'out_of_stock'
       ) {
         res.status(404).json({ error: 'International product not found.' });
         return;
@@ -2766,7 +2869,8 @@ async function startServer() {
         return;
       }
 
-      const supplier = importsStore.getSupplierById(product.supplierId);
+      const suppliers = listUnifiedSuppliers(importsStore, allProducts);
+      const supplier = suppliers.find((s) => s.id === product.supplierId);
       if (!supplier || (!supplier.isEnabled && !product.isSweepImported) || (supplier.status === 'paused' && !product.isSweepImported)) {
         res.status(404).json({ error: 'Supplier for this product is currently disabled.' });
         return;
@@ -2793,8 +2897,8 @@ async function startServer() {
       });
 
       const comparable = filterAndSortInternationalCatalog({
-        products: importsStore.getProducts(),
-        suppliers: importsStore.getSuppliers(),
+        products: allProducts,
+        suppliers,
         countryConfig,
         currencies: fxState.currencies,
         query: {
@@ -3105,16 +3209,22 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req, res) => {
+      await ensureImportsHydrated(true);
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
       const config = importsStore.getSweepConfig();
       const jobs = importsStore.getSweepJobs();
       const allItems = importsStore.getSweepItems();
       const alerts = importsStore.getSweepAlerts();
+      const discoveryRuns = importsStore.getDiscoveryRuns();
       const creds = inspectAliExpressAutonomousCredentials();
-      const [canonicalCategories, canonicalProducts] = await Promise.all([
+      const [canonicalCategories, canonicalProducts, diagnostics] = await Promise.all([
         listCanonicalCategories(),
         listCanonicalProductsForMatching(),
+        runImportVisibilityDiagnostics({
+          store: importsStore,
+          currencies: fxState.currencies,
+        }),
       ]);
 
       const shippingFilter = req.query.shippingStatus ? String(req.query.shippingStatus).trim() : '';
@@ -3135,11 +3245,15 @@ async function startServer() {
         jobs,
         items: allItems,
         currencies: fxState.currencies,
+        discoveryRuns,
+        visibleInPublicCatalogCount: diagnostics.visibleInPublicCatalogCount,
+        missingFromPublicCatalogCount: diagnostics.missingFromPublicCatalogCount,
       });
 
       res.json({
         config,
         analytics,
+        diagnostics,
         jobs: jobs.slice(0, 40),
         items: filteredItems,
         alerts: alerts.slice(0, 50),
@@ -3154,9 +3268,56 @@ async function startServer() {
         })),
         suppliers: importsStore.getSuppliers(),
         discoveryCategories: importsStore.getDiscoveryCategories(),
-        discoveryRuns: importsStore.getDiscoveryRuns().slice(0, 50),
+        discoveryRuns: discoveryRuns.slice(0, 50),
         credentialStatus: creds,
       });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/diagnostics/check',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (_req, res) => {
+      await ensureImportsHydrated(true);
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const report = await runImportVisibilityDiagnostics({
+        store: importsStore,
+        currencies: fxState.currencies,
+      });
+      res.json({ report });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/diagnostics/repair',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(10, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to repair import catalogue links.',
+        });
+        return;
+      }
+      await ensureImportsHydrated(true);
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const result = await repairMissingImportCatalogLinks({
+        store: importsStore,
+        currencies: fxState.currencies,
+        actorEmail: req.auth!.email,
+      });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'REPAIR_SWEEP_CATALOG_LINKS',
+        'product_sweep',
+        'diagnostics',
+        `Repaired ${result.repairedCount} missing unified catalogue link(s); alreadyHealthy=${result.alreadyHealthyCount}, skipped=${result.skippedCount}.`,
+      );
+      res.json(result);
     }),
   );
 
@@ -3877,21 +4038,29 @@ async function startServer() {
     }),
   );
 
-  // Mount Vite middlewares in development or serve production dist/
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
-    });
+  const shouldServeClientAssets = options.serveClientAssets ?? process.env.NODE_ENV !== 'test';
+  if (shouldServeClientAssets) {
+    // Mount Vite middlewares in development or serve production dist/
+    if (process.env.NODE_ENV !== 'production') {
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.resolve(distDir, 'index.html'));
+      });
+    }
   }
 
+  return { app, repo };
+}
+
+export async function startServer() {
+  const { app, repo } = await createMarketHubApp({ serveClientAssets: true });
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Rwanda MarketHub server running on http://0.0.0.0:${port} (storage=${repo.mode})`);
@@ -3934,7 +4103,13 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start Rwanda MarketHub server:', err);
-  process.exit(1);
-});
+const isEntrypoint =
+  Boolean(process.argv[1]) &&
+  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+
+if (isEntrypoint) {
+  startServer().catch((err) => {
+    console.error('Failed to start Rwanda MarketHub server:', err);
+    process.exit(1);
+  });
+}

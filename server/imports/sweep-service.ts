@@ -7,6 +7,9 @@ import type {
   DiscoveryRunRecord,
   DiscoveryRunTrigger,
   EastAfricaImportCountry,
+  ImportVisibilityDiagnosticItem,
+  ImportVisibilityDiagnosticReport,
+  ImportVisibilityRepairResult,
   InternationalCategory,
   InternationalImportProduct,
   RwandaShippingEvidence,
@@ -36,7 +39,9 @@ import {
   classifyDiscoveredProduct,
   matchAgainstUnifiedCatalog,
 } from './categorizer.ts';
-import { calculateSweepPricing, resolveEffectiveMarkupPercent } from './markup.ts';
+import { hydrateSweepStoreFromPostgres, listUnifiedInternationalProducts } from './catalog-source.ts';
+import { filterAndSortInternationalCatalog } from './estimator.ts';
+import { calculateSweepPricing, computeSweepAnalytics, resolveEffectiveMarkupPercent } from './markup.ts';
 import { evaluateRwandaShipping } from './shipping-verifier.ts';
 import type { InternationalImportsStore } from './store.ts';
 import {
@@ -55,6 +60,7 @@ import {
   deactivateUnifiedCatalogItem,
   listCanonicalCategories,
   listCanonicalProductsForMatching,
+  resolveActiveDevDb,
   syncUnifiedCatalogItem,
 } from './unified-publisher.ts';
 
@@ -1383,6 +1389,14 @@ export async function runAutonomousDiscoveryCycle(input: {
           };
 
           if (updatedExisting.isPublished && updatedExisting.importStatus === 'published') {
+            const unified = await syncUnifiedCatalogItem({
+              item: updatedExisting,
+              currencies,
+              matchedCanonicalProductId: updatedExisting.markethubProductId,
+              explicitDevDb: input.explicitDevDb,
+            });
+            updatedExisting.markethubProductId = unified.productId;
+            updatedExisting.markethubListingId = unified.listingId;
             store.upsertPublishedSweepProduct(
               toInternationalImportProduct(
                 updatedExisting,
@@ -1390,12 +1404,6 @@ export async function runAutonomousDiscoveryCycle(input: {
                 currencies,
               ),
             );
-            await syncUnifiedCatalogItem({
-              item: updatedExisting,
-              currencies,
-              matchedCanonicalProductId: updatedExisting.markethubProductId,
-              explicitDevDb: input.explicitDevDb,
-            });
           } else if (duplicateMatch.isPublished) {
             if (updatedExisting.publishedProductId) {
               store.removePublishedSweepProduct(updatedExisting.publishedProductId);
@@ -2453,3 +2461,323 @@ export async function runSweepMonitoringCycle(input: {
     alertsCreated,
   };
 }
+
+/**
+ * Checks every published sweep product to verify:
+ * 1. An approved canonical Product exists in unified storage (`products` / `db.products`).
+ * 2. An approved, available `international_import` ProductListing exists (`product_listings` / `db.listings`).
+ * 3. The public International Imports catalogue query actually returns the item.
+ */
+export async function runImportVisibilityDiagnostics(input: {
+  store: InternationalImportsStore;
+  currencies: CurrencyInfo[];
+  explicitDevDb?: MarketHubDatabase | null;
+}): Promise<ImportVisibilityDiagnosticReport> {
+  const { store, currencies, explicitDevDb } = input;
+  const checkedAt = new Date().toISOString();
+
+  if (isPostgresConfigured()) {
+    await hydrateSweepStoreFromPostgres(store);
+  }
+
+  const storageMode: 'postgres' | 'dev_preview' = isPostgresConfigured() ? 'postgres' : 'dev_preview';
+  const allItems = store.getSweepItems();
+  const jobs = store.getSweepJobs();
+  const discoveryRuns = store.getDiscoveryRuns();
+
+  const publishedItems = allItems.filter(
+    (item) =>
+      !item.isDuplicate &&
+      item.isPublished &&
+      item.importStatus === 'published' &&
+      item.availability !== 'unavailable' &&
+      item.availability !== 'out_of_stock',
+  );
+
+  // Query unified catalogue state directly from PG or DevPreview
+  const productStateById = new Map<string, { exists: boolean; approved: boolean }>();
+  const listingStateById = new Map<string, { exists: boolean; approved: boolean; productId: string | null }>();
+
+  if (isPostgresConfigured()) {
+    const [prodRes, lstRes] = await Promise.all([
+      pgQuery<{ ext_id: string; is_approved: boolean }>(
+        `SELECT COALESCE(external_id, id::text) AS ext_id, is_approved
+         FROM products
+         WHERE deleted_at IS NULL`,
+      ),
+      pgQuery<{ ext_id: string; prod_ext_id: string; is_approved: boolean; availability: string }>(
+        `SELECT COALESCE(l.external_id, l.id::text) AS ext_id,
+                COALESCE(p.external_id, p.id::text) AS prod_ext_id,
+                l.is_approved,
+                l.availability
+         FROM product_listings l
+         JOIN products p ON p.id = l.product_id
+         WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL AND l.listing_type = 'international_import'`,
+      ),
+    ]);
+
+    for (const r of prodRes.rows) {
+      productStateById.set(String(r.ext_id), { exists: true, approved: Boolean(r.is_approved) });
+    }
+    for (const r of lstRes.rows) {
+      const avail = String(r.availability);
+      listingStateById.set(String(r.ext_id), {
+        exists: true,
+        approved: Boolean(r.is_approved) && (avail === 'in_stock' || avail === 'low_stock'),
+        productId: String(r.prod_ext_id),
+      });
+    }
+  } else {
+    const { db } = resolveActiveDevDb(explicitDevDb);
+    if (db) {
+      for (const p of db.products) {
+        productStateById.set(p.id, { exists: true, approved: p.isApproved });
+      }
+      for (const l of db.listings) {
+        if (l.listingType !== 'international_import') continue;
+        listingStateById.set(l.id, {
+          exists: true,
+          approved: l.isApproved && (l.availability === 'in_stock' || l.availability === 'low_stock'),
+          productId: l.productId,
+        });
+      }
+    }
+  }
+
+  // Verify what the actual public International Imports catalog pipeline returns
+  const publicUnifiedProducts = await listUnifiedInternationalProducts({
+    store,
+    currencies,
+    explicitDevDb,
+  });
+  const suppliers = store.getSuppliers();
+  const rwCountryConfig = store.getCountryConfig('RW');
+  const publicVisibleKeys = new Set<string>();
+
+  if (rwCountryConfig) {
+    const visibleItems = filterAndSortInternationalCatalog({
+      products: publicUnifiedProducts,
+      suppliers: suppliers.map((s) => ({ ...s, isEnabled: true })),
+      countryConfig: rwCountryConfig,
+      currencies,
+      query: { country: 'RW', currency: 'USD', shippingFilter: 'all', sort: 'best_value' },
+    });
+    for (const entry of visibleItems) {
+      publicVisibleKeys.add(entry.product.id.toLowerCase());
+      if (entry.product.markethubListingId) {
+        publicVisibleKeys.add(entry.product.markethubListingId.toLowerCase());
+      }
+      if (entry.product.sweepItemId) {
+        publicVisibleKeys.add(entry.product.sweepItemId.toLowerCase());
+      }
+    }
+  }
+
+  const diagnosticItems: ImportVisibilityDiagnosticItem[] = [];
+  let visibleInPublicCatalogCount = 0;
+  let missingFromPublicCatalogCount = 0;
+
+  for (const item of publishedItems) {
+    const expectedProductId = item.markethubProductId || `prd-sweep-${item.id}`;
+    const expectedListingId = item.markethubListingId || `lst-sweep-${item.id}`;
+    const prodState = productStateById.get(expectedProductId);
+    const lstState = listingStateById.get(expectedListingId);
+
+    const hasCanonicalProduct = Boolean(prodState?.exists);
+    const canonicalProductApproved = Boolean(prodState?.exists && prodState.approved);
+    const hasInternationalListing = Boolean(lstState?.exists);
+    const listingApproved = Boolean(lstState?.exists && lstState.approved);
+    const visibleInImportsApi =
+      publicVisibleKeys.has(item.id.toLowerCase()) ||
+      publicVisibleKeys.has((item.publishedProductId || `intl-sweep-${item.id}`).toLowerCase()) ||
+      publicVisibleKeys.has(expectedListingId.toLowerCase());
+    const visibleInMarketplaceApi = canonicalProductApproved && listingApproved;
+
+    const reasons: string[] = [];
+    if (!hasCanonicalProduct) {
+      reasons.push(`Missing canonical product (${expectedProductId}) in unified catalogue.`);
+    } else if (!canonicalProductApproved) {
+      reasons.push(`Canonical product (${expectedProductId}) is not approved.`);
+    }
+    if (!hasInternationalListing) {
+      reasons.push(`Missing international listing (${expectedListingId}) in product_listings.`);
+    } else if (!listingApproved) {
+      reasons.push(`International listing (${expectedListingId}) is inactive or unapproved.`);
+    }
+    if (!visibleInImportsApi) {
+      reasons.push('Item is not returned by public /api/imports/products for Rwanda.');
+    }
+
+    if (canonicalProductApproved && listingApproved && visibleInImportsApi) {
+      visibleInPublicCatalogCount += 1;
+    } else {
+      missingFromPublicCatalogCount += 1;
+    }
+
+    diagnosticItems.push({
+      sweepItemId: item.id,
+      title: item.title,
+      supplierId: item.supplierId,
+      supplierProductId: item.supplierProductId,
+      importStatus: item.importStatus,
+      isPublished: item.isPublished,
+      rwandaShippingStatus: item.rwandaShippingStatus,
+      availability: item.availability,
+      markethubProductId: item.markethubProductId ?? null,
+      markethubListingId: item.markethubListingId ?? null,
+      publishedProductId: item.publishedProductId ?? null,
+      hasCanonicalProduct,
+      canonicalProductApproved,
+      hasInternationalListing,
+      listingApproved,
+      visibleInImportsApi,
+      visibleInMarketplaceApi,
+      reasons,
+      repairable: item.availability === 'in_stock' || item.availability === 'low_stock',
+    });
+  }
+
+  const summary = computeSweepAnalytics({
+    jobs,
+    items: allItems,
+    currencies,
+    discoveryRuns,
+    visibleInPublicCatalogCount,
+    missingFromPublicCatalogCount,
+  });
+
+  const issues = diagnosticItems.filter(
+    (d) => !d.canonicalProductApproved || !d.listingApproved || !d.visibleInImportsApi,
+  );
+
+  return {
+    checkedAt,
+    storageMode,
+    healthy: missingFromPublicCatalogCount === 0,
+    publishedCount: publishedItems.length,
+    visibleInPublicCatalogCount,
+    missingFromPublicCatalogCount,
+    counts: {
+      discovered: summary.discoveredTotal,
+      awaitingApproval: summary.awaitingApproval,
+      published: publishedItems.length,
+      visibleInPublicCatalog: visibleInPublicCatalogCount,
+      missingFromPublicCatalog: missingFromPublicCatalogCount,
+      rejectedNotFreeShipping: summary.rejectedShippingCount,
+      unverifiedShipping: summary.shippingUnverifiedCount,
+      unavailable: summary.unavailableCount,
+      duplicate: summary.duplicatesDetected,
+      failedImports: summary.failedImportsCount,
+    },
+    issues,
+    items: diagnosticItems,
+  };
+}
+
+/**
+ * Safely and idempotently repairs missing unified catalogue links (products / product_listings)
+ * for published swept items without duplicating existing records.
+ */
+export async function repairMissingImportCatalogLinks(input: {
+  store: InternationalImportsStore;
+  currencies: CurrencyInfo[];
+  actorEmail: string;
+  explicitDevDb?: MarketHubDatabase | null;
+}): Promise<ImportVisibilityRepairResult> {
+  const { store, currencies, explicitDevDb } = input;
+  const beforeReport = await runImportVisibilityDiagnostics({
+    store,
+    currencies,
+    explicitDevDb,
+  });
+
+  const brokenById = new Map(beforeReport.issues.map((issue) => [issue.sweepItemId, issue]));
+  const publishedItems = store
+    .getSweepItems()
+    .filter(
+      (item) =>
+        !item.isDuplicate &&
+        item.isPublished &&
+        item.importStatus === 'published' &&
+        (item.availability === 'in_stock' || item.availability === 'low_stock'),
+    );
+
+  const canonicalProducts = await listCanonicalProductsForMatching(explicitDevDb);
+  const canonicalProdIds = new Set(canonicalProducts.map((p) => p.id));
+
+  let repairedCount = 0;
+  let alreadyHealthyCount = 0;
+  let skippedCount = 0;
+  const repairedItemIds: string[] = [];
+  const errors: Array<{ sweepItemId: string; error: string }> = [];
+
+  for (const item of publishedItems) {
+    const issue = brokenById.get(item.id);
+    if (!issue) {
+      alreadyHealthyCount += 1;
+      continue;
+    }
+
+    try {
+      const existingMatchedId =
+        item.markethubProductId &&
+        !item.markethubProductId.startsWith('prd-sweep-') &&
+        canonicalProdIds.has(item.markethubProductId)
+          ? item.markethubProductId
+          : null;
+
+      const unified = await syncUnifiedCatalogItem({
+        item,
+        currencies,
+        matchedCanonicalProductId: existingMatchedId,
+        explicitDevDb,
+      });
+
+      const supplier = store.getSupplierById(item.supplierId);
+      const updatedItem: SweepImportedProduct = {
+        ...item,
+        publishedProductId: item.publishedProductId || `intl-sweep-${item.id}`,
+        markethubProductId: unified.productId,
+        markethubListingId: unified.listingId,
+        updatedAt: new Date().toISOString(),
+      };
+
+      store.upsertSweepItem(updatedItem);
+      store.upsertPublishedSweepProduct(
+        toInternationalImportProduct(
+          updatedItem,
+          supplier?.name ?? (updatedItem.supplierPlatform === 'aliexpress' ? 'AliExpress Affiliate' : 'Authorized Partner Feed'),
+          currencies,
+        ),
+      );
+      await persistSweepStateToPostgres({ item: updatedItem });
+
+      repairedCount += 1;
+      repairedItemIds.push(updatedItem.id);
+    } catch (err) {
+      skippedCount += 1;
+      errors.push({
+        sweepItemId: item.id,
+        error: err instanceof Error ? err.message : 'Unable to repair link.',
+      });
+    }
+  }
+
+  const reportAfter = await runImportVisibilityDiagnostics({
+    store,
+    currencies,
+    explicitDevDb,
+  });
+
+  return {
+    repairedAt: new Date().toISOString(),
+    checkedCount: publishedItems.length,
+    repairedCount,
+    alreadyHealthyCount,
+    skippedCount,
+    repairedItemIds,
+    errors,
+    report: reportAfter,
+  };
+}
+

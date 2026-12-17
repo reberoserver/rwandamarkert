@@ -10,6 +10,7 @@ import type {
   InternationalSupplier,
 } from '../../shared/types.ts';
 import { convertCurrency } from '../domain.ts';
+import { getEquivalentCategoryTokens } from './unified-publisher.ts';
 
 export const EAST_AFRICA_IMPORT_COUNTRIES: readonly EastAfricaImportCountry[] = [
   'RW',
@@ -128,6 +129,7 @@ export interface InternationalCatalogQuery {
   q?: string;
   category?: string;
   supplier?: string;
+  availability?: 'all' | 'in_stock' | 'low_stock';
   shippingFilter?: 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery';
   sort?: 'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price';
 }
@@ -151,15 +153,20 @@ export function filterAndSortInternationalCatalog(input: {
 
   const search = (query.q ?? '').trim().toLowerCase();
   const categoryFilter = (query.category ?? '').trim().toLowerCase();
+  const categoryTokens = categoryFilter ? getEquivalentCategoryTokens(categoryFilter) : [];
   const supplierFilter = (query.supplier ?? '').trim().toLowerCase();
+  const availabilityFilter = query.availability ?? 'all';
   const shippingFilter = query.shippingFilter ?? 'all';
 
   const matched: InternationalCatalogItem[] = [];
 
   for (const product of products) {
-    if (product.isSweepImported) {
-      if (product.isPublished === false) continue;
-      if (product.availability === 'unavailable' || product.availability === 'out_of_stock') continue;
+    if (product.availability === 'unavailable' || product.availability === 'out_of_stock') continue;
+    if (availabilityFilter === 'in_stock' && product.availability !== 'in_stock') continue;
+    if (availabilityFilter === 'low_stock' && product.availability !== 'low_stock') continue;
+
+    if (product.isSweepImported && product.isPublished === false) {
+      continue;
     }
 
     const supplier = enabledSuppliers.get(product.supplierId) ??
@@ -172,19 +179,27 @@ export function filterAndSortInternationalCatalog(input: {
     const shipping = product.shippingOptions[query.country];
     if (!shipping || !shipping.shipsToDestination) continue;
 
-    if (categoryFilter && product.categorySlug.toLowerCase() !== categoryFilter && product.categoryId.toLowerCase() !== categoryFilter) {
+    if (
+      categoryTokens.length > 0 &&
+      !categoryTokens.includes(product.categorySlug.toLowerCase()) &&
+      !categoryTokens.includes(product.categoryId.toLowerCase())
+    ) {
       continue;
     }
     if (supplierFilter && supplier.id.toLowerCase() !== supplierFilter && supplier.slug.toLowerCase() !== supplierFilter) {
       continue;
     }
     if (search) {
-      const hay = `${product.title} ${product.description} ${product.categoryName} ${supplier.name} ${product.sku ?? ''} ${product.gtin ?? ''}`.toLowerCase();
+      const hay = `${product.title} ${product.brand ?? ''} ${product.description} ${product.categoryName} ${supplier.name} ${product.sku ?? ''} ${product.gtin ?? ''}`.toLowerCase();
       if (!hay.includes(search)) continue;
     }
 
     const priceUsd = convertCurrency(product.originalPrice, product.originalCurrency, 'USD', currencies);
-    const freeVerified = isFreeShippingVerifiedForDestination(shipping, priceUsd);
+    const rwStatusBlocked =
+      query.country === 'RW' &&
+      product.rwandaShippingStatus !== undefined &&
+      product.rwandaShippingStatus !== 'FREE_TO_RWANDA';
+    const freeVerified = !rwStatusBlocked && isFreeShippingVerifiedForDestination(shipping, priceUsd);
 
     if (shippingFilter === 'free_shipping') {
       if (!freeVerified) continue;

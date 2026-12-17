@@ -52,6 +52,7 @@ import {
   normalizeBrandName,
   parseCsvListings,
 } from '../domain.ts';
+import { getEquivalentCategoryTokens } from '../imports/unified-publisher.ts';
 import {
   buildVendorAnalyticsReport,
   canonicalizeVerificationStatus,
@@ -669,7 +670,18 @@ export class PostgresRepository implements MarketHubRepository {
     const q = (query.q ?? '').trim().toLowerCase();
     const brand = (query.brand ?? '').trim().toLowerCase();
     const seller = (query.seller ?? '').trim().toLowerCase();
-    const categoryObj = query.categorySlug ? categories.find((c) => c.slug === query.categorySlug) : null;
+    const categoryTokens = query.categorySlug ? getEquivalentCategoryTokens(query.categorySlug) : [];
+    const matchedCategoryIds = new Set(
+      categoryTokens.length > 0
+        ? categories
+            .filter(
+              (c) =>
+                categoryTokens.includes(c.slug.toLowerCase()) ||
+                categoryTokens.includes(c.id.toLowerCase()),
+            )
+            .map((c) => c.id)
+        : [],
+    );
 
     const results = products
       .map((product) => {
@@ -691,7 +703,9 @@ export class PostgresRepository implements MarketHubRepository {
         return { product, listings, analytics };
       })
       .filter(({ product, listings, analytics }) => {
-        if (categoryObj && product.categoryId !== categoryObj.id) return false;
+        if (query.categorySlug && !matchedCategoryIds.has(product.categoryId) && !categoryTokens.includes(product.categoryId.toLowerCase())) {
+          return false;
+        }
         if (brand && product.brand.toLowerCase() !== brand) return false;
         if (q) {
           const haystack = `${product.name} ${product.brand} ${product.modelCode} ${product.description}`.toLowerCase();

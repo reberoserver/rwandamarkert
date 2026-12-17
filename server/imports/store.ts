@@ -2023,6 +2023,42 @@ export class InternationalImportsStore {
     }
     return false;
   }
+
+  hydrateFromPostgresSnapshot(snapshot: {
+    sweepConfig?: SweepConfig;
+    discoveryCategories?: DiscoveryCategoryConfig[];
+    discoveryRuns?: DiscoveryRunRecord[];
+    sweepJobs?: SweepJob[];
+    sweepItems?: SweepImportedProduct[];
+    sweepHistory?: SweepPriceHistoryEntry[];
+    sweepAlerts?: SweepMonitorAlert[];
+    countryConfigs?: InternationalCountryImportConfig[];
+  }): void {
+    if (snapshot.sweepConfig) {
+      this.state.sweepConfig = { ...this.state.sweepConfig, ...snapshot.sweepConfig };
+    }
+    if (snapshot.discoveryCategories && snapshot.discoveryCategories.length > 0) {
+      this.state.discoveryCategories = snapshot.discoveryCategories;
+    }
+    if (snapshot.discoveryRuns) {
+      this.state.discoveryRuns = snapshot.discoveryRuns;
+    }
+    if (snapshot.sweepJobs) {
+      this.state.sweepJobs = snapshot.sweepJobs;
+    }
+    if (snapshot.sweepItems) {
+      this.state.sweepItems = snapshot.sweepItems;
+    }
+    if (snapshot.sweepHistory) {
+      this.state.sweepHistory = snapshot.sweepHistory;
+    }
+    if (snapshot.sweepAlerts) {
+      this.state.sweepAlerts = snapshot.sweepAlerts;
+    }
+    if (snapshot.countryConfigs && snapshot.countryConfigs.length > 0) {
+      this.state.countryConfigs = snapshot.countryConfigs;
+    }
+  }
 }
 
 let activeImportsStore: InternationalImportsStore | null = null;

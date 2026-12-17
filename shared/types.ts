@@ -759,6 +759,10 @@ export interface InternationalImportProduct {
   stockQuantity?: number | null;
   isSweepImported?: boolean;
   isPublished?: boolean;
+  markethubProductId?: string | null;
+  markethubListingId?: string | null;
+  sweepItemId?: string | null;
+  brand?: string;
   productUrl: string;
   affiliateUrl: string;
   availability: AvailabilityStatus;
@@ -1791,6 +1795,8 @@ export interface SweepAnalyticsSummary {
   exceptionReviewCount: number;
   rejectedShippingCount: number;
   published: number;
+  visibleInPublicCatalogCount?: number;
+  missingFromPublicCatalogCount?: number;
   updatedCount: number;
   unavailableCount: number;
   duplicatesDetected: number;
@@ -1805,9 +1811,66 @@ export interface SweepAnalyticsSummary {
   theoreticalMarkupDisclaimer: string;
 }
 
+export interface ImportVisibilityDiagnosticItem {
+  sweepItemId: string;
+  title: string;
+  supplierId: string;
+  supplierProductId: string;
+  importStatus: SweepImportStatus;
+  isPublished: boolean;
+  rwandaShippingStatus: RwandaShippingStatus;
+  availability: AvailabilityStatus;
+  markethubProductId: string | null;
+  markethubListingId: string | null;
+  publishedProductId: string | null;
+  hasCanonicalProduct: boolean;
+  canonicalProductApproved: boolean;
+  hasInternationalListing: boolean;
+  listingApproved: boolean;
+  visibleInImportsApi: boolean;
+  visibleInMarketplaceApi: boolean;
+  reasons: string[];
+  repairable: boolean;
+}
+
+export interface ImportVisibilityDiagnosticReport {
+  checkedAt: string;
+  storageMode: 'postgres' | 'dev_preview';
+  healthy: boolean;
+  publishedCount: number;
+  visibleInPublicCatalogCount: number;
+  missingFromPublicCatalogCount: number;
+  counts: {
+    discovered: number;
+    awaitingApproval: number;
+    published: number;
+    visibleInPublicCatalog: number;
+    missingFromPublicCatalog: number;
+    rejectedNotFreeShipping: number;
+    unverifiedShipping: number;
+    unavailable: number;
+    duplicate: number;
+    failedImports: number;
+  };
+  issues: ImportVisibilityDiagnosticItem[];
+  items: ImportVisibilityDiagnosticItem[];
+}
+
+export interface ImportVisibilityRepairResult {
+  repairedAt: string;
+  checkedCount: number;
+  repairedCount: number;
+  alreadyHealthyCount: number;
+  skippedCount: number;
+  repairedItemIds: string[];
+  errors: Array<{ sweepItemId: string; error: string }>;
+  report: ImportVisibilityDiagnosticReport;
+}
+
 export interface AutonomousDiscoveryOverview {
   config: SweepConfig;
   analytics: SweepAnalyticsSummary;
+  diagnostics?: ImportVisibilityDiagnosticReport;
   discoveryCategories: DiscoveryCategoryConfig[];
   discoveryRuns: DiscoveryRunRecord[];
   jobs: SweepJob[];

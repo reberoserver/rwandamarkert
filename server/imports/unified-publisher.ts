@@ -75,7 +75,44 @@ function toProductVariants(item: SweepImportedProduct): ProductVariantOption[] {
   });
 }
 
-function resolveActiveDevDb(explicitDevDb?: MarketHubDatabase | null): {
+const CATEGORY_EQUIVALENT_GROUPS: string[][] = [
+  ['cat-smartphones', 'smartphones', 'icat-electronics', 'power-and-charging', 'electronics', 'icat-wearables', 'smart-wearables'],
+  ['cat-laptops', 'laptops', 'icat-computing', 'computing-peripherals'],
+  ['cat-audio', 'audio', 'icat-audio-video', 'audio-and-projection'],
+  ['cat-energy', 'solar-energy', 'cat-solar', 'icat-solar', 'solar-and-backup-power'],
+  ['cat-coffee', 'rwanda-origin', 'cat-agro'],
+  ['cat-appliances', 'home-appliances'],
+];
+
+export function getEquivalentCategoryTokens(token: string): string[] {
+  const clean = token.trim().toLowerCase();
+  if (!clean) return [];
+  const tokens = new Set<string>([clean]);
+  for (const group of CATEGORY_EQUIVALENT_GROUPS) {
+    if (group.includes(clean)) {
+      for (const item of group) tokens.add(item);
+    }
+  }
+  return Array.from(tokens);
+}
+
+export function resolveCanonicalCategoryIdAndSlug(
+  idOrSlug: string,
+  categories: Category[],
+): Category | undefined {
+  const clean = idOrSlug.trim().toLowerCase();
+  if (!clean) return undefined;
+  const direct = categories.find(
+    (c) => c.id.toLowerCase() === clean || c.slug.toLowerCase() === clean,
+  );
+  if (direct) return direct;
+  const equivalents = getEquivalentCategoryTokens(clean);
+  return categories.find(
+    (c) => equivalents.includes(c.id.toLowerCase()) || equivalents.includes(c.slug.toLowerCase()),
+  );
+}
+
+export function resolveActiveDevDb(explicitDevDb?: MarketHubDatabase | null): {
   db: MarketHubDatabase | null;
   save: () => void;
 } {
@@ -199,6 +236,7 @@ export async function syncUnifiedCatalogItem(input: {
 
   const brand = extractBrand(item.title, item.sellerName);
   const specs: Record<string, string> = {
+    Brand: brand,
     Supplier: item.sellerName || (item.supplierPlatform === 'aliexpress' ? 'AliExpress Official Seller' : 'International Partner'),
     ShippingToRwanda: freeShippingVerified ? 'FREE SHIPPING TO RWANDA' : item.rwandaShippingStatus,
     ShippingMethod: item.shippingMethod || 'International Standard',
@@ -224,10 +262,23 @@ export async function syncUnifiedCatalogItem(input: {
       );
       const pgMarketplaceId = mktRes.rows[0].id;
 
-      // 2. Resolve canonical PG product_categories.id cleanly (without inventing duplicate categories)
+      // 2. Resolve canonical PG product_categories.id cleanly (including icat-* -> cat-* mapping)
+      const catTokens = Array.from(
+        new Set([
+          ...getEquivalentCategoryTokens(item.categoryId),
+          ...getEquivalentCategoryTokens(item.categorySlug),
+        ]),
+      );
       const catRes = await client.query<{ id: number }>(
-        `SELECT id FROM product_categories WHERE external_id = $1 OR slug = $2 ORDER BY id LIMIT 1`,
-        [item.categoryId, item.categorySlug],
+        `SELECT id FROM product_categories
+         WHERE LOWER(COALESCE(external_id, '')) = ANY($1::text[])
+            OR LOWER(slug) = ANY($1::text[])
+         ORDER BY CASE
+           WHEN LOWER(COALESCE(external_id, '')) = LOWER($2) OR LOWER(slug) = LOWER($3) THEN 0
+           ELSE 1
+         END, sort_order, id
+         LIMIT 1`,
+        [catTokens, item.categoryId, item.categorySlug],
       );
       let pgCategoryId: number;
       if (catRes.rowCount && catRes.rows[0]) {
@@ -240,35 +291,46 @@ export async function syncUnifiedCatalogItem(input: {
         pgCategoryId = fallbackCat.rows[0].id;
       }
 
-      // 3. Resolve existing canonical product OR create a new canonical product
+      // 3. Resolve existing canonical product OR create a new canonical product (deduplicated by external_id or canonical_slug)
       let pgProductId: number;
       let resolvedProductExtId = targetProductExtId;
+      const candidateSlug = slugifyProduct(item.title, item.supplierProductId);
       const existingProdRes = await client.query<{ id: number; external_id: string | null }>(
-        `SELECT id, COALESCE(external_id, id::text) AS external_id FROM products
-         WHERE (external_id = $1 OR id::text = $1) AND deleted_at IS NULL LIMIT 1`,
-        [targetProductExtId],
+        matchedCanonicalProductId
+          ? `SELECT id, COALESCE(external_id, id::text) AS external_id FROM products
+             WHERE (external_id = $1 OR id::text = $1) AND deleted_at IS NULL LIMIT 1`
+          : `SELECT id, COALESCE(external_id, id::text) AS external_id FROM products
+             WHERE (external_id = $1 OR id::text = $1 OR canonical_slug = $2) LIMIT 1`,
+        matchedCanonicalProductId ? [targetProductExtId] : [targetProductExtId, candidateSlug],
       );
 
       if (existingProdRes.rowCount && existingProdRes.rows[0]) {
         pgProductId = existingProdRes.rows[0].id;
         resolvedProductExtId = String(existingProdRes.rows[0].external_id);
         // Only update own sweep-created canonical product metadata (never mutate vendor/seeded canonical products!)
-        if (!matchedCanonicalProductId && resolvedProductExtId.startsWith('prd-sweep-')) {
+        if (resolvedProductExtId.startsWith('prd-sweep-')) {
           await client.query(
-            `UPDATE products SET name = $2, description = $3, category_id = $4, specs_json = $5::jsonb, is_approved = $6, updated_at = NOW()
+            `UPDATE products
+             SET name = $2, description = $3, category_id = $4, specs_json = $5::jsonb,
+                 is_approved = $6, deleted_at = NULL, updated_at = NOW()
              WHERE id = $1`,
             [pgProductId, item.title, item.description || item.title, pgCategoryId, JSON.stringify(specs), isLive],
           );
         }
       } else {
-        const insProd = await client.query<{ id: number }>(
+        const insProd = await client.query<{ id: number; external_id: string | null }>(
           `INSERT INTO products (external_id, canonical_slug, name, brand, model_code, normalized_specs_key, category_id, description, specs_json, is_approved)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
-           ON CONFLICT (canonical_slug) DO UPDATE SET name = EXCLUDED.name, updated_at = NOW()
-           RETURNING id`,
+           ON CONFLICT (canonical_slug) DO UPDATE SET
+             name = CASE WHEN COALESCE(products.external_id, '') LIKE 'prd-sweep-%' THEN EXCLUDED.name ELSE products.name END,
+             description = CASE WHEN COALESCE(products.external_id, '') LIKE 'prd-sweep-%' THEN EXCLUDED.description ELSE products.description END,
+             is_approved = CASE WHEN COALESCE(products.external_id, '') LIKE 'prd-sweep-%' THEN EXCLUDED.is_approved ELSE products.is_approved END,
+             deleted_at = NULL,
+             updated_at = NOW()
+           RETURNING id, COALESCE(external_id, id::text) AS external_id`,
           [
             targetProductExtId,
-            slugifyProduct(item.title, item.supplierProductId),
+            candidateSlug,
             item.title,
             brand,
             item.sku || item.supplierProductId,
@@ -280,21 +342,36 @@ export async function syncUnifiedCatalogItem(input: {
           ],
         );
         pgProductId = insProd.rows[0].id;
-        if (item.imageUrl) {
-          await client.query(
-            `INSERT INTO product_images (product_id, image_url, alt_text, is_primary, sort_order)
-             SELECT $1, $2, $3, TRUE, 0
-             WHERE NOT EXISTS (SELECT 1 FROM product_images WHERE product_id = $1 AND image_url = $2)`,
-            [pgProductId, item.imageUrl, item.title.slice(0, 200)],
-          );
-        }
+        resolvedProductExtId = String(insProd.rows[0].external_id || targetProductExtId);
       }
 
-      // 4. Upsert separate MarketHub ProductListing (atomic, isolated from vendor listings)
-      const prevLstRes = await client.query<{ id: number; current_price: string; availability: string }>(
-        `SELECT id, current_price::text, availability FROM product_listings WHERE external_id = $1 LIMIT 1`,
-        [listingExtId],
+      if (item.imageUrl && (!matchedCanonicalProductId || resolvedProductExtId.startsWith('prd-sweep-'))) {
+        await client.query(
+          `INSERT INTO product_images (product_id, image_url, alt_text, is_primary, sort_order)
+           SELECT $1, $2, $3, TRUE, 0
+           WHERE NOT EXISTS (SELECT 1 FROM product_images WHERE product_id = $1 AND image_url = $2)`,
+          [pgProductId, item.imageUrl, item.title.slice(0, 200)],
+        );
+      }
+
+      // 4. Upsert separate MarketHub ProductListing (deduplicated by external_id OR (marketplace_id, external_listing_id))
+      const prevLstRes = await client.query<{
+        id: number;
+        external_id: string | null;
+        current_price: string;
+        availability: string;
+      }>(
+        `SELECT id, COALESCE(external_id, id::text) AS external_id, current_price::text, availability
+         FROM product_listings
+         WHERE external_id = $1
+            OR (marketplace_id = $2 AND LOWER(COALESCE(external_listing_id, '')) = LOWER($3) AND listing_type = 'international_import')
+         ORDER BY CASE WHEN external_id = $1 THEN 0 ELSE 1 END, id ASC
+         LIMIT 1`,
+        [listingExtId, pgMarketplaceId, item.supplierProductId],
       );
+      const resolvedListingExtId = prevLstRes.rowCount && prevLstRes.rows[0].external_id
+        ? String(prevLstRes.rows[0].external_id)
+        : listingExtId;
       const prevPrice = prevLstRes.rowCount ? Number(prevLstRes.rows[0].current_price) : null;
       const prevAvail = prevLstRes.rowCount ? (prevLstRes.rows[0].availability as ProductListing['availability']) : null;
 
@@ -309,7 +386,7 @@ export async function syncUnifiedCatalogItem(input: {
            free_shipping_eligible, rwanda_shipping_status, shipping_cost, shipping_currency,
            shipping_verified_at, affiliate_url, supplier_price, supplier_currency, markup_percent,
            estimated_delivery_min_days, estimated_delivery_max_days, seller_rating, review_count,
-           last_verified_at, last_scanned_at
+           last_verified_at, last_scanned_at, deleted_at
          ) VALUES (
            $1, $2, $3, $4,
            $5, 'International Direct (Ships to Rwanda)', 'RW', 'RW',
@@ -320,7 +397,7 @@ export async function syncUnifiedCatalogItem(input: {
            $20, $21, $22, $23,
            $24, $25, $26, $27, $28,
            $29, $30, $31, $32,
-           $33, $33
+           $33, $33, NULL
          )
          ON CONFLICT (external_id) DO UPDATE SET
            product_id = EXCLUDED.product_id,
@@ -350,10 +427,11 @@ export async function syncUnifiedCatalogItem(input: {
            review_count = EXCLUDED.review_count,
            last_verified_at = EXCLUDED.last_verified_at,
            last_scanned_at = EXCLUDED.last_scanned_at,
+           deleted_at = NULL,
            updated_at = NOW()
          RETURNING id`,
         [
-          listingExtId,
+          resolvedListingExtId,
           pgProductId,
           pgMarketplaceId,
           item.supplierProductId,
@@ -417,7 +495,7 @@ export async function syncUnifiedCatalogItem(input: {
         );
       }
 
-      return { productId: resolvedProductExtId, listingId: listingExtId };
+      return { productId: resolvedProductExtId, listingId: resolvedListingExtId };
     });
   }
 
@@ -427,20 +505,28 @@ export async function syncUnifiedCatalogItem(input: {
     return { productId: targetProductExtId, listingId: listingExtId };
   }
 
-  const existingProductIdx = db.products.findIndex((p) => p.id === targetProductExtId);
+  const canonicalCategory =
+    resolveCanonicalCategoryIdAndSlug(item.categoryId, db.categories) ??
+    resolveCanonicalCategoryIdAndSlug(item.categorySlug, db.categories);
+  const resolvedCategoryId = canonicalCategory?.id ?? item.categoryId;
+
+  const candidateSlug = slugifyProduct(item.title, item.supplierProductId);
+  const existingProductIdx = matchedCanonicalProductId
+    ? db.products.findIndex((p) => p.id === targetProductExtId)
+    : db.products.findIndex((p) => p.id === targetProductExtId || p.canonicalSlug === candidateSlug);
   const resolvedProductId =
     existingProductIdx >= 0 ? db.products[existingProductIdx].id : targetProductExtId;
 
   if (existingProductIdx === -1) {
     const newProduct: Product = {
       id: resolvedProductId,
-      canonicalSlug: slugifyProduct(item.title, item.supplierProductId),
+      canonicalSlug: candidateSlug,
       name: item.title,
       brand,
       modelCode: item.sku || item.supplierProductId,
       gtin: item.gtin ?? undefined,
       normalizedSpecsKey: `${brand.toLowerCase()}|${item.supplierProductId.toLowerCase()}`,
-      categoryId: item.categoryId,
+      categoryId: resolvedCategoryId,
       description: item.description || item.title,
       images: item.images?.length ? item.images : item.imageUrl ? [item.imageUrl] : [],
       specs,
@@ -451,12 +537,13 @@ export async function syncUnifiedCatalogItem(input: {
       updatedAt: now,
     };
     db.products.unshift(newProduct);
-  } else if (!matchedCanonicalProductId && resolvedProductId.startsWith('prd-sweep-')) {
+  } else if (resolvedProductId.startsWith('prd-sweep-')) {
     const cur = db.products[existingProductIdx];
     db.products[existingProductIdx] = {
       ...cur,
       name: item.title,
-      categoryId: item.categoryId,
+      brand,
+      categoryId: resolvedCategoryId,
       description: item.description || cur.description,
       images: item.images?.length ? item.images : item.imageUrl ? [item.imageUrl] : cur.images,
       specs,
@@ -465,12 +552,21 @@ export async function syncUnifiedCatalogItem(input: {
     };
   }
 
-  const existingLstIdx = db.listings.findIndex((l) => l.id === listingExtId);
+  const devMarketplaceId = item.supplierPlatform === 'aliexpress' ? 'con-aliexpress-intl' : 'con-partner-feed';
+  const existingLstIdx = db.listings.findIndex(
+    (l) =>
+      l.id === listingExtId ||
+      (l.listingType === 'international_import' &&
+        l.marketplaceId === devMarketplaceId &&
+        Boolean(l.externalListingId) &&
+        l.externalListingId!.toLowerCase() === item.supplierProductId.toLowerCase()),
+  );
+  const resolvedListingId = existingLstIdx >= 0 ? db.listings[existingLstIdx].id : listingExtId;
   const prevLst = existingLstIdx >= 0 ? db.listings[existingLstIdx] : null;
   const nextListing: ProductListing = {
-    id: listingExtId,
+    id: resolvedListingId,
     productId: resolvedProductId,
-    marketplaceId: item.supplierPlatform === 'aliexpress' ? 'con-aliexpress-intl' : 'con-partner-feed',
+    marketplaceId: devMarketplaceId,
     externalListingId: item.supplierProductId,
     sellerName: item.sellerName || 'AliExpress Verified Seller',
     sellerLocation: 'International Direct (Ships to Rwanda)',
@@ -529,7 +625,7 @@ export async function syncUnifiedCatalogItem(input: {
     );
     const histEntry: PriceHistoryEntry = {
       id: `ph-sweep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      listingId: listingExtId,
+      listingId: resolvedListingId,
       productId: resolvedProductId,
       countryCode: 'RW',
       previousPrice: prevLst?.currentPrice ?? null,
@@ -548,7 +644,7 @@ export async function syncUnifiedCatalogItem(input: {
   }
 
   save();
-  return { productId: resolvedProductId, listingId: listingExtId };
+  return { productId: resolvedProductId, listingId: resolvedListingId };
 }
 
 /**

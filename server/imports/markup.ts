@@ -1,6 +1,7 @@
 import type {
   CurrencyCode,
   CurrencyInfo,
+  DiscoveryRunRecord,
   SweepAnalyticsSummary,
   SweepConfig,
   SweepImportedProduct,
@@ -186,18 +187,32 @@ export function computeSweepAnalytics(input: {
   jobs: SweepJob[];
   items: SweepImportedProduct[];
   currencies: CurrencyInfo[];
+  discoveryRuns?: DiscoveryRunRecord[];
+  visibleInPublicCatalogCount?: number;
+  missingFromPublicCatalogCount?: number;
 }): SweepAnalyticsSummary {
-  const { jobs, items, currencies } = input;
+  const { jobs, items, currencies, discoveryRuns = [] } = input;
   const activeItems = items.filter((item) => !item.isDuplicate);
   const duplicatesDetected =
     items.filter((item) => item.isDuplicate).length +
-    jobs.reduce((acc, j) => acc + Math.max(0, j.duplicatesDetected), 0);
+    jobs.reduce((acc, j) => acc + Math.max(0, j.duplicatesDetected), 0) +
+    discoveryRuns.reduce((acc, r) => acc + Math.max(0, r.duplicateCount), 0);
 
-  const awaitingApproval = activeItems.filter((item) => item.importStatus === 'pending_review').length;
+  const awaitingApproval = activeItems.filter(
+    (item) =>
+      item.importStatus === 'pending_review' ||
+      item.importStatus === 'approved' ||
+      item.importStatus === 'exception_review',
+  ).length;
   const exceptionReviewCount = activeItems.filter((item) => item.importStatus === 'exception_review').length;
   const rejectedShippingCount = activeItems.filter((item) => item.importStatus === 'rejected_shipping').length;
   const published = activeItems.filter((item) => item.isPublished && item.importStatus === 'published').length;
-  const unavailableCount = activeItems.filter((item) => item.importStatus === 'unavailable').length;
+  const unavailableCount = activeItems.filter(
+    (item) =>
+      item.importStatus === 'unavailable' ||
+      item.availability === 'unavailable' ||
+      item.availability === 'out_of_stock',
+  ).length;
   const updatedCount = activeItems.filter((item) => item.updatedAt !== item.createdAt && !item.failureReason).length;
 
   const freeToRwandaCount = activeItems.filter((item) => item.rwandaShippingStatus === 'FREE_TO_RWANDA').length;
@@ -210,6 +225,7 @@ export function computeSweepAnalytics(input: {
   ).length;
   const failedImportsCount =
     jobs.reduce((acc, j) => acc + Math.max(0, j.failedCount), 0) +
+    discoveryRuns.reduce((acc, r) => acc + Math.max(0, r.failedCount), 0) +
     items.filter((item) => Boolean(item.failureReason)).length;
 
   const commercialItems = activeItems.filter(
@@ -230,7 +246,8 @@ export function computeSweepAnalytics(input: {
 
   const count = commercialItems.length;
   const totalSwept = jobs.reduce((acc, j) => acc + Math.max(0, j.itemsFound), 0) || items.length;
-  const discoveredTotal = Math.max(totalSwept, items.length);
+  const runsDiscovered = discoveryRuns.reduce((acc, r) => acc + Math.max(0, r.discoveredCount), 0);
+  const discoveredTotal = Math.max(totalSwept, items.length, runsDiscovered);
 
   return {
     totalSwept,
@@ -240,6 +257,8 @@ export function computeSweepAnalytics(input: {
     exceptionReviewCount,
     rejectedShippingCount,
     published,
+    visibleInPublicCatalogCount: input.visibleInPublicCatalogCount,
+    missingFromPublicCatalogCount: input.missingFromPublicCatalogCount,
     updatedCount,
     unavailableCount,
     duplicatesDetected,

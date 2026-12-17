@@ -31,6 +31,8 @@ import type {
   DiscoveryCategoryConfig,
   DiscoveryEngineStatus,
   DiscoveryRunRecord,
+  ImportVisibilityDiagnosticReport,
+  ImportVisibilityRepairResult,
   InternationalCategory,
   RwandaShippingStatus,
   SweepAnalyticsSummary,
@@ -65,6 +67,7 @@ interface CredentialStatusSummary {
 interface SweepOverviewResponse {
   config: SweepConfig;
   analytics: SweepAnalyticsSummary;
+  diagnostics?: ImportVisibilityDiagnosticReport;
   jobs: SweepJob[];
   items: SweepImportedProduct[];
   alerts: SweepMonitorAlert[];
@@ -145,6 +148,9 @@ export function AdminProductSweepPanel({
   const [engineBusy, setEngineBusy] = useState(false);
   const [runningDiscovery, setRunningDiscovery] = useState(false);
   const [monitoring, setMonitoring] = useState(false);
+  const [checkingVisibility, setCheckingVisibility] = useState(false);
+  const [repairingLinks, setRepairingLinks] = useState(false);
+  const [lastRepairResult, setLastRepairResult] = useState<ImportVisibilityRepairResult | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionItemId, setActionItemId] = useState<string | null>(null);
   const [showManualSweep, setShowManualSweep] = useState(false);
@@ -339,6 +345,54 @@ export function AdminProductSweepPanel({
       onError(err instanceof Error ? err.message : 'Unable to execute monitoring pass.');
     } finally {
       setMonitoring(false);
+    }
+  }
+
+  async function handleCheckVisibility() {
+    setCheckingVisibility(true);
+    try {
+      const resp = await fetch('/api/admin/sweep/diagnostics/check', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Import visibility diagnostic check failed.');
+      const report = json.report as ImportVisibilityDiagnosticReport;
+      onFeedback(
+        report.healthy
+          ? `Visibility check passed: ${report.visibleInPublicCatalogCount}/${report.publishedCount} published import(s) live in public catalogue.`
+          : `Visibility check found ${report.missingFromPublicCatalogCount} published import(s) missing from public catalogue.`,
+      );
+      await loadOverview();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to check public catalogue visibility.');
+    } finally {
+      setCheckingVisibility(false);
+    }
+  }
+
+  async function handleRepairLinks() {
+    setRepairingLinks(true);
+    try {
+      const resp = await fetch('/api/admin/sweep/diagnostics/repair', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Catalogue link repair failed.');
+      const result = json as ImportVisibilityRepairResult;
+      setLastRepairResult(result);
+      onFeedback(
+        `Repair complete: ${result.repairedCount} repaired, ${result.alreadyHealthyCount} already healthy${
+          result.skippedCount > 0 ? `, ${result.skippedCount} skipped` : ''
+        }.`,
+      );
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to repair missing catalogue links.');
+    } finally {
+      setRepairingLinks(false);
     }
   }
 
@@ -653,6 +707,7 @@ export function AdminProductSweepPanel({
 
   const config = overview?.config;
   const analytics = overview?.analytics;
+  const diagnostics = overview?.diagnostics;
   const creds = overview?.credentialStatus;
   const allItems = overview?.items ?? [];
   const unresolvedAlerts = (overview?.alerts ?? []).filter((a) => !a.resolved);
@@ -666,6 +721,11 @@ export function AdminProductSweepPanel({
   const catalogQueueItems = allItems.filter(
     (i) => i.importStatus !== 'exception_review' && i.importStatus !== 'rejected_shipping',
   );
+
+  const visibleCatalogCount =
+    diagnostics?.visibleInPublicCatalogCount ?? analytics?.visibleInPublicCatalogCount ?? analytics?.published ?? 0;
+  const missingCatalogCount =
+    diagnostics?.missingFromPublicCatalogCount ?? analytics?.missingFromPublicCatalogCount ?? 0;
 
   const engineBadge = ENGINE_STATUS_BADGE[config?.engineStatus ?? 'NEEDS_CONFIGURATION'];
 
@@ -791,43 +851,133 @@ export function AdminProductSweepPanel({
           </div>
         ) : null}
 
+        {creds?.allCredentialsConfigured && !config?.lastDiscoveryAt ? (
+          <div className="border border-sky-200 bg-sky-50/70 rounded-lg px-3.5 py-2.5 text-xs text-sky-900">
+            Official AliExpress Affiliate API credentials are configured. Live discovery has not completed a scheduled or manual run yet — existing valid and demo catalogue items remain visible until your first discovery cycle runs.
+          </div>
+        ) : null}
+
         {config?.lastDiscoveryError && creds?.allCredentialsConfigured ? (
           <div className="border border-amber-200 bg-amber-50 rounded-lg px-3.5 py-2.5 text-xs text-amber-900">
             Last Cycle Notice: {config.lastDiscoveryError}
           </div>
         ) : null}
 
-        {/* KPI Cards */}
+        {/* KPI Cards: 10 Visibility & Pipeline Counts */}
         {analytics ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs pt-1">
             <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Discovered Total</p>
+              <p className="text-slate-500">Discovered</p>
               <p className="text-lg font-bold text-[#0f1111] tabular-nums mt-0.5">{analytics.discoveredTotal}</p>
             </div>
-            <div className="border border-emerald-200 bg-emerald-50/50 rounded-lg p-3">
-              <p className="text-emerald-800 font-medium">Verified Free RW</p>
-              <p className="text-lg font-bold text-emerald-800 tabular-nums mt-0.5">{analytics.freeToRwandaCount}</p>
-            </div>
-            <div className="border border-red-200 bg-red-50/40 rounded-lg p-3">
-              <p className="text-red-800 font-medium">Rejected Shipping</p>
-              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.rejectedShippingCount}</p>
+            <div className="border border-amber-200 bg-amber-50/40 rounded-lg p-3">
+              <p className="text-amber-900 font-medium">Awaiting Approval</p>
+              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.awaitingApproval}</p>
             </div>
             <div className="border border-emerald-200 rounded-lg p-3">
-              <p className="text-slate-500">Published Live</p>
+              <p className="text-slate-600">Published</p>
               <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">{analytics.published}</p>
             </div>
-            <div className="border border-amber-200 bg-amber-50/40 rounded-lg p-3">
-              <p className="text-amber-900 font-medium">Exception Queue</p>
-              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.exceptionReviewCount}</p>
+            <div className="border border-emerald-200 bg-emerald-50/50 rounded-lg p-3">
+              <p className="text-emerald-800 font-medium">Visible in Public Catalogue</p>
+              <p className="text-lg font-bold text-emerald-800 tabular-nums mt-0.5">{visibleCatalogCount}</p>
+            </div>
+            <div
+              className={`border rounded-lg p-3 ${
+                missingCatalogCount > 0 ? 'border-red-300 bg-red-50' : 'border-slate-200'
+              }`}
+            >
+              <p className={missingCatalogCount > 0 ? 'text-red-800 font-medium' : 'text-slate-500'}>
+                Missing from Public Catalogue
+              </p>
+              <p
+                className={`text-lg font-bold tabular-nums mt-0.5 ${
+                  missingCatalogCount > 0 ? 'text-red-700' : 'text-[#0f1111]'
+                }`}
+              >
+                {missingCatalogCount}
+              </p>
+            </div>
+            <div className="border border-red-200 bg-red-50/40 rounded-lg p-3">
+              <p className="text-red-800 font-medium">Rejected (Not Free RW)</p>
+              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.rejectedShippingCount}</p>
+            </div>
+            <div className="border border-amber-200 rounded-lg p-3">
+              <p className="text-amber-900">Unverified Shipping</p>
+              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.shippingUnverifiedCount}</p>
             </div>
             <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Theoretical Markup (+{config?.defaultMarkupPercent ?? 15}%)</p>
-              <p className="text-lg font-bold text-[#0f1111] tabular-nums mt-0.5">
-                ${analytics.totalTheoreticalMarkupUsd.toFixed(2)}
-              </p>
+              <p className="text-slate-500">Unavailable</p>
+              <p className="text-lg font-bold text-slate-800 tabular-nums mt-0.5">{analytics.unavailableCount}</p>
+            </div>
+            <div className="border border-slate-200 rounded-lg p-3">
+              <p className="text-slate-500">Duplicates</p>
+              <p className="text-lg font-bold text-slate-800 tabular-nums mt-0.5">{analytics.duplicatesDetected}</p>
+            </div>
+            <div className="border border-slate-200 rounded-lg p-3">
+              <p className="text-slate-500">Failed Imports</p>
+              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.failedImportsCount}</p>
             </div>
           </div>
         ) : null}
+
+        {/* Public Catalogue Visibility Diagnostic & Repair Bar */}
+        <div className="border border-slate-200 bg-slate-50/70 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-[#0f1111]">
+              Unified Catalogue Visibility Diagnostic ({diagnostics?.storageMode === 'postgres' ? 'PostgreSQL' : 'Preview Store'})
+            </p>
+            <p className="text-slate-600">
+              {missingCatalogCount === 0
+                ? `All ${visibleCatalogCount} published import(s) have active canonical products, international listings, and live public API visibility. Theoretical markup: $${analytics?.totalTheoreticalMarkupUsd.toFixed(2) ?? '0.00'} (+${config?.defaultMarkupPercent ?? 15}%).`
+                : `${missingCatalogCount} published import(s) are missing unified catalogue links or public API visibility. Run safe repair to restore links without duplicating records.`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingVisibility}
+              onClick={handleCheckVisibility}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg disabled:opacity-50"
+            >
+              <Search className="w-3.5 h-3.5" />
+              {checkingVisibility ? 'Checking...' : 'Check Public Visibility'}
+            </button>
+            <button
+              type="button"
+              disabled={repairingLinks}
+              onClick={handleRepairLinks}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-lg disabled:opacity-50 ${
+                missingCatalogCount > 0
+                  ? 'text-white bg-emerald-700 hover:bg-emerald-800'
+                  : 'text-slate-700 bg-slate-200 hover:bg-slate-300'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${repairingLinks ? 'animate-spin' : ''}`} />
+              {repairingLinks ? 'Repairing...' : 'Repair Missing Links'}
+            </button>
+          </div>
+        </div>
+
+        {diagnostics && diagnostics.issues.length > 0 ? (
+          <div className="border border-red-200 bg-red-50/50 rounded-lg p-3 space-y-1.5 text-xs">
+            <p className="font-semibold text-red-900">
+              Published Items Missing Public Visibility ({diagnostics.issues.length})
+            </p>
+            {diagnostics.issues.slice(0, 6).map((issue) => (
+              <div key={issue.sweepItemId} className="bg-white border border-red-200 rounded px-2.5 py-1.5 text-slate-700">
+                <strong className="text-slate-900">{issue.title}</strong> ({issue.sweepItemId}): {issue.reasons.join(' ')}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {lastRepairResult && lastRepairResult.repairedCount > 0 ? (
+          <div className="border border-emerald-200 bg-emerald-50/60 rounded-lg px-3 py-2 text-xs text-emerald-900">
+            Repaired {lastRepairResult.repairedCount} catalogue link(s); {lastRepairResult.alreadyHealthyCount} already healthy.
+          </div>
+        ) : null}
+
         {analytics ? (
           <p className="text-[11px] text-slate-500">{analytics.theoreticalMarkupDisclaimer}</p>
         ) : null}

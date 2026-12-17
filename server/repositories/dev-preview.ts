@@ -50,6 +50,7 @@ import {
   resolveVendorCountryAndCurrency,
   sanitizeProductVariants,
 } from '../vendor-portal.ts';
+import { getEquivalentCategoryTokens } from '../imports/unified-publisher.ts';
 import { buildCoreReferenceData } from '../../database/seed.ts';
 import type {
   AdminOverviewData,
@@ -66,7 +67,7 @@ import type {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.resolve(DATA_DIR, 'markethub-db.json');
 
-function buildDevPreviewDatabase(): MarketHubDatabase {
+export function buildDevPreviewDatabase(): MarketHubDatabase {
   const now = new Date().toISOString();
   const d = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400_000).toISOString();
   const core = buildCoreReferenceData();
@@ -1631,7 +1632,18 @@ export class DevPreviewRepository implements MarketHubRepository {
     const q = (query.q ?? '').trim().toLowerCase();
     const brand = (query.brand ?? '').trim().toLowerCase();
     const seller = (query.seller ?? '').trim().toLowerCase();
-    const categoryObj = query.categorySlug ? db.categories.find((c) => c.slug === query.categorySlug) : null;
+    const categoryTokens = query.categorySlug ? getEquivalentCategoryTokens(query.categorySlug) : [];
+    const matchedCategoryIds = new Set(
+      categoryTokens.length > 0
+        ? db.categories
+            .filter(
+              (c) =>
+                categoryTokens.includes(c.slug.toLowerCase()) ||
+                categoryTokens.includes(c.id.toLowerCase()),
+            )
+            .map((c) => c.id)
+        : [],
+    );
 
     const results = db.products
       .filter((p) => p.isApproved)
@@ -1654,7 +1666,9 @@ export class DevPreviewRepository implements MarketHubRepository {
         return { product, listings: productListings, analytics };
       })
       .filter(({ product, listings, analytics }) => {
-        if (categoryObj && product.categoryId !== categoryObj.id) return false;
+        if (query.categorySlug && !matchedCategoryIds.has(product.categoryId) && !categoryTokens.includes(product.categoryId.toLowerCase())) {
+          return false;
+        }
         if (brand && product.brand.toLowerCase() !== brand) return false;
         if (q) {
           const haystack = `${product.name} ${product.brand} ${product.modelCode} ${product.description}`.toLowerCase();

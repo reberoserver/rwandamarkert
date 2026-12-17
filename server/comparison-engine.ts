@@ -22,6 +22,7 @@ import type {
   StockChangeEvent,
 } from '../shared/types.ts';
 import {
+  canonicalizeProductUrl,
   computeLandedCostEstimate,
   computeProductMatchScore,
   convertCurrency,
@@ -415,6 +416,7 @@ export function buildRegionalProductComparison(input: {
       isDemo,
       purchaseChannel: listing.purchaseChannel,
       productUrl: listing.productUrl,
+      affiliateUrl: listing.affiliateUrl,
       matchConfidence: matchEval.compatible ? Math.max(0.85, matchEval.confidence) : matchEval.confidence,
       comparability,
     });
@@ -431,10 +433,31 @@ export function buildRegionalProductComparison(input: {
       internationalSuppliers.filter((s) => s.isEnabled).map((s) => [s.id, s]),
     );
 
+    const existingListingIds = new Set(listings.map((l) => l.id.toLowerCase()));
+    const existingExternalListingIds = new Set(
+      listings
+        .filter((l) => l.listingType === 'international_import' && l.externalListingId)
+        .map((l) => l.externalListingId!.toLowerCase()),
+    );
+    const existingIntlUrls = new Set(
+      listings
+        .filter((l) => l.listingType === 'international_import' && l.productUrl)
+        .map((l) => canonicalizeProductUrl(l.productUrl)),
+    );
+
     for (const intlProd of internationalProducts) {
       if (intlProd.isSweepImported) {
         if (intlProd.isPublished === false) continue;
         if (intlProd.availability === 'unavailable' || intlProd.availability === 'out_of_stock') continue;
+      }
+      if (intlProd.markethubListingId && existingListingIds.has(intlProd.markethubListingId.toLowerCase())) {
+        continue;
+      }
+      if (intlProd.externalProductId && existingExternalListingIds.has(intlProd.externalProductId.toLowerCase())) {
+        continue;
+      }
+      if (intlProd.productUrl && existingIntlUrls.has(canonicalizeProductUrl(intlProd.productUrl))) {
+        continue;
       }
       const sup = enabledSuppliers.get(intlProd.supplierId) ??
         (intlProd.isSweepImported ? allSuppliersById.get(intlProd.supplierId) : undefined);

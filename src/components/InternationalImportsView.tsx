@@ -70,12 +70,14 @@ export function InternationalImportsView({
   const [categories, setCategories] = useState<InternationalCategory[]>([]);
   const [suppliers, setSuppliers] = useState<PublicImportSupplier[]>([]);
   const [liveAliExpressConnected, setLiveAliExpressConnected] = useState(false);
+  const [hasSuccessfulDiscoveryRun, setHasSuccessfulDiscoveryRun] = useState(false);
 
   // Filters & sorting
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedSupplier, setSelectedSupplier] = useState('');
   const [shippingFilter, setShippingFilter] = useState<'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery'>('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock'>('all');
   const [sortBy, setSortBy] = useState<'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price'>('best_value');
 
   // Catalogue state
@@ -103,6 +105,7 @@ export function InternationalImportsView({
         setCategories(json.categories ?? []);
         setSuppliers(json.suppliers ?? []);
         setLiveAliExpressConnected(Boolean(json.liveAliExpressConnected));
+        setHasSuccessfulDiscoveryRun(Boolean(json.hasSuccessfulDiscoveryRun));
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'Unable to initialize International Imports.');
@@ -117,6 +120,7 @@ export function InternationalImportsView({
         country: destinationCountry,
         currency: displayCurrency,
         shipping: shippingFilter,
+        availability: availabilityFilter,
         sort: sortBy,
       });
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
@@ -132,13 +136,14 @@ export function InternationalImportsView({
       setFreeShippingCount(Number(json.freeShippingCount ?? 0));
       setFastDeliveryCount(Number(json.fastDeliveryCount ?? 0));
       setLiveAliExpressConnected(Boolean(json.liveAliExpressConnected));
+      setHasSuccessfulDiscoveryRun(Boolean(json.hasSuccessfulDiscoveryRun));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load international products.');
       setItems([]);
     } finally {
       setLoading(false);
     }
-  }, [destinationCountry, displayCurrency, shippingFilter, sortBy, searchQuery, selectedCategory, selectedSupplier]);
+  }, [destinationCountry, displayCurrency, shippingFilter, availabilityFilter, sortBy, searchQuery, selectedCategory, selectedSupplier]);
 
   useEffect(() => {
     loadProducts();
@@ -301,6 +306,10 @@ export function InternationalImportsView({
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
+      ) : !hasSuccessfulDiscoveryRun ? (
+        <div className="border border-sky-200 bg-sky-50/70 rounded-xl px-5 py-3 text-xs text-sky-900">
+          Live AliExpress Affiliate API credentials are configured. Scheduled discovery has not completed its initial run yet; existing verified and reference catalogue items remain available below.
+        </div>
       ) : null}
 
       {/* Filter & Sort Toolbar */}
@@ -392,7 +401,18 @@ export function InternationalImportsView({
           </div>
 
           <div className="flex items-center gap-3">
-            {(searchQuery || selectedCategory || selectedSupplier || shippingFilter !== 'all') ? (
+            <select
+              aria-label="Filter by availability"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value as 'all' | 'in_stock' | 'low_stock')}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+            >
+              <option value="all">All Available Stock</option>
+              <option value="in_stock">In Stock Only</option>
+              <option value="low_stock">Low Stock Only</option>
+            </select>
+
+            {(searchQuery || selectedCategory || selectedSupplier || shippingFilter !== 'all' || availabilityFilter !== 'all') ? (
               <button
                 type="button"
                 onClick={() => {
@@ -400,6 +420,7 @@ export function InternationalImportsView({
                   setSelectedCategory('');
                   setSelectedSupplier('');
                   setShippingFilter('all');
+                  setAvailabilityFilter('all');
                 }}
                 className="text-xs font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap"
               >
