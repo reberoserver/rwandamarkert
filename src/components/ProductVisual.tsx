@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Package } from 'lucide-react';
 
 interface ProductVisualProps {
@@ -10,7 +10,7 @@ interface ProductVisualProps {
   className?: string;
 }
 
-export function ProductVisual({
+export const ProductVisual = memo(function ProductVisual({
   src,
   alt,
   brand,
@@ -44,6 +44,8 @@ export function ProductVisual({
     <img
       src={src}
       alt={alt}
+      width={640}
+      height={480}
       loading={lazy ? 'lazy' : undefined}
       decoding="async"
       referrerPolicy="no-referrer"
@@ -51,4 +53,4 @@ export function ProductVisual({
       className={`w-full h-full object-cover ${className}`}
     />
   );
-}
+});

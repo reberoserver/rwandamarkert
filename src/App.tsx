@@ -32,7 +32,7 @@ import { RegionalComparisonView } from './components/RegionalComparisonView.tsx'
 import { GlobalHeader, type MainNav } from './components/GlobalHeader.tsx';
 import { HomePageView } from './components/HomePageView.tsx';
 import { SearchResultsView } from './components/SearchResultsView.tsx';
-import type { StorefrontLanguage } from './utils/i18n.ts';
+import { getStorefrontCopy, type StorefrontLanguage } from './utils/i18n.ts';
 
 type WorkspaceTab = 'customer' | 'vendor' | 'admin';
 
@@ -257,33 +257,33 @@ export default function App() {
     setCart([]);
   }
 
-  function openProduct(productId: string) {
+  const openProduct = useCallback((productId: string) => {
     setSelectedProductId(productId);
     setRecentlyViewedIds((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 12));
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  }, []);
 
-  function navigateTo(target: MainNav) {
+  const navigateTo = useCallback((target: MainNav) => {
     setNav(target);
     setSelectedProductId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  }, []);
 
-  function openWorkspace(tab: WorkspaceTab) {
+  const openWorkspace = useCallback((tab: WorkspaceTab) => {
     setWorkspaceTab(tab);
     setNav('workspace');
     setSelectedProductId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  }, []);
 
-  function openSearchWith(opts: {
+  const openSearchWith = useCallback((opts: {
     q?: string;
     category?: string;
     brand?: string;
     seller?: string;
     sort?: string;
     dealsOnly?: boolean;
-  }) {
+  }) => {
     setSearchQuery(opts.q ?? '');
     setSelectedCategory(opts.category ?? '');
     setSearchDepartmentSlug(opts.category ?? '');
@@ -298,7 +298,7 @@ export default function App() {
     setNav('search');
     setSelectedProductId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  }, []);
 
   function handleHeaderSearchSubmit(
     _e?: React.FormEvent,
@@ -316,7 +316,7 @@ export default function App() {
     setSelectedProductId(null);
   }
 
-  async function toggleFavorite(productId: string) {
+  const toggleFavorite = useCallback(async (productId: string) => {
     if (!authToken) {
       setAuthModalOpen(true);
       return;
@@ -330,14 +330,24 @@ export default function App() {
       const data = await resp.json();
       setFavorites(data.favorites ?? []);
     }
-  }
+  }, [authToken]);
 
-  function toggleCompare(productId: string) {
+  const toggleCompare = useCallback((productId: string) => {
     setCompareIds((prev) => {
       if (prev.includes(productId)) return prev.filter((id) => id !== productId);
       return [productId, ...prev].slice(0, 4);
     });
-  }
+  }, []);
+
+  const handleOpenAuth = useCallback(() => setAuthModalOpen(true), []);
+  const handleNavigateImports = useCallback(() => navigateTo('imports'), [navigateTo]);
+  const handleNavigateCompare = useCallback(() => navigateTo('compare'), [navigateTo]);
+  const handleNavigateTrends = useCallback(() => navigateTo('trends'), [navigateTo]);
+  const handleNavigateStores = useCallback(() => navigateTo('stores'), [navigateTo]);
+  const handleCategoryChange = useCallback((slug: string) => {
+    setSelectedCategory(slug);
+    setSearchDepartmentSlug(slug);
+  }, []);
 
   async function createPriceAlert(productId: string, targetPrice: number, currencyCode: CurrencyCode) {
     if (!authToken) {
@@ -447,6 +457,7 @@ export default function App() {
     : [];
 
   const totalCartItems = cart.reduce((acc, item) => acc + item.quantity, 0);
+  const copy = getStorefrontCopy(language);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#eaeded] text-[#0f1111]">
@@ -506,6 +517,7 @@ export default function App() {
             productId={selectedProductId}
             selectedCountry={selectedCountry}
             selectedCurrency={selectedCurrency}
+            language={language}
             countries={countries}
             currencies={currencies}
             deliveryDestinations={deliveryDestinations}
@@ -518,7 +530,7 @@ export default function App() {
             onCreateAlert={createPriceAlert}
             onAddToCart={addToCart}
             onReportListing={reportListing}
-            onRequireAuth={() => setAuthModalOpen(true)}
+            onRequireAuth={handleOpenAuth}
           />
         ) : nav === 'home' ? (
           <HomePageView
@@ -529,6 +541,7 @@ export default function App() {
             currencies={currencies}
             selectedCountry={selectedCountry}
             selectedCurrency={selectedCurrency}
+            language={language}
             favoriteIds={favorites.map((f) => f.productId)}
             compareIds={compareIds}
             recentlyViewedIds={recentlyViewedIds}
@@ -538,11 +551,11 @@ export default function App() {
             onToggleFavorite={toggleFavorite}
             onToggleCompare={toggleCompare}
             onOpenSearch={openSearchWith}
-            onNavigateImports={() => navigateTo('imports')}
-            onNavigateCompare={() => navigateTo('compare')}
-            onNavigateIntelligence={() => navigateTo('trends')}
-            onNavigateStores={() => navigateTo('stores')}
-            onRequireAuth={() => setAuthModalOpen(true)}
+            onNavigateImports={handleNavigateImports}
+            onNavigateCompare={handleNavigateCompare}
+            onNavigateIntelligence={handleNavigateTrends}
+            onNavigateStores={handleNavigateStores}
+            onRequireAuth={handleOpenAuth}
           />
         ) : nav === 'search' ? (
           <SearchResultsView
@@ -553,6 +566,7 @@ export default function App() {
             deliveryDestinations={deliveryDestinations}
             selectedCountry={selectedCountry}
             selectedCurrency={selectedCurrency}
+            language={language}
             localOnly={localOnly}
             searchQuery={searchQuery}
             selectedCategory={selectedCategory}
@@ -569,10 +583,8 @@ export default function App() {
             loading={catalogLoading}
             onCountryChange={handleCountryChange}
             onLocalOnlyChange={setLocalOnly}
-            onCategoryChange={(slug) => {
-              setSelectedCategory(slug);
-              setSearchDepartmentSlug(slug);
-            }}
+            onSearchQueryChange={setSearchQuery}
+            onCategoryChange={handleCategoryChange}
             onBrandChange={setSelectedBrand}
             onSellerChange={setSelectedSeller}
             onConditionChange={setSelectedCondition}
@@ -782,17 +794,17 @@ export default function App() {
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           className="w-full py-3 bg-[#37475a] hover:bg-[#485769] text-xs font-medium text-white transition-colors"
         >
-          Back to top
+          {copy.backToTop}
         </button>
 
         <div className="bg-[#232f3e] border-b border-white/10">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 grid grid-cols-2 md:grid-cols-4 gap-6 text-xs">
             <div className="space-y-2">
-              <h2 className="text-sm font-bold text-white">Shop Rwanda MarketHub</h2>
+              <h2 className="text-sm font-bold text-white">{copy.footerShopTitle}</h2>
               <ul className="space-y-1.5 text-slate-300">
                 <li>
                   <button type="button" onClick={() => navigateTo('home')} className="hover:underline text-left">
-                    Marketplace Homepage
+                    {copy.allProducts}
                   </button>
                 </li>
                 <li>
@@ -801,7 +813,7 @@ export default function App() {
                     onClick={() => openSearchWith({ dealsOnly: true })}
                     className="hover:underline text-left"
                   >
-                    Today&apos;s Verified Deals
+                    {copy.todaysDeals}
                   </button>
                 </li>
                 <li>
@@ -810,67 +822,67 @@ export default function App() {
                     onClick={() => openSearchWith({ sort: 'newest' })}
                     className="hover:underline text-left"
                   >
-                    New Arrivals
+                    {copy.newArrivalsTitle}
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => navigateTo('stores')} className="hover:underline text-left">
-                    Verified Store &amp; Source Registry
+                    {copy.verifiedStoresTitle}
                   </button>
                 </li>
               </ul>
             </div>
 
             <div className="space-y-2">
-              <h2 className="text-sm font-bold text-white">Regional &amp; Cross-Border</h2>
+              <h2 className="text-sm font-bold text-white">{copy.footerRegionalTitle}</h2>
               <ul className="space-y-1.5 text-slate-300">
                 <li>
                   <button type="button" onClick={() => navigateTo('imports')} className="hover:underline text-left">
-                    International Imports Hub
+                    {copy.internationalImports}
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => navigateTo('compare')} className="hover:underline text-left">
-                    Multi-Country Price Comparison
+                    {copy.comparePrices}
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => navigateTo('trends')} className="hover:underline text-left">
-                    East African Market Intelligence
+                    {copy.marketIntelligence}
                   </button>
                 </li>
               </ul>
             </div>
 
             <div className="space-y-2">
-              <h2 className="text-sm font-bold text-white">Sell &amp; Partner</h2>
+              <h2 className="text-sm font-bold text-white">{copy.footerSellTitle}</h2>
               <ul className="space-y-1.5 text-slate-300">
                 <li>
                   <button type="button" onClick={() => openWorkspace('vendor')} className="hover:underline text-left">
-                    Sell on MarketHub (Vendor Portal)
+                    {copy.sellOnMarketHub}
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => openWorkspace('admin')} className="hover:underline text-left">
-                    Admin &amp; Connector Console
+                    {copy.accountAndLists}
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => openWorkspace('customer')} className="hover:underline text-left">
-                    Orders, Price Alerts &amp; Saved Items
+                    {copy.ordersAndSaved}
                   </button>
                 </li>
               </ul>
             </div>
 
             <div className="space-y-2">
-              <h2 className="text-sm font-bold text-white">Active Market Settings</h2>
+              <h2 className="text-sm font-bold text-white">{copy.footerSettingsTitle}</h2>
               <p className="text-slate-300 leading-relaxed">
-                Destination: <strong className="text-white">{selectedCountry || 'All Africa'}</strong> · Display Currency:{' '}
+                {copy.deliverTo}: <strong className="text-white">{selectedCountry || copy.allAfrica}</strong> ·{' '}
                 <strong className="text-white">{selectedCurrency}</strong>
               </p>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Prices, discounts, stock availability, and ratings are calculated strictly from genuine indexed merchant and supplier records.
+                {copy.footerDisclaimer}
               </p>
             </div>
           </div>

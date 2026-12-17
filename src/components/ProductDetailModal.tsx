@@ -8,10 +8,13 @@ import {
   Flag,
   Heart,
   MapPin,
+  Maximize2,
   Scale,
   ShieldCheck,
   ShoppingCart,
+  Store as StoreIcon,
   Truck,
+  X,
 } from 'lucide-react';
 import type {
   Category,
@@ -37,6 +40,7 @@ import {
   getCountryName,
   safeExternalHref,
 } from '../utils/format.ts';
+import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 import { PriceHistoryChart } from './Charts.tsx';
 
@@ -44,6 +48,7 @@ interface ProductDetailViewProps {
   productId: string;
   selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
+  language: StorefrontLanguage;
   countries: CountryRegion[];
   currencies: CurrencyInfo[];
   deliveryDestinations: DeliveryDestination[];
@@ -75,6 +80,7 @@ export function ProductDetailView({
   productId,
   selectedCountry,
   selectedCurrency,
+  language,
   countries,
   currencies,
   deliveryDestinations,
@@ -93,19 +99,25 @@ export function ProductDetailView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [galleryZoomOpen, setGalleryZoomOpen] = useState(false);
   const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
+  const [channelFilter, setChannelFilter] = useState<'all' | 'local' | 'external'>('all');
 
   const [alertPrice, setAlertPrice] = useState('');
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
   const [reportingListingId, setReportingListingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
 
+  const copy = getStorefrontCopy(language);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
     setActiveImageIdx(0);
+    setGalleryZoomOpen(false);
     setSelectedListingId(null);
+    setChannelFilter('all');
 
     const params = new URLSearchParams({ currency: selectedCurrency });
     if (selectedCountry) params.set('country', selectedCountry);
@@ -160,7 +172,7 @@ export function ProductDetailView({
           onClick={onBack}
           className="mt-4 px-4 py-2 text-xs font-bold bg-[#ffd814] text-[#0f1111] border border-[#fcd200] rounded"
         >
-          Return to Marketplace
+          {copy.backToResults}
         </button>
       </div>
     );
@@ -183,6 +195,15 @@ export function ProductDetailView({
       convertAmount(a.currentPrice, a.currencyCode, selectedCurrency, currencies) -
       convertAmount(b.currentPrice, b.currencyCode, selectedCurrency, currencies),
   );
+
+  const localCheckoutListings = sortedListings.filter((l) => l.purchaseChannel === 'internal_checkout');
+  const externalListings = sortedListings.filter((l) => l.purchaseChannel !== 'internal_checkout');
+  const displayedListings =
+    channelFilter === 'local'
+      ? localCheckoutListings
+      : channelFilter === 'external'
+        ? externalListings
+        : sortedListings;
 
   const activeOffer =
     sortedListings.find((l) => l.id === selectedListingId) ?? sortedListings[0] ?? null;
@@ -238,16 +259,16 @@ export function ProductDetailView({
 
   return (
     <div className="space-y-5 pb-8">
-      {/* Breadcrumb & Back Bar */}
+      {/* Breadcrumb & Model Code Bar */}
       <nav aria-label="Product breadcrumb" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
+            className="inline-flex items-center gap-1 font-semibold text-[#007185] hover:text-[#c7511f] hover:underline shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to results
+            {copy.backToResults}
           </button>
           <span aria-hidden="true">/</span>
           <span>{category?.name ?? 'Catalog'}</span>
@@ -262,12 +283,12 @@ export function ProductDetailView({
         </span>
       </nav>
 
-      {/* Amazon-Style 3-Column Primary Product Detail Layout */}
+      {/* 3-Column Primary Product Detail Layout */}
       <div className="bg-white border border-slate-200 rounded p-4 sm:p-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN (4/12): Product Image Gallery */}
+          {/* LEFT COLUMN (4/12): Interactive Product Image Gallery */}
           <div className="lg:col-span-4 space-y-3 lg:sticky lg:top-4">
-            <div className="aspect-[4/3] bg-[#f7f8f8] border border-slate-200 rounded overflow-hidden">
+            <div className="relative group aspect-[4/3] bg-[#f7f8f8] border border-slate-200 rounded overflow-hidden">
               <ProductVisual
                 src={galleryImages[activeImageIdx]}
                 alt={product.name}
@@ -275,6 +296,16 @@ export function ProductDetailView({
                 modelCode={product.modelCode}
                 className="w-full h-full"
               />
+              {galleryImages[activeImageIdx] ? (
+                <button
+                  type="button"
+                  onClick={() => setGalleryZoomOpen(true)}
+                  aria-label="Enlarge product image"
+                  className="absolute bottom-2.5 right-2.5 p-1.5 rounded bg-white/90 hover:bg-white border border-slate-300 text-slate-700 shadow-xs transition-opacity"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
+              ) : null}
             </div>
 
             {galleryImages.length > 1 ? (
@@ -284,6 +315,7 @@ export function ProductDetailView({
                     key={`${imgUrl ?? 'fallback'}-${idx}`}
                     type="button"
                     onClick={() => setActiveImageIdx(idx)}
+                    aria-label={`Select product image ${idx + 1}`}
                     className={`w-16 h-12 rounded border overflow-hidden shrink-0 ${
                       activeImageIdx === idx ? 'border-[#e77600] ring-2 ring-[#e77600]/30' : 'border-slate-200'
                     }`}
@@ -300,17 +332,17 @@ export function ProductDetailView({
             ) : null}
 
             <p className="text-[11px] text-slate-500 text-center">
-              Canonical SKU verified across {listings.length} {listings.length === 1 ? 'seller' : 'competing sellers'}
+              Canonical SKU · {listings.length} {copy.offersLabel}
             </p>
           </div>
 
-          {/* CENTER COLUMN (5/12): Title, Brand, Price Summary, Specs, Description & Reviews Status */}
+          {/* CENTER COLUMN (5/12): Title, Brand, Price Comparison Summary, Specs & Seller Context */}
           <div className="lg:col-span-5 space-y-4">
             <div className="border-b border-slate-200 pb-3 space-y-1.5">
               <p className="text-xs font-semibold text-[#007185]">
-                Brand: {product.brand}
+                {copy.brandHeading}: {product.brand}
                 {product.manufacturer && product.manufacturer !== product.brand
-                  ? ` · Manufacturer: ${product.manufacturer}`
+                  ? ` · ${product.manufacturer}`
                   : ''}
               </p>
               <h1 className="text-xl sm:text-2xl font-bold text-[#0f1111] leading-snug">
@@ -321,15 +353,16 @@ export function ProductDetailView({
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 pt-0.5">
                 <span className="inline-flex items-center gap-1 text-[#007600] font-medium">
                   <ShieldCheck className="w-4 h-4" />
-                  {listings.filter((l) => l.dataProvenance === 'verified_vendor' || l.dataProvenance === 'authorized_feed').length} Verified Source Offers
+                  {listings.filter((l) => l.dataProvenance === 'verified_vendor' || l.dataProvenance === 'authorized_feed').length}{' '}
+                  {copy.verifiedOffersLabel}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>No synthetic customer reviews displayed</span>
+                <span>{copy.noSyntheticReviews}</span>
               </div>
             </div>
 
-            {/* Price & Comparison Strip */}
-            <div className="border-b border-slate-200 pb-3 space-y-2">
+            {/* Prominent Price & Cross-Seller Comparison Strip */}
+            <div className="border-b border-slate-200 pb-3 space-y-2.5">
               {activeOfferConverted !== null ? (
                 <div className="flex items-baseline flex-wrap gap-2 tabular-nums">
                   {activeDiscountPct ? (
@@ -340,7 +373,6 @@ export function ProductDetailView({
                   </span>
                   {activeOfferOriginalConverted ? (
                     <span className="text-xs text-slate-500">
-                      Was:{' '}
                       <span className="line-through">
                         {formatMoney(activeOfferOriginalConverted, selectedCurrency, currencies)}
                       </span>
@@ -349,39 +381,39 @@ export function ProductDetailView({
                 </div>
               ) : null}
 
-              <div className="grid grid-cols-3 gap-2 text-xs bg-[#f7f8f8] border border-slate-200 rounded p-2.5 tabular-nums">
+              <div className="grid grid-cols-3 gap-2 text-xs bg-[#f7f8f8] border border-slate-200 rounded p-3 tabular-nums">
                 <div>
-                  <span className="block text-[11px] text-slate-500">Lowest Offer</span>
-                  <strong className="text-[#007600]">
+                  <span className="block text-[11px] text-slate-500">{copy.lowestOffer}</span>
+                  <strong className="text-sm text-[#007600]">
                     {analytics.cheapestPrice !== null
                       ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
                       : 'Unavailable'}
                   </strong>
                 </div>
                 <div>
-                  <span className="block text-[11px] text-slate-500">Market Average</span>
-                  <strong className="text-[#0f1111]">
+                  <span className="block text-[11px] text-slate-500">{copy.marketAverage}</span>
+                  <strong className="text-sm text-[#0f1111]">
                     {analytics.averagePrice !== null
                       ? formatMoney(analytics.averagePrice, selectedCurrency, currencies)
                       : '—'}
                   </strong>
                 </div>
                 <div>
-                  <span className="block text-[11px] text-slate-500">Price Spread</span>
-                  <strong className="text-[#0f1111]">{analytics.priceSpreadPercent}%</strong>
+                  <span className="block text-[11px] text-slate-500">{copy.priceSpread}</span>
+                  <strong className="text-sm text-[#0f1111]">{analytics.priceSpreadPercent}%</strong>
                 </div>
               </div>
             </div>
 
             {/* Product Description */}
             <div className="space-y-1.5">
-              <h2 className="text-sm font-bold text-[#0f1111]">About this item</h2>
+              <h2 className="text-sm font-bold text-[#0f1111]">{copy.aboutThisItem}</h2>
               <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{product.description}</p>
             </div>
 
-            {/* Canonical Specifications */}
+            {/* Canonical Specifications (Brand & model numbers preserved untranslated) */}
             <div className="space-y-2 pt-1">
-              <h2 className="text-sm font-bold text-[#0f1111]">Technical Specifications</h2>
+              <h2 className="text-sm font-bold text-[#0f1111]">{copy.technicalSpecs}</h2>
               <dl className="border border-slate-200 rounded divide-y divide-slate-200 text-xs">
                 {Object.entries(product.specs).map(([key, val]) => (
                   <div key={key} className="grid grid-cols-2 px-3 py-2 bg-white even:bg-[#f7f8f8]">
@@ -390,59 +422,90 @@ export function ProductDetailView({
                   </div>
                 ))}
                 <div className="grid grid-cols-2 px-3 py-2 bg-white">
-                  <dt className="font-medium text-slate-600">Model Number</dt>
+                  <dt className="font-medium text-slate-600">Model</dt>
                   <dd className="font-mono text-[#0f1111]">{product.modelCode}</dd>
                 </div>
               </dl>
             </div>
 
-            {/* Selected Seller Context */}
+            {/* Active Seller Provenance Card */}
             {activeOffer ? (
               <div className="bg-[#f7f8f8] border border-slate-200 rounded p-3 text-xs space-y-1">
-                <p className="font-bold text-[#0f1111]">
-                  Selected Offer: {activeOffer.sellerName} ({activeOffer.sellerCountryCode || activeOffer.countryCode})
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold text-[#0f1111]">
+                    {copy.sellerLabel}: {activeOffer.sellerName} ({activeOffer.sellerCountryCode || activeOffer.countryCode})
+                  </p>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-sm border ${
+                      activeOffer.purchaseChannel === 'internal_checkout'
+                        ? 'bg-emerald-50 text-[#007600] border-emerald-200'
+                        : 'bg-amber-50 text-amber-900 border-amber-200'
+                    }`}
+                  >
+                    {activeOffer.purchaseChannel === 'internal_checkout'
+                      ? copy.localPurchaseBadge
+                      : copy.externalPurchaseBadge}
+                  </span>
+                </div>
                 <p className="text-slate-600">
                   {activeOffer.sellerLocation} · {formatListingTypeLabel(activeOffer.listingType)} ·{' '}
-                  {formatProvenance(activeOffer.dataProvenance)} · Last verified{' '}
-                  {formatDateShort(activeOffer.lastVerifiedAt || activeOffer.lastScannedAt)}
+                  {formatProvenance(activeOffer.dataProvenance)} · {formatDateShort(activeOffer.lastVerifiedAt || activeOffer.lastScannedAt)}
                 </p>
               </div>
             ) : null}
           </div>
 
-          {/* RIGHT COLUMN (3/12): Buy / Compare Action Module */}
+          {/* RIGHT COLUMN (3/12): Separate Local Platform Checkout vs External Partner Buy Box */}
           <aside className="lg:col-span-3 border border-slate-300 rounded p-4 bg-white space-y-3.5 lg:sticky lg:top-4">
             {activeOffer && activeOfferConverted !== null && activeOfferLanded ? (
               <>
+                <div
+                  className={`px-2.5 py-1.5 rounded text-[11px] font-semibold border flex items-center gap-1.5 ${
+                    activeOffer.purchaseChannel === 'internal_checkout'
+                      ? 'bg-emerald-50 text-[#007600] border-emerald-200'
+                      : 'bg-amber-50 text-amber-900 border-amber-200'
+                  }`}
+                >
+                  {activeOffer.purchaseChannel === 'internal_checkout' ? (
+                    <StoreIcon className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {activeOffer.purchaseChannel === 'internal_checkout'
+                      ? copy.localPurchaseBadge
+                      : copy.externalPurchaseBadge}
+                  </span>
+                </div>
+
                 <div className="space-y-0.5 tabular-nums">
                   <p className="text-xl font-bold text-[#0f1111]">
                     {formatMoney(activeOfferConverted, selectedCurrency, currencies)}
                   </p>
                   {activeOffer.currencyCode !== selectedCurrency ? (
                     <p className="text-[11px] font-mono text-slate-500">
-                      Original: {formatMoney(activeOffer.currentPrice, activeOffer.currencyCode, currencies)}
+                      {copy.sellerPriceLabel}: {formatMoney(activeOffer.currentPrice, activeOffer.currencyCode, currencies)}
                     </p>
                   ) : null}
                 </div>
 
-                {/* Delivery & Shipping Breakdown */}
-                <div className="text-xs space-y-1.5 border-t border-slate-200 pt-2.5">
+                {/* Delivery, Shipping & Landed Cost Breakdown */}
+                <div className="text-xs space-y-1.5 border-t border-slate-200 pt-2.5 bg-[#fafafa] p-2.5 rounded border border-slate-100">
                   <p className="flex items-start gap-1.5 text-slate-700">
                     <MapPin className="w-3.5 h-3.5 text-[#007185] shrink-0 mt-0.5" />
                     <span>
-                      Deliver to <strong>{activeCountryName}</strong>
+                      {copy.deliverTo}: <strong>{activeCountryName}</strong>
                     </span>
                   </p>
                   <p className="flex items-start gap-1.5 text-slate-700 tabular-nums">
                     <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
                     <span>
-                      Est. Delivery: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> · Shipping ~
+                      ETA: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> ·{' '}
                       {formatMoney(activeOfferLanded.shippingFeeDisplay, selectedCurrency, currencies)}
                     </span>
                   </p>
                   <p className="text-[11px] text-slate-600 tabular-nums">
-                    Est. Landed Total:{' '}
+                    Est. Landed:{' '}
                     <strong className="text-[#0f1111]">
                       {formatMoney(activeOfferLanded.totalLandedDisplay, selectedCurrency, currencies)}
                     </strong>{' '}
@@ -450,7 +513,7 @@ export function ProductDetailView({
                   </p>
                 </div>
 
-                {/* Availability */}
+                {/* Stock Status */}
                 <p
                   className={`text-sm font-semibold ${
                     activeOffer.availability === 'in_stock'
@@ -461,13 +524,13 @@ export function ProductDetailView({
                   }`}
                 >
                   {activeOffer.availability === 'in_stock'
-                    ? 'In Stock'
+                    ? copy.inStock
                     : activeOffer.availability === 'low_stock'
-                      ? `Low Stock (${activeOffer.stockQuantity ?? 'few'} left)`
-                      : 'Out of Stock'}
+                      ? `${copy.lowStock} (${activeOffer.stockQuantity ?? 'few'})`
+                      : copy.outOfStock}
                 </p>
 
-                {/* Primary CTA */}
+                {/* Primary CTA: Internal Cart vs External Partner Link */}
                 {activeOffer.purchaseChannel === 'internal_checkout' ? (
                   <button
                     type="button"
@@ -482,13 +545,13 @@ export function ProductDetailView({
                     className="w-full py-2.5 px-3 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] disabled:opacity-40 rounded-full transition-colors flex items-center justify-center gap-1.5"
                   >
                     <ShoppingCart className="w-4 h-4" />
-                    Add to Cart
+                    {copy.addToCartBtn}
                   </button>
                 ) : (
                   <a
                     href={safeExternalHref(activeOffer.productUrl)}
                     target="_blank"
-                    rel="noopener noreferrer"
+                    rel="noopener noreferrer sponsored"
                     onClick={() => {
                       void fetch(`/api/listings/${encodeURIComponent(activeOffer.id)}/click`, {
                         method: 'POST',
@@ -497,20 +560,20 @@ export function ProductDetailView({
                     }}
                     className="w-full py-2.5 px-3 text-xs font-bold text-[#0f1111] bg-[#ffa41c] hover:bg-[#fa8900] border border-[#ff8f00] rounded-full transition-colors flex items-center justify-center gap-1.5"
                   >
-                    Visit Seller Site
+                    {copy.visitSellerSiteBtn}
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 )}
 
                 <div className="text-[11px] text-slate-600 space-y-0.5 pt-1">
                   <p>
-                    Sold by: <strong className="text-[#0f1111]">{activeOffer.sellerName}</strong>
+                    {copy.sellerLabel}: <strong className="text-[#0f1111]">{activeOffer.sellerName}</strong>
                   </p>
-                  <p>Condition: <span className="capitalize font-medium">{activeOffer.condition}</span></p>
+                  <p className="capitalize">Condition: {activeOffer.condition}</p>
                 </div>
               </>
             ) : (
-              <p className="text-xs text-slate-600">No active seller offers for {activeCountryName}.</p>
+              <p className="text-xs text-slate-600">{copy.noResultsTitle} ({activeCountryName})</p>
             )}
 
             {/* Save & Compare Secondary Controls */}
@@ -525,7 +588,7 @@ export function ProductDetailView({
                 }`}
               >
                 <Heart className={`w-3.5 h-3.5 ${isFavorited ? 'fill-[#c7511f]' : ''}`} />
-                {isFavorited ? 'Saved to Favorites' : 'Save Product'}
+                {isFavorited ? copy.savedToFavoritesBtn : copy.saveProductBtn}
               </button>
 
               <button
@@ -538,14 +601,14 @@ export function ProductDetailView({
                 }`}
               >
                 <Scale className="w-3.5 h-3.5" />
-                {isCompared ? 'In Compare Shortlist' : 'Add to Compare'}
+                {isCompared ? copy.inCompareShortlistBtn : copy.addToCompareBtn}
               </button>
             </div>
 
             {/* Price Alert Form */}
             <form onSubmit={submitAlert} className="pt-3 border-t border-slate-200 space-y-2">
               <label htmlFor="target-alert-price" className="block text-[11px] font-semibold text-slate-700">
-                Price Drop Alert ({selectedCurrency})
+                {copy.priceDropAlertLabel} ({selectedCurrency})
               </label>
               <div className="flex gap-1.5">
                 <input
@@ -563,7 +626,7 @@ export function ProductDetailView({
                   className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#232f3e] hover:bg-[#131921] rounded whitespace-nowrap inline-flex items-center gap-1"
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  Alert
+                  {copy.alertBtn}
                 </button>
               </div>
               {alertFeedback ? (
@@ -577,27 +640,54 @@ export function ProductDetailView({
         </div>
       </div>
 
-      {/* Multi-Seller Comparison Table (Other Sellers Offering This Product) */}
+      {/* Multi-Seller Comparison Table Separating Local Platform Offers vs External Sellers */}
       <section className="border border-slate-200 bg-white rounded overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-[#f7f8f8]">
           <div>
             <h2 className="text-base font-bold text-[#0f1111]">
-              Other Sellers Offering This Product ({sortedListings.length} for {activeCountryName})
+              {copy.otherSellersTitle} ({sortedListings.length} · {activeCountryName})
             </h2>
             <p className="text-xs text-slate-600">
-              Click &ldquo;Select Offer&rdquo; to inspect delivery estimates in the purchase panel, or open the seller directly.
+              {localCheckoutListings.length} {copy.localPurchaseBadge} · {externalListings.length} {copy.externalPurchaseBadge}
             </p>
           </div>
-          <span className="text-[11px] text-slate-500">
-            Original seller currencies preserved alongside {selectedCurrency} landed estimates
-          </span>
+
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded text-xs">
+            <button
+              type="button"
+              onClick={() => setChannelFilter('all')}
+              className={`px-2.5 py-1 rounded font-medium ${
+                channelFilter === 'all' ? 'bg-[#232f3e] text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {copy.allProducts} ({sortedListings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setChannelFilter('local')}
+              className={`px-2.5 py-1 rounded font-medium ${
+                channelFilter === 'local' ? 'bg-[#007600] text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {copy.localPurchaseBadge} ({localCheckoutListings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setChannelFilter('external')}
+              className={`px-2.5 py-1 rounded font-medium ${
+                channelFilter === 'external' ? 'bg-[#c7511f] text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {copy.externalPurchaseBadge} ({externalListings.length})
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-2.5 px-4">Seller &amp; Origin</th>
+                <th className="py-2.5 px-4">{copy.sellerLabel}</th>
                 <th className="py-2.5 px-4">Type &amp; Delivery</th>
                 <th className="py-2.5 px-4">Availability</th>
                 <th className="py-2.5 px-4 text-right">Original Price</th>
@@ -606,7 +696,7 @@ export function ProductDetailView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
-              {sortedListings.map((listing) => {
+              {displayedListings.map((listing) => {
                 const converted = convertAmount(
                   listing.currentPrice,
                   listing.currencyCode,
@@ -637,6 +727,15 @@ export function ProductDetailView({
                         <span>
                           {listing.sellerName} ({sellerCountry})
                         </span>
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-sm border ${
+                            listing.purchaseChannel === 'internal_checkout'
+                              ? 'bg-emerald-50 text-[#007600] border-emerald-200'
+                              : 'bg-amber-50 text-amber-900 border-amber-200'
+                          }`}
+                        >
+                          {listing.purchaseChannel === 'internal_checkout' ? 'Local Cart' : 'External Partner'}
+                        </span>
                         {listing.dataProvenance === 'demo_catalog' ? (
                           <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-amber-100 text-amber-900 rounded-sm">
                             DEMO
@@ -654,7 +753,7 @@ export function ProductDetailView({
                       </div>
                       <div className="text-[11px] text-slate-500">
                         {listing.deliveryDestinations?.length
-                          ? `Delivers to: ${listing.deliveryDestinations.join(', ')}`
+                          ? `${copy.deliversToPrefix}: ${listing.deliveryDestinations.join(', ')}`
                           : `ETA ${landed.estimatedDaysLabel}`}
                       </div>
                     </td>
@@ -668,7 +767,11 @@ export function ProductDetailView({
                               : 'text-red-700 font-semibold'
                         }
                       >
-                        {listing.availability.replace(/_/g, ' ')}
+                        {listing.availability === 'in_stock'
+                          ? copy.inStock
+                          : listing.availability === 'low_stock'
+                            ? copy.lowStock
+                            : copy.outOfStock}
                       </span>
                       {listing.stockQuantity !== null ? (
                         <span className="text-slate-500 ml-1 tabular-nums">({listing.stockQuantity})</span>
@@ -690,7 +793,7 @@ export function ProductDetailView({
                         Landed: {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
                       </div>
                       {isCheapest ? (
-                        <span className="text-[11px] font-semibold text-[#007600] block">Lowest Price</span>
+                        <span className="text-[11px] font-semibold text-[#007600] block">{copy.lowestOffer}</span>
                       ) : null}
                       {isOutlier ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B12704]">
@@ -728,7 +831,7 @@ export function ProductDetailView({
                           <a
                             href={safeExternalHref(listing.productUrl)}
                             target="_blank"
-                            rel="noopener noreferrer"
+                            rel="noopener noreferrer sponsored"
                             onClick={() => {
                               void fetch(`/api/listings/${encodeURIComponent(listing.id)}/click`, {
                                 method: 'POST',
@@ -846,6 +949,43 @@ export function ProductDetailView({
           />
         </div>
       </div>
+
+      {/* Lightbox Image Zoom Dialog */}
+      {galleryZoomOpen && galleryImages[activeImageIdx] ? (
+        <div
+          role="dialog"
+          aria-label="Enlarged product image preview"
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setGalleryZoomOpen(false)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-white rounded overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setGalleryZoomOpen(false)}
+              aria-label="Close image preview"
+              className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="aspect-[4/3] bg-[#f7f8f8]">
+              <ProductVisual
+                src={galleryImages[activeImageIdx]}
+                alt={product.name}
+                brand={product.brand}
+                modelCode={product.modelCode}
+                className="w-full h-full"
+              />
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-700">
+              <span className="font-semibold">{product.name}</span>
+              <span className="font-mono text-slate-500">{product.modelCode}</span>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ChevronLeft,
@@ -21,6 +21,7 @@ import type {
 } from '../../shared/types.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
 import { convertAmount, formatMoney, getCountryName } from '../utils/format.ts';
+import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { ProductCard } from './ProductCard.tsx';
 import { ProductVisual } from './ProductVisual.tsx';
 
@@ -32,6 +33,7 @@ interface HomePageViewProps {
   currencies: CurrencyInfo[];
   selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
+  language: StorefrontLanguage;
   favoriteIds: string[];
   compareIds: string[];
   recentlyViewedIds: string[];
@@ -66,6 +68,49 @@ interface HeroCampaign {
   action: () => void;
 }
 
+function ScrollableRail({
+  ariaLabel,
+  children,
+}: {
+  ariaLabel: string;
+  children: React.ReactNode;
+}) {
+  const railRef = useRef<HTMLDivElement>(null);
+
+  function scrollByOffset(delta: number) {
+    railRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  }
+
+  return (
+    <div className="relative group/rail">
+      <button
+        type="button"
+        onClick={() => scrollByOffset(-520)}
+        aria-label={`Scroll ${ariaLabel} left`}
+        className="hidden md:flex items-center justify-center w-9 h-16 bg-white/95 hover:bg-white border border-slate-300 shadow-md rounded text-slate-800 absolute left-1 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover/rail:opacity-100 focus:opacity-100 transition-opacity"
+      >
+        <ChevronLeft className="w-5 h-5" />
+      </button>
+
+      <div
+        ref={railRef}
+        className="flex items-stretch gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll"
+      >
+        {children}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => scrollByOffset(520)}
+        aria-label={`Scroll ${ariaLabel} right`}
+        className="hidden md:flex items-center justify-center w-9 h-16 bg-white/95 hover:bg-white border border-slate-300 shadow-md rounded text-slate-800 absolute right-1 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover/rail:opacity-100 focus:opacity-100 transition-opacity"
+      >
+        <ChevronRight className="w-5 h-5" />
+      </button>
+    </div>
+  );
+}
+
 export function HomePageView({
   items,
   categories,
@@ -74,6 +119,7 @@ export function HomePageView({
   currencies,
   selectedCountry,
   selectedCurrency,
+  language,
   favoriteIds,
   compareIds,
   recentlyViewedIds,
@@ -91,15 +137,18 @@ export function HomePageView({
 }: HomePageViewProps) {
   const [heroIndex, setHeroIndex] = useState(0);
   const [intlItems, setIntlItems] = useState<InternationalCatalogItem[]>([]);
+  const [intlLoading, setIntlLoading] = useState(true);
   const [intelligence, setIntelligence] = useState<MarketIntelligenceDashboardPayload | null>(null);
+  const copy = getStorefrontCopy(language);
 
   const activeCountryName = selectedCountry
     ? getCountryName(selectedCountry, countries)
-    : 'East Africa';
+    : copy.allAfrica;
 
   useEffect(() => {
     let active = true;
     const dest = selectedCountry || 'RW';
+    setIntlLoading(true);
 
     fetch(`/api/imports/products?country=${encodeURIComponent(dest)}&currency=${encodeURIComponent(selectedCurrency)}&sort=best_value`)
       .then((r) => (r.ok ? r.json() : null))
@@ -108,7 +157,10 @@ export function HomePageView({
           setIntlItems(json.items as InternationalCatalogItem[]);
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setIntlLoading(false);
+      });
 
     const intelParams = new URLSearchParams({
       country: selectedCountry || 'ALL',
@@ -132,36 +184,36 @@ export function HomePageView({
     () => [
       {
         id: 'camp-kigali',
-        eyebrow: `${activeCountryName} Retail Marketplace`,
-        title: 'Compare Verified Local & Regional Prices in One Search',
-        subtitle: `Explore smartphones, laptops, solar backup hardware, and Rwandan origin goods priced transparently in ${selectedCurrency}.`,
-        ctaLabel: 'Shop All Deals',
+        eyebrow: `${activeCountryName} · ${copy.hero1Eyebrow}`,
+        title: copy.hero1Title,
+        subtitle: `${copy.hero1Subtitle} (${selectedCurrency}).`,
+        ctaLabel: copy.hero1Cta,
         imageUrl: '/src/assets/images/hero_kigali_commerce_1797525952109.jpg',
         imageAlt: 'Rwanda MarketHub retail electronics and commerce showcase',
         action: () => onOpenSearch({ dealsOnly: true }),
       },
       {
         id: 'camp-tech',
-        eyebrow: 'Smartphones, Laptops & Audio',
-        title: 'Side-by-Side Offers From Verified East African Merchants',
-        subtitle: 'Check real-time seller stock, original seller currencies, and estimated cross-border delivery fees before you buy.',
-        ctaLabel: 'Browse Electronics',
+        eyebrow: copy.hero2Eyebrow,
+        title: copy.hero2Title,
+        subtitle: copy.hero2Subtitle,
+        ctaLabel: copy.hero2Cta,
         imageUrl: '/src/assets/images/hero_ea_tech_deals_1797535522490.jpg',
         imageAlt: 'Flagship smartphones, aluminum laptops, and wireless headphones on slate display',
         action: () => onOpenSearch({ category: 'smartphones' }),
       },
       {
         id: 'camp-solar',
-        eyebrow: 'Solar, Home & International Imports',
-        title: 'Cross-Border Imports With Transparent Duty & VAT Estimates',
-        subtitle: 'Compare local Rwanda & East African stock directly against approved global suppliers with customs breakdowns.',
-        ctaLabel: 'Explore Imports',
+        eyebrow: copy.hero3Eyebrow,
+        title: copy.hero3Title,
+        subtitle: copy.hero3Subtitle,
+        ctaLabel: copy.hero3Cta,
         imageUrl: '/src/assets/images/hero_solar_home_hub_1797535523640.jpg',
         imageAlt: 'Hybrid solar power inverters and backup energy stations in an East African showroom',
         action: onNavigateImports,
       },
     ],
-    [activeCountryName, selectedCurrency, onOpenSearch, onNavigateImports],
+    [activeCountryName, selectedCurrency, copy, onOpenSearch, onNavigateImports],
   );
 
   useEffect(() => {
@@ -173,7 +225,7 @@ export function HomePageView({
 
   const activeCampaign = campaigns[heroIndex % campaigns.length];
 
-  // Section C: Today's Deals (strictly listings with genuine originalPrice > currentPrice)
+  // Section C: Today's Deals (strictly verified originalPrice > currentPrice)
   const dealsItems = useMemo(
     () =>
       items.filter((item) =>
@@ -182,7 +234,7 @@ export function HomePageView({
     [items],
   );
 
-  // Section D: Popular in Selected Country (ranked by genuine searchCount / country intelligence)
+  // Section D: Popular in Selected Country
   const popularInCountryItems = useMemo(() => {
     const popIds = (intelligence?.popularByCountry ?? [])
       .filter((p) => !selectedCountry || p.countryCode === selectedCountry)
@@ -203,23 +255,24 @@ export function HomePageView({
     [items],
   );
 
-  // Section G: Trending in East Africa (cross-country demand & price spread)
+  // Section G: Trending in East Africa
   const trendingEastAfrica = useMemo(() => {
     const crossIds = new Set(
       (intelligence?.crossCountryPriceDifferences ?? [])
         .filter((c) => c.byCountry.length >= 2)
         .map((c) => c.productId),
     );
-    const ranked = [...items].sort((a, b) => {
-      const aCross = crossIds.has(a.product.id) ? 1 : 0;
-      const bCross = crossIds.has(b.product.id) ? 1 : 0;
-      if (aCross !== bCross) return bCross - aCross;
-      return b.product.viewCount - a.product.viewCount;
-    });
-    return ranked.slice(0, 8);
+    return [...items]
+      .sort((a, b) => {
+        const aCross = crossIds.has(a.product.id) ? 1 : 0;
+        const bCross = crossIds.has(b.product.id) ? 1 : 0;
+        if (aCross !== bCross) return bCross - aCross;
+        return b.product.viewCount - a.product.viewCount;
+      })
+      .slice(0, 8);
   }, [items, intelligence]);
 
-  // Section H: Recommended for You (strictly when real activity exists)
+  // Section H: Recommended for You (strictly from genuine activity)
   const recommendedItems = useMemo(() => {
     if (recentlyViewedIds.length === 0 && favoriteIds.length === 0) return [];
     const seedIds = new Set([...recentlyViewedIds, ...favoriteIds]);
@@ -231,7 +284,7 @@ export function HomePageView({
       .slice(0, 6);
   }, [items, recentlyViewedIds, favoriteIds]);
 
-  // Section I: New Arrivals (newest timestamped products)
+  // Section I: New Arrivals
   const newArrivals = useMemo(
     () =>
       [...items]
@@ -240,7 +293,7 @@ export function HomePageView({
     [items],
   );
 
-  // Section J: Popular Brands (genuine catalog + brandPopularity metrics)
+  // Section J: Popular Brands
   const popularBrands = useMemo(() => {
     const map = new Map<string, { brand: string; productCount: number; minPrice: number | null; sampleImg?: string }>();
     for (const item of items) {
@@ -263,7 +316,7 @@ export function HomePageView({
     return Array.from(map.values()).sort((a, b) => b.productCount - a.productCount);
   }, [items]);
 
-  // Department 4-card quad showcase mapping to real categories & products
+  // Section B: 4-Column Department Quad Cards
   const departmentQuadCards = useMemo(() => {
     const findImageForCategory = (slug: string, fallback: string) => {
       const cat = categories.find((c) => c.slug === slug);
@@ -273,36 +326,36 @@ export function HomePageView({
 
     return [
       {
-        title: 'Phones & Computing',
-        subtitle: 'Smartphones, laptops & accessories',
+        title: copy.quadPhonesTitle,
+        subtitle: copy.quadPhonesSub,
         cards: [
           {
-            label: 'Smartphones',
+            label: copy.electronics,
             img: findImageForCategory('smartphones', '/src/assets/images/prod_samsung_s24_1797525952153.jpg'),
             action: () => onOpenSearch({ category: 'smartphones' }),
           },
           {
-            label: 'Laptops',
+            label: copy.phonesAndComputers,
             img: findImageForCategory('laptops', '/src/assets/images/prod_macbook_pro_1797525953140.jpg'),
             action: () => onOpenSearch({ category: 'laptops' }),
           },
           {
-            label: 'Audio Gear',
+            label: 'Audio',
             img: findImageForCategory('audio', '/src/assets/images/prod_sony_headphones_1797525950526.jpg'),
             action: () => onOpenSearch({ category: 'audio' }),
           },
           {
-            label: 'Display Tech',
+            label: copy.homeAndKitchen,
             img: findImageForCategory('home-appliances', '/src/assets/images/import_mini_projector_1797531195828.jpg'),
             action: () => onOpenSearch({ category: 'home-appliances' }),
           },
         ],
-        ctaLabel: 'Shop all electronics',
+        ctaLabel: copy.quadPhonesCta,
         onCta: () => onOpenSearch({}),
       },
       {
-        title: 'Energy, Home & Rwanda Origin',
-        subtitle: 'Verified local & regional suppliers',
+        title: copy.quadEnergyTitle,
+        subtitle: copy.quadEnergySub,
         cards: [
           {
             label: 'Solar Backup',
@@ -325,77 +378,81 @@ export function HomePageView({
             action: onNavigateImports,
           },
         ],
-        ctaLabel: 'Explore local & import items',
+        ctaLabel: copy.quadEnergyCta,
         onCta: () => onOpenSearch({}),
       },
       {
-        title: `Today's Price Drops (${dealsItems.length})`,
-        subtitle: 'Verified original vs. current price savings',
+        title: `${copy.quadDealsTitle} (${dealsItems.length})`,
+        subtitle: copy.quadDealsSub,
         singleHero: dealsItems[0]?.product.images[0] || '/src/assets/images/prod_samsung_s24_1797525952153.jpg',
         singleCaption: dealsItems[0]
-          ? `${dealsItems[0].product.name} — from ${
+          ? `${dealsItems[0].product.name} — ${
               dealsItems[0].analytics.cheapestPrice !== null
                 ? formatMoney(dealsItems[0].analytics.cheapestPrice, selectedCurrency, currencies)
                 : ''
             }`
-          : 'Inspect verified price reductions across sellers',
-        ctaLabel: 'See all deals',
+          : copy.todaysDealsSubtitle,
+        ctaLabel: copy.quadDealsCta,
         onCta: () => onOpenSearch({ dealsOnly: true }),
       },
       {
-        title: 'International Imports',
-        subtitle: `Duty, VAT & shipping estimated for ${activeCountryName}`,
+        title: copy.quadImportsTitle,
+        subtitle: `${copy.quadImportsSub} ${activeCountryName}`,
         singleHero: '/src/assets/images/imports_hero_logistics_1797531193716.jpg',
-        singleCaption: `${intlItems.length} global supplier items with landed cost breakdown`,
-        ctaLabel: 'Open Imports Hub',
+        singleCaption: `${intlItems.length} global supplier items`,
+        ctaLabel: copy.quadImportsCta,
         onCta: onNavigateImports,
       },
     ];
-  }, [categories, items, dealsItems, intlItems.length, activeCountryName, selectedCurrency, currencies, onOpenSearch, onNavigateImports]);
+  }, [categories, items, dealsItems, intlItems.length, activeCountryName, selectedCurrency, currencies, copy, onOpenSearch, onNavigateImports]);
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* SECTION A — Hero Promotion (Full-Bleed Carousel with Measured Scrim) */}
-      <section aria-label="Featured promotions" className="relative bg-[#131921] rounded-md overflow-hidden border border-slate-300">
-        <div className="relative h-[335px] sm:h-[360px] lg:h-[400px] w-full">
+    <div className="space-y-5 sm:space-y-6 pb-8">
+      {/* SECTION A — Hero Promotion (Full-Width Carousel with High-Contrast Scrim) */}
+      <section
+        aria-label="Featured promotions"
+        className="relative bg-[#131921] rounded-md overflow-hidden border border-slate-300 shadow-xs"
+      >
+        <div className="relative min-h-[345px] sm:h-[360px] lg:h-[400px] w-full flex items-center">
           <img
             src={activeCampaign.imageUrl}
             alt={activeCampaign.imageAlt}
+            width={1440}
+            height={400}
+            decoding="async"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-r from-[#131921]/95 via-[#131921]/75 to-transparent"
+            className="absolute inset-0 bg-gradient-to-r from-[#0f141b]/95 via-[#131921]/82 to-[#131921]/30"
             aria-hidden="true"
           />
 
-          <div className="absolute inset-0 flex items-center">
-            <div className="max-w-2xl px-10 sm:px-14 pb-6 sm:pb-0 space-y-2.5 sm:space-y-3 text-white">
-              <p className="text-xs font-semibold tracking-wide text-[#febd69]">
-                {activeCampaign.eyebrow}
-              </p>
-              <h1 className="text-xl sm:text-3xl lg:text-4xl font-bold leading-tight text-balance">
-                {activeCampaign.title}
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-200 max-w-lg leading-relaxed">
-                {activeCampaign.subtitle}
-              </p>
-              <div className="pt-1 flex flex-wrap items-center gap-2.5 sm:gap-3">
-                <button
-                  type="button"
-                  onClick={activeCampaign.action}
-                  className="px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-bold text-[#131921] bg-[#ffd814] hover:bg-[#f7ca00] rounded transition-colors"
-                >
-                  {activeCampaign.ctaLabel}
-                </button>
-                <button
-                  type="button"
-                  onClick={onNavigateCompare}
-                  className="px-3.5 sm:px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-white bg-white/15 hover:bg-white/25 border border-white/30 rounded transition-colors"
-                >
-                  Compare Regional Prices
-                </button>
-              </div>
+          <div className="relative z-10 max-w-2xl px-10 sm:px-14 pt-6 pb-12 sm:py-0 space-y-2.5 sm:space-y-3 text-white">
+            <p className="text-[11px] sm:text-xs font-semibold tracking-wide text-[#febd69]">
+              {activeCampaign.eyebrow}
+            </p>
+            <h1 className="text-xl sm:text-3xl lg:text-4xl font-bold leading-tight text-balance">
+              {activeCampaign.title}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-200 max-w-lg leading-relaxed">
+              {activeCampaign.subtitle}
+            </p>
+            <div className="pt-1 flex flex-wrap items-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={activeCampaign.action}
+                className="px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-bold text-[#131921] bg-[#ffd814] hover:bg-[#f7ca00] rounded transition-colors"
+              >
+                {activeCampaign.ctaLabel}
+              </button>
+              <button
+                type="button"
+                onClick={onNavigateCompare}
+                className="px-3.5 sm:px-4 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-white bg-black/35 hover:bg-black/55 border border-white/40 rounded transition-colors"
+              >
+                {copy.compareRegionalPrices}
+              </button>
             </div>
           </div>
 
@@ -403,7 +460,7 @@ export function HomePageView({
             type="button"
             onClick={() => setHeroIndex((prev) => (prev - 1 + campaigns.length) % campaigns.length)}
             aria-label="Previous campaign"
-            className="absolute left-2 top-1/2 -translate-y-1/2 w-9 h-14 bg-black/40 hover:bg-black/65 text-white rounded flex items-center justify-center transition-colors"
+            className="absolute left-1.5 sm:left-2 top-1/2 -translate-y-1/2 z-10 w-8 sm:w-9 h-12 sm:h-14 bg-black/45 hover:bg-black/70 text-white rounded flex items-center justify-center transition-colors"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -411,13 +468,12 @@ export function HomePageView({
             type="button"
             onClick={() => setHeroIndex((prev) => (prev + 1) % campaigns.length)}
             aria-label="Next campaign"
-            className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-14 bg-black/40 hover:bg-black/65 text-white rounded flex items-center justify-center transition-colors"
+            className="absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2 z-10 w-8 sm:w-9 h-12 sm:h-14 bg-black/45 hover:bg-black/70 text-white rounded flex items-center justify-center transition-colors"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
 
-          {/* Campaign Switcher Dots */}
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2">
             {campaigns.map((c, idx) => (
               <button
                 key={c.id}
@@ -425,7 +481,7 @@ export function HomePageView({
                 aria-label={`View campaign ${idx + 1}: ${c.title}`}
                 onClick={() => setHeroIndex(idx)}
                 className={`h-2 rounded-sm transition-all ${
-                  heroIndex === idx ? 'w-6 bg-[#febd69]' : 'w-2 bg-white/50 hover:bg-white/80'
+                  heroIndex === idx ? 'w-6 bg-[#febd69]' : 'w-2 bg-white/55 hover:bg-white/85'
                 }`}
               />
             ))}
@@ -433,16 +489,16 @@ export function HomePageView({
         </div>
       </section>
 
-      {/* SECTION B — Category Shopping Grid (Amazon 4-Column Department Cards) */}
+      {/* SECTION B — Category Shopping Grid (Consistent 4-Column Department Cards) */}
       <section aria-label="Shop by department" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {departmentQuadCards.map((card) => (
           <div
             key={card.title}
-            className="bg-white border border-slate-200 rounded p-4 flex flex-col justify-between gap-3"
+            className="bg-white border border-slate-200 rounded p-4 flex flex-col justify-between gap-3 h-full"
           >
             <div>
-              <h2 className="text-base font-bold text-[#0f1111]">{card.title}</h2>
-              <p className="text-xs text-slate-600 mt-0.5">{card.subtitle}</p>
+              <h2 className="text-base font-bold text-[#0f1111] leading-snug">{card.title}</h2>
+              <p className="text-xs text-slate-600 mt-0.5 line-clamp-1">{card.subtitle}</p>
             </div>
 
             {card.cards ? (
@@ -458,6 +514,8 @@ export function HomePageView({
                       <img
                         src={sub.img}
                         alt={sub.label}
+                        width={320}
+                        height={240}
                         loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
@@ -474,26 +532,28 @@ export function HomePageView({
               <button
                 type="button"
                 onClick={card.onCta}
-                className="text-left group space-y-2 focus-visible:outline-none"
+                className="text-left group space-y-2 focus-visible:outline-none flex-1 flex flex-col justify-between"
               >
-                <div className="aspect-[4/3] bg-[#f7f8f8] rounded-sm overflow-hidden border border-slate-100">
+                <div className="aspect-[4/3] bg-[#f7f8f8] rounded-sm overflow-hidden border border-slate-100 w-full">
                   <img
                     src={card.singleHero}
                     alt={card.title}
+                    width={480}
+                    height={360}
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
                   />
                 </div>
-                <p className="text-xs text-slate-700 line-clamp-2">{card.singleCaption}</p>
+                <p className="text-xs text-slate-700 line-clamp-2 min-h-[2rem]">{card.singleCaption}</p>
               </button>
             )}
 
             <button
               type="button"
               onClick={card.onCta}
-              className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline text-left inline-flex items-center gap-1"
+              className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline text-left inline-flex items-center gap-1 pt-1"
             >
               {card.ctaLabel}
               <ArrowRight className="w-3.5 h-3.5" />
@@ -503,20 +563,18 @@ export function HomePageView({
       </section>
 
       {/* SECTION C — Today's Deals (Horizontal Scrolling Rail) */}
-      <section aria-label="Today's Deals" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold text-[#0f1111]">Today&apos;s Deals</h2>
-            <span className="text-xs text-slate-600">
-              Verified listings with documented price reductions
-            </span>
+      <section aria-label={copy.todaysDeals} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <h2 className="text-lg font-bold text-[#0f1111]">{copy.todaysDeals}</h2>
+            <span className="text-xs text-slate-600">{copy.todaysDealsSubtitle}</span>
           </div>
           <button
             type="button"
             onClick={() => onOpenSearch({ dealsOnly: true })}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            See all deals
+            {copy.seeAllDeals}
           </button>
         </div>
 
@@ -527,22 +585,83 @@ export function HomePageView({
             ))}
           </div>
         ) : dealsItems.length === 0 ? (
-          <p className="text-xs text-slate-600 py-2">
-            No active price-reduced offers match your current country filter.{' '}
+          <div className="bg-[#f7f8f8] border border-slate-200 rounded p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <p className="text-slate-600">{copy.noResultsTitle} ({activeCountryName})</p>
             <button
               type="button"
               onClick={() => onOpenSearch({})}
               className="text-[#007185] font-semibold hover:underline"
             >
-              Browse all verified offers
+              {copy.browseFullCatalog} →
             </button>
-          </p>
+          </div>
         ) : (
-          <div className="flex gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll">
+          <ScrollableRail ariaLabel={copy.todaysDeals}>
             {dealsItems.map((item) => (
               <ProductCard
                 key={item.product.id}
                 layout="rail"
+                language={language}
+                product={item.product}
+                listings={item.listings}
+                analytics={item.analytics}
+                selectedCurrency={selectedCurrency}
+                selectedCountry={selectedCountry}
+                currencies={currencies}
+                isFavorited={favoriteIds.includes(item.product.id)}
+                isCompared={compareIds.includes(item.product.id)}
+                onSelectProduct={onSelectProduct}
+                onToggleFavorite={onToggleFavorite}
+                onToggleCompare={onToggleCompare}
+              />
+            ))}
+          </ScrollableRail>
+        )}
+      </section>
+
+      {/* SECTION D — Popular in Selected Country / Rwanda */}
+      <section aria-label={`${copy.popularInPrefix} ${activeCountryName}`} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <h2 className="text-lg font-bold text-[#0f1111]">
+              {copy.popularInPrefix} {activeCountryName}
+            </h2>
+            <span className="text-xs text-slate-600">{copy.popularSubtitle}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenSearch({ sort: 'popular' })}
+            className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
+          >
+            {copy.viewFullCatalog} ({items.length})
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="h-80 bg-slate-100 rounded animate-pulse" />
+            ))}
+          </div>
+        ) : popularInCountryItems.length === 0 ? (
+          <div className="bg-[#f7f8f8] border border-slate-200 rounded p-6 text-center space-y-2 text-xs">
+            <p className="font-semibold text-[#0f1111]">{copy.noResultsTitle} ({activeCountryName})</p>
+            <p className="text-slate-600">{copy.noResultsSubtitle}</p>
+            <button
+              type="button"
+              onClick={() => onOpenSearch({})}
+              className="px-3.5 py-1.5 font-semibold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded"
+            >
+              {copy.browseFullCatalog}
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {popularInCountryItems.slice(0, 8).map((item) => (
+              <ProductCard
+                key={item.product.id}
+                layout="grid"
+                language={language}
                 product={item.product}
                 listings={item.listings}
                 analytics={item.analytics}
@@ -560,68 +679,34 @@ export function HomePageView({
         )}
       </section>
 
-      {/* SECTION D — Popular in Selected Country / Rwanda */}
-      <section aria-label={`Popular in ${activeCountryName}`} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-3">
-            <h2 className="text-lg font-bold text-[#0f1111]">
-              Popular in {activeCountryName}
-            </h2>
-            <span className="text-xs text-slate-600">
-              Ranked from genuine platform search &amp; seller offer records
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenSearch({ sort: 'popular' })}
-            className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
-          >
-            View full catalog ({items.length})
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {popularInCountryItems.slice(0, 8).map((item) => (
-            <ProductCard
-              key={item.product.id}
-              layout="grid"
-              product={item.product}
-              listings={item.listings}
-              analytics={item.analytics}
-              selectedCurrency={selectedCurrency}
-              selectedCountry={selectedCountry}
-              currencies={currencies}
-              isFavorited={favoriteIds.includes(item.product.id)}
-              isCompared={compareIds.includes(item.product.id)}
-              onSelectProduct={onSelectProduct}
-              onToggleFavorite={onToggleFavorite}
-              onToggleCompare={onToggleCompare}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* SECTION E — Compare Prices Across Merchants */}
-      <section aria-label="Compare prices across merchants" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2.5">
+      {/* SECTION E — Compare Prices Across Sellers */}
+      <section aria-label={copy.compareSellersTitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2.5">
             <Scale className="w-4 h-4 text-[#007185] self-center shrink-0" />
-            <h2 className="text-lg font-bold text-[#0f1111]">Compare Prices Across Sellers</h2>
-            <span className="text-xs text-slate-600">
-              Same canonical SKU across local and cross-border merchants
-            </span>
+            <h2 className="text-lg font-bold text-[#0f1111]">{copy.compareSellersTitle}</h2>
+            <span className="text-xs text-slate-600">{copy.compareSellersSubtitle}</span>
           </div>
           <button
             type="button"
             onClick={onNavigateCompare}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            Open side-by-side comparison
+            {copy.openSideBySide}
           </button>
         </div>
 
         {multiSellerCompareItems.length === 0 ? (
-          <p className="text-xs text-slate-600">No multi-seller products matched the current country filter.</p>
+          <div className="bg-[#f7f8f8] border border-slate-200 rounded p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <p className="text-slate-600">{copy.noResultsTitle} ({activeCountryName})</p>
+            <button
+              type="button"
+              onClick={onNavigateCompare}
+              className="text-[#007185] font-semibold hover:underline"
+            >
+              {copy.openSideBySide} →
+            </button>
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {multiSellerCompareItems.map(({ product, listings, analytics }) => {
@@ -660,7 +745,7 @@ export function HomePageView({
                         {product.name}
                       </button>
                       <span className="text-[11px] font-semibold text-[#007600] whitespace-nowrap tabular-nums">
-                        {analytics.priceSpreadPercent}% spread
+                        {analytics.priceSpreadPercent}%
                       </span>
                     </div>
 
@@ -685,7 +770,7 @@ export function HomePageView({
 
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 tabular-nums">
-                        {listings.length} total sellers · Avg{' '}
+                        {listings.length} {copy.offersLabel} · {copy.avgLabel}{' '}
                         {analytics.averagePrice !== null
                           ? formatMoney(analytics.averagePrice, selectedCurrency, currencies)
                           : '—'}
@@ -695,7 +780,7 @@ export function HomePageView({
                         onClick={() => onSelectProduct(product.id)}
                         className="font-semibold text-[#007185] hover:underline"
                       >
-                        Compare all offers →
+                        {copy.compareOffersBtn} →
                       </button>
                     </div>
                   </div>
@@ -707,32 +792,45 @@ export function HomePageView({
       </section>
 
       {/* SECTION F — International Imports */}
-      <section aria-label="International Imports" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2">
+      <section aria-label={copy.internationalImports} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2">
             <Globe className="w-4 h-4 text-[#007185] self-center shrink-0" />
-            <h2 className="text-lg font-bold text-[#0f1111]">International Imports</h2>
-            <span className="text-xs text-slate-600">
-              Approved global suppliers with estimated duty &amp; VAT landed costs
-            </span>
+            <h2 className="text-lg font-bold text-[#0f1111]">{copy.internationalImports}</h2>
+            <span className="text-xs text-slate-600">{copy.intlImportsSubtitle}</span>
           </div>
           <button
             type="button"
             onClick={onNavigateImports}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            Explore International Imports ({intlItems.length})
+            {copy.exploreIntlImports} ({intlItems.length})
           </button>
         </div>
 
-        {intlItems.length === 0 ? (
-          <p className="text-xs text-slate-600">Loading approved global import catalog...</p>
+        {intlLoading ? (
+          <div className="flex gap-4 overflow-hidden">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="w-60 h-72 bg-slate-100 rounded animate-pulse shrink-0" />
+            ))}
+          </div>
+        ) : intlItems.length === 0 ? (
+          <div className="bg-[#f7f8f8] border border-slate-200 rounded p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <p className="text-slate-600">{copy.noResultsTitle} ({activeCountryName})</p>
+            <button
+              type="button"
+              onClick={onNavigateImports}
+              className="text-[#007185] font-semibold hover:underline"
+            >
+              {copy.exploreIntlImports} →
+            </button>
+          </div>
         ) : (
-          <div className="flex gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll">
+          <ScrollableRail ariaLabel={copy.internationalImports}>
             {intlItems.slice(0, 8).map((item) => (
               <div
                 key={item.product.id}
-                className="w-[240px] sm:w-[252px] shrink-0 border border-slate-200 rounded bg-white flex flex-col justify-between hover:border-slate-300"
+                className="w-[244px] sm:w-[256px] shrink-0 border border-slate-200 rounded bg-white flex flex-col justify-between hover:border-slate-300 h-full"
               >
                 <div>
                   <button
@@ -749,7 +847,7 @@ export function HomePageView({
                     />
                     {item.supplier.isDemo ? (
                       <span className="absolute top-2 left-2 px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-amber-100 text-amber-900 rounded-sm">
-                        DEMO FEED
+                        DEMO
                       </span>
                     ) : null}
                   </button>
@@ -757,7 +855,7 @@ export function HomePageView({
                     <p className="text-[11px] text-sky-800 font-medium truncate">
                       {item.supplier.name} · {item.product.categoryName}
                     </p>
-                    <h3 className="text-sm font-medium text-[#0f1111] line-clamp-2 leading-snug">
+                    <h3 className="text-sm font-medium text-[#0f1111] line-clamp-2 leading-snug min-h-[2.5rem]">
                       <button type="button" onClick={onNavigateImports} className="text-left hover:text-[#c7511f]">
                         {item.product.title}
                       </button>
@@ -767,7 +865,7 @@ export function HomePageView({
                         <Star className="w-3.5 h-3.5 fill-[#ffa41c] text-[#de7921]" />
                         <span className="font-medium">{item.product.rating.toFixed(1)}</span>
                         {item.product.orderVolume ? (
-                          <span className="text-slate-500">({item.product.orderVolume} orders)</span>
+                          <span className="text-slate-500">({item.product.orderVolume})</span>
                         ) : null}
                       </div>
                     ) : null}
@@ -779,10 +877,10 @@ export function HomePageView({
                         Est. Landed: {formatMoney(item.landedCost.totalIndicativeCostConverted, item.displayCurrency, currencies)}
                       </p>
                       {item.shipping.shippingVerified && item.shipping.freeShippingEligible ? (
-                        <p className="text-[11px] font-semibold text-[#007600]">Verified Free Shipping</p>
+                        <p className="text-[11px] font-semibold text-[#007600]">{copy.verifiedFreeShipping}</p>
                       ) : item.shipping.estimatedDeliveryMinDays ? (
                         <p className="text-[11px] text-slate-500">
-                          {item.shipping.estimatedDeliveryMinDays}-{item.shipping.estimatedDeliveryMaxDays}d delivery
+                          {item.shipping.estimatedDeliveryMinDays}-{item.shipping.estimatedDeliveryMaxDays}d
                         </p>
                       ) : null}
                     </div>
@@ -792,74 +890,43 @@ export function HomePageView({
                   <button
                     type="button"
                     onClick={onNavigateImports}
-                    className="w-full py-1.5 text-xs font-medium text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded transition-colors"
+                    className="w-full py-1.5 text-xs font-semibold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded transition-colors"
                   >
-                    Inspect Landed Cost
+                    {copy.quadImportsCta}
                   </button>
                 </div>
               </div>
             ))}
-          </div>
+          </ScrollableRail>
         )}
       </section>
 
       {/* SECTION G — Trending in East Africa */}
-      <section aria-label="Trending in East Africa" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2">
+      <section aria-label={copy.trendingEATitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2">
             <TrendingUp className="w-4 h-4 text-[#007185] self-center shrink-0" />
-            <h2 className="text-lg font-bold text-[#0f1111]">Trending in East Africa</h2>
-            <span className="text-xs text-slate-600">
-              Cross-border demand across RW, KE, UG, TZ, BI &amp; CD
-            </span>
+            <h2 className="text-lg font-bold text-[#0f1111]">{copy.trendingEATitle}</h2>
+            <span className="text-xs text-slate-600">{copy.trendingEASubtitle}</span>
           </div>
           <button
             type="button"
             onClick={onNavigateIntelligence}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            Open Market Intelligence Dashboard
+            {copy.openIntelDashboard}
           </button>
         </div>
 
-        <div className="flex gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll">
-          {trendingEastAfrica.map((item) => (
-            <ProductCard
-              key={item.product.id}
-              layout="rail"
-              product={item.product}
-              listings={item.listings}
-              analytics={item.analytics}
-              selectedCurrency={selectedCurrency}
-              selectedCountry={selectedCountry}
-              currencies={currencies}
-              isFavorited={favoriteIds.includes(item.product.id)}
-              isCompared={compareIds.includes(item.product.id)}
-              onSelectProduct={onSelectProduct}
-              onToggleFavorite={onToggleFavorite}
-              onToggleCompare={onToggleCompare}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* SECTION H — Recommended for You (Strictly shown when real activity exists) */}
-      <section aria-label="Recommended for you" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-bold text-[#0f1111]">Recommended for You</h2>
-          {recommendedItems.length > 0 ? (
-            <span className="text-xs text-slate-600">
-              Based on your saved items &amp; recently viewed products
-            </span>
-          ) : null}
-        </div>
-
-        {recommendedItems.length > 0 ? (
-          <div className="flex gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll">
-            {recommendedItems.map((item) => (
+        {trendingEastAfrica.length === 0 ? (
+          <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
+        ) : (
+          <ScrollableRail ariaLabel={copy.trendingEATitle}>
+            {trendingEastAfrica.map((item) => (
               <ProductCard
                 key={item.product.id}
                 layout="rail"
+                language={language}
                 product={item.product}
                 listings={item.listings}
                 analytics={item.analytics}
@@ -873,13 +940,44 @@ export function HomePageView({
                 onToggleCompare={onToggleCompare}
               />
             ))}
-          </div>
+          </ScrollableRail>
+        )}
+      </section>
+
+      {/* SECTION H — Recommended for You */}
+      <section aria-label={copy.recommendedTitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <h2 className="text-lg font-bold text-[#0f1111]">{copy.recommendedTitle}</h2>
+          {recommendedItems.length > 0 ? (
+            <span className="text-xs text-slate-600">{copy.recommendedSubtitle}</span>
+          ) : null}
+        </div>
+
+        {recommendedItems.length > 0 ? (
+          <ScrollableRail ariaLabel={copy.recommendedTitle}>
+            {recommendedItems.map((item) => (
+              <ProductCard
+                key={item.product.id}
+                layout="rail"
+                language={language}
+                product={item.product}
+                listings={item.listings}
+                analytics={item.analytics}
+                selectedCurrency={selectedCurrency}
+                selectedCountry={selectedCountry}
+                currencies={currencies}
+                isFavorited={favoriteIds.includes(item.product.id)}
+                isCompared={compareIds.includes(item.product.id)}
+                onSelectProduct={onSelectProduct}
+                onToggleFavorite={onToggleFavorite}
+                onToggleCompare={onToggleCompare}
+              />
+            ))}
+          </ScrollableRail>
         ) : (
           <div className="py-4 px-4 bg-[#f7f8f8] border border-slate-200 rounded flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-slate-700">
-              {isAuthenticated
-                ? 'View or save products as you shop to build personalized recommendations in your account.'
-                : 'Sign in or browse products to unlock personalized recommendations based on genuine viewing and saved activity.'}
+              {isAuthenticated ? copy.recommendedSignedInEmpty : copy.recommendedGuestEmpty}
             </p>
             {!isAuthenticated ? (
               <button
@@ -887,7 +985,7 @@ export function HomePageView({
                 onClick={onRequireAuth}
                 className="px-4 py-1.5 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded whitespace-nowrap shrink-0"
               >
-                Sign in for personalized picks
+                {copy.signInForPicks}
               </button>
             ) : null}
           </div>
@@ -895,127 +993,138 @@ export function HomePageView({
       </section>
 
       {/* SECTION I — New Arrivals */}
-      <section aria-label="New Arrivals" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-bold text-[#0f1111]">New Arrivals</h2>
+      <section aria-label={copy.newArrivalsTitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <h2 className="text-lg font-bold text-[#0f1111]">{copy.newArrivalsTitle}</h2>
           <button
             type="button"
             onClick={() => onOpenSearch({ sort: 'newest' })}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            Browse newest indexed listings
+            {copy.browseNewest}
           </button>
         </div>
 
-        <div className="flex gap-3.5 overflow-x-auto pb-2 rmh-rail-scroll">
-          {newArrivals.map((item) => (
-            <ProductCard
-              key={item.product.id}
-              layout="rail"
-              product={item.product}
-              listings={item.listings}
-              analytics={item.analytics}
-              selectedCurrency={selectedCurrency}
-              selectedCountry={selectedCountry}
-              currencies={currencies}
-              isFavorited={favoriteIds.includes(item.product.id)}
-              isCompared={compareIds.includes(item.product.id)}
-              onSelectProduct={onSelectProduct}
-              onToggleFavorite={onToggleFavorite}
-              onToggleCompare={onToggleCompare}
-            />
-          ))}
-        </div>
+        {newArrivals.length === 0 ? (
+          <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
+        ) : (
+          <ScrollableRail ariaLabel={copy.newArrivalsTitle}>
+            {newArrivals.map((item) => (
+              <ProductCard
+                key={item.product.id}
+                layout="rail"
+                language={language}
+                product={item.product}
+                listings={item.listings}
+                analytics={item.analytics}
+                selectedCurrency={selectedCurrency}
+                selectedCountry={selectedCountry}
+                currencies={currencies}
+                isFavorited={favoriteIds.includes(item.product.id)}
+                isCompared={compareIds.includes(item.product.id)}
+                onSelectProduct={onSelectProduct}
+                onToggleFavorite={onToggleFavorite}
+                onToggleCompare={onToggleCompare}
+              />
+            ))}
+          </ScrollableRail>
+        )}
       </section>
 
-      {/* SECTION J — Popular Brands */}
-      <section aria-label="Popular Brands" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-bold text-[#0f1111]">Popular Brands</h2>
-          <span className="text-xs text-slate-600">Select a brand to filter verified offers</span>
+      {/* SECTION J — Popular Brands (Brand names strictly untranslated) */}
+      <section aria-label={copy.popularBrandsTitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <h2 className="text-lg font-bold text-[#0f1111]">{copy.popularBrandsTitle}</h2>
+          <span className="text-xs text-slate-600">{copy.popularBrandsSubtitle}</span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-          {popularBrands.map((b) => (
-            <button
-              key={b.brand}
-              type="button"
-              onClick={() => onOpenSearch({ brand: b.brand })}
-              className="border border-slate-200 hover:border-[#e77600] rounded p-3 text-left bg-[#fafafa] hover:bg-white transition-colors flex flex-col justify-between gap-2"
-            >
-              <div className="aspect-[4/3] bg-white rounded border border-slate-100 overflow-hidden">
-                <ProductVisual src={b.sampleImg} alt={b.brand} brand={b.brand} lazy className="w-full h-full" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-[#0f1111] truncate">{b.brand}</p>
-                <p className="text-[11px] text-slate-600 tabular-nums">
-                  {b.productCount} {b.productCount === 1 ? 'product' : 'products'}
-                </p>
-                {b.minPrice !== null ? (
-                  <p className="text-[11px] font-medium text-[#007185] tabular-nums">
-                    From {formatMoney(b.minPrice, selectedCurrency, currencies)}
-                  </p>
-                ) : null}
-              </div>
-            </button>
-          ))}
-        </div>
+        {popularBrands.length === 0 ? (
+          <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+            {popularBrands.map((b) => (
+              <button
+                key={b.brand}
+                type="button"
+                onClick={() => onOpenSearch({ brand: b.brand })}
+                className="border border-slate-200 hover:border-[#e77600] rounded p-3 text-left bg-[#fafafa] hover:bg-white transition-colors flex flex-col justify-between gap-2"
+              >
+                <div className="aspect-[4/3] bg-white rounded border border-slate-100 overflow-hidden">
+                  <ProductVisual src={b.sampleImg} alt={b.brand} brand={b.brand} lazy className="w-full h-full" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-[#0f1111] truncate">{b.brand}</p>
+                  <p className="text-[11px] text-slate-600 tabular-nums">{b.productCount} SKU</p>
+                  {b.minPrice !== null ? (
+                    <p className="text-[11px] font-semibold text-[#007185] tabular-nums">
+                      {formatMoney(b.minPrice, selectedCurrency, currencies)}
+                    </p>
+                  ) : null}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* SECTION K — Featured Verified Vendor Stores */}
-      <section aria-label="Verified Vendor Stores" className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2">
+      <section aria-label={copy.verifiedStoresTitle} className="bg-white border border-slate-200 rounded p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-baseline gap-2">
             <StoreIcon className="w-4 h-4 text-[#007185] self-center shrink-0" />
-            <h2 className="text-lg font-bold text-[#0f1111]">Verified Vendor Stores</h2>
-            <span className="text-xs text-slate-600">Trusted local &amp; regional sellers</span>
+            <h2 className="text-lg font-bold text-[#0f1111]">{copy.verifiedStoresTitle}</h2>
+            <span className="text-xs text-slate-600">{copy.verifiedStoresSubtitle}</span>
           </div>
           <button
             type="button"
             onClick={onNavigateStores}
             className="text-xs font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
           >
-            View Store &amp; Source Registry ({stores.length})
+            {copy.viewRegistry} ({stores.length})
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {stores.map((store) => (
-            <div
-              key={store.id}
-              className="border border-slate-200 rounded p-4 flex flex-col justify-between gap-3 bg-[#fafafa]"
-            >
-              <div>
-                <p className="text-[11px] font-semibold text-[#007600]">
-                  Verified Merchant · {store.locationLabel} ({store.countryCode})
-                </p>
-                <h3 className="text-sm font-bold text-[#0f1111] mt-1">{store.name}</h3>
-                <p className="text-xs text-slate-600 mt-1 line-clamp-2">{store.description}</p>
-                {store.deliveryDestinations.length > 0 ? (
-                  <p className="text-[11px] text-slate-500 mt-2">
-                    Delivers to: {store.deliveryDestinations.join(', ')}
+        {stores.length === 0 ? (
+          <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {stores.map((store) => (
+              <div
+                key={store.id}
+                className="border border-slate-200 rounded p-4 flex flex-col justify-between gap-3 bg-[#fafafa]"
+              >
+                <div>
+                  <p className="text-[11px] font-semibold text-[#007600]">
+                    {store.locationLabel} ({store.countryCode})
                   </p>
-                ) : null}
+                  <h3 className="text-sm font-bold text-[#0f1111] mt-1">{store.name}</h3>
+                  <p className="text-xs text-slate-600 mt-1 line-clamp-2">{store.description}</p>
+                  {store.deliveryDestinations.length > 0 ? (
+                    <p className="text-[11px] text-slate-500 mt-2">
+                      {copy.deliversToPrefix}: {store.deliveryDestinations.join(', ')}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSearch({ seller: store.name })}
+                    className="font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
+                  >
+                    {copy.shopStoreListings} →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onNavigateStores}
+                    className="text-slate-600 hover:text-[#0f1111]"
+                  >
+                    {copy.storeDetails}
+                  </button>
+                </div>
               </div>
-              <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => onOpenSearch({ seller: store.name })}
-                  className="font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
-                >
-                  Shop store listings →
-                </button>
-                <button
-                  type="button"
-                  onClick={onNavigateStores}
-                  className="text-slate-600 hover:text-[#0f1111]"
-                >
-                  Store details
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

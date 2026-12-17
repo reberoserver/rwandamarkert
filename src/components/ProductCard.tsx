@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Check, Heart, Scale, Star, Truck } from 'lucide-react';
 import type {
   CountryCode,
@@ -8,10 +9,12 @@ import type {
   PriceAnalyticsSummary,
 } from '../../shared/types.ts';
 import { convertAmount, formatMoney } from '../utils/format.ts';
+import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
 export type ProductSourceKind =
   | 'local_seller'
+  | 'regional_seller'
   | 'external_marketplace'
   | 'international_import'
   | 'sponsored_listing';
@@ -23,6 +26,7 @@ export interface ProductCardProps {
   selectedCurrency: CurrencyCode;
   selectedCountry: CountryCode | '';
   currencies: CurrencyInfo[];
+  language?: StorefrontLanguage;
   isFavorited: boolean;
   isCompared: boolean;
   layout?: 'grid' | 'list' | 'rail';
@@ -35,33 +39,72 @@ export interface ProductCardProps {
   onToggleCompare: (productId: string) => void;
 }
 
-export function resolveProductSourceKind(listing?: ProductListing): {
+export function resolveProductSourceKind(
+  listing: ProductListing | undefined,
+  language: StorefrontLanguage = 'en',
+): {
   kind: ProductSourceKind;
   label: string;
   toneClass: string;
+  badgeClass: string;
 } {
+  const copy = getStorefrontCopy(language);
   if (!listing) {
-    return { kind: 'local_seller', label: 'Local Seller', toneClass: 'text-slate-600' };
+    return {
+      kind: 'local_seller',
+      label: copy.localSeller,
+      toneClass: 'text-[#007600] font-medium',
+      badgeClass: 'bg-emerald-50 text-[#007600] border-emerald-200',
+    };
   }
   if (listing.isSponsored) {
-    return { kind: 'sponsored_listing', label: 'Sponsored', toneClass: 'text-amber-800 font-semibold' };
+    return {
+      kind: 'sponsored_listing',
+      label: copy.sponsoredListing,
+      toneClass: 'text-amber-800 font-semibold',
+      badgeClass: 'bg-amber-50 text-amber-900 border-amber-300',
+    };
   }
   if (listing.listingType === 'international_import') {
-    return { kind: 'international_import', label: 'International Import', toneClass: 'text-sky-800 font-medium' };
+    return {
+      kind: 'international_import',
+      label: copy.internationalImport,
+      toneClass: 'text-sky-800 font-medium',
+      badgeClass: 'bg-sky-50 text-sky-900 border-sky-200',
+    };
+  }
+  if (listing.listingType === 'cross_border') {
+    return {
+      kind: 'regional_seller',
+      label: copy.regionalSeller,
+      toneClass: 'text-indigo-800 font-medium',
+      badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-200',
+    };
   }
   if (listing.purchaseChannel === 'external_seller' || listing.listingType === 'authorized_feed') {
-    return { kind: 'external_marketplace', label: 'External Marketplace', toneClass: 'text-slate-600 font-medium' };
+    return {
+      kind: 'external_marketplace',
+      label: copy.externalMarketplace,
+      toneClass: 'text-slate-700 font-medium',
+      badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+    };
   }
-  return { kind: 'local_seller', label: 'Local Seller', toneClass: 'text-emerald-800 font-medium' };
+  return {
+    kind: 'local_seller',
+    label: copy.localSeller,
+    toneClass: 'text-[#007600] font-medium',
+    badgeClass: 'bg-emerald-50 text-[#007600] border-emerald-200',
+  };
 }
 
-export function ProductCard({
+export const ProductCard = memo(function ProductCard({
   product,
   listings,
   analytics,
   selectedCurrency,
   selectedCountry,
   currencies,
+  language = 'en',
   isFavorited,
   isCompared,
   layout = 'grid',
@@ -73,6 +116,8 @@ export function ProductCard({
   onToggleFavorite,
   onToggleCompare,
 }: ProductCardProps) {
+  const copy = getStorefrontCopy(language);
+
   const cheapestListing =
     listings.find((l) => l.id === analytics.cheapestListingId) ??
     [...listings].sort(
@@ -81,7 +126,7 @@ export function ProductCard({
         convertAmount(b.currentPrice, b.currencyCode, selectedCurrency, currencies),
     )[0];
 
-  const sourceMeta = resolveProductSourceKind(cheapestListing);
+  const sourceMeta = resolveProductSourceKind(cheapestListing, language);
   const sellerCountry = cheapestListing?.sellerCountryCode || cheapestListing?.countryCode || 'RW';
 
   const currentConverted =
@@ -90,45 +135,50 @@ export function ProductCard({
       ? convertAmount(cheapestListing.currentPrice, cheapestListing.currencyCode, selectedCurrency, currencies)
       : null);
 
+  // Discounts displayed strictly when verified originalPrice > currentPrice
+  const hasVerifiedDiscount =
+    Boolean(cheapestListing?.originalPrice) &&
+    Number(cheapestListing?.originalPrice) > Number(cheapestListing?.currentPrice);
+
   const originalConverted =
-    cheapestListing?.originalPrice && cheapestListing.originalPrice > cheapestListing.currentPrice
+    hasVerifiedDiscount && cheapestListing?.originalPrice
       ? convertAmount(cheapestListing.originalPrice, cheapestListing.currencyCode, selectedCurrency, currencies)
       : null;
 
   const discountPercent =
-    cheapestListing?.originalPrice && cheapestListing.originalPrice > cheapestListing.currentPrice
+    hasVerifiedDiscount && cheapestListing?.originalPrice
       ? Math.round(
           ((cheapestListing.originalPrice - cheapestListing.currentPrice) / cheapestListing.originalPrice) * 100,
         )
       : null;
 
   const stockLabel = !cheapestListing
-    ? 'Check availability'
+    ? copy.checkAvailability
     : cheapestListing.availability === 'in_stock'
       ? cheapestListing.stockQuantity !== null
-        ? `In stock (${cheapestListing.stockQuantity} available)`
-        : 'In stock'
+        ? `${copy.inStock} (${cheapestListing.stockQuantity})`
+        : copy.inStock
       : cheapestListing.availability === 'low_stock'
         ? cheapestListing.stockQuantity !== null
-          ? `Only ${cheapestListing.stockQuantity} left in stock`
-          : 'Low stock'
-        : 'Currently out of stock';
+          ? `${copy.lowStock} (${cheapestListing.stockQuantity})`
+          : copy.lowStock
+        : copy.outOfStock;
 
   const stockToneClass =
     cheapestListing?.availability === 'in_stock'
-      ? 'text-[#007600]'
+      ? 'text-[#007600] font-medium'
       : cheapestListing?.availability === 'low_stock'
-        ? 'text-[#B12704]'
+        ? 'text-[#B12704] font-medium'
         : 'text-slate-500';
 
   const computedDelivery =
     deliveryLabel ??
     (cheapestListing?.deliveryDestinations?.length
-      ? `Delivers to ${cheapestListing.deliveryDestinations.slice(0, 2).join(', ')}`
+      ? `${copy.deliversToPrefix} ${cheapestListing.deliveryDestinations.slice(0, 2).join(', ')}`
       : cheapestListing?.listingType === 'cross_border'
-        ? 'Cross-border regional courier'
+        ? 'Cross-border courier'
         : selectedCountry
-          ? `Ships to ${selectedCountry}`
+          ? `${copy.deliversToPrefix} ${selectedCountry}`
           : 'East Africa delivery');
 
   const isList = layout === 'list';
@@ -138,14 +188,14 @@ export function ProductCard({
     <article
       className={`bg-white border border-slate-200 rounded hover:border-slate-300 hover:shadow-sm transition-all duration-150 flex ${
         isList ? 'flex-col sm:flex-row' : 'flex-col justify-between'
-      } ${isRail ? 'w-[240px] sm:w-[252px] shrink-0' : 'h-full'}`}
+      } ${isRail ? 'w-[244px] sm:w-[256px] shrink-0 h-full' : 'h-full'}`}
     >
-      {/* Image Container */}
+      {/* Standardized 4:3 Image Container */}
       <button
         type="button"
         onClick={() => onSelectProduct(product.id)}
         className={`relative bg-[#f7f8f8] overflow-hidden text-left shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e77600] ${
-          isList ? 'sm:w-56 aspect-[4/3] sm:aspect-auto sm:min-h-[210px]' : 'w-full aspect-[4/3]'
+          isList ? 'w-full sm:w-56 aspect-[4/3]' : 'w-full aspect-[4/3]'
         }`}
       >
         <ProductVisual
@@ -161,23 +211,31 @@ export function ProductCard({
             -{discountPercent}%
           </span>
         ) : null}
+        <span
+          className={`absolute bottom-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-sm border ${sourceMeta.badgeClass}`}
+        >
+          {sourceMeta.label}
+        </span>
       </button>
 
       {/* Content + Purchase Action Area */}
       <div className={`p-3.5 flex-1 flex flex-col justify-between gap-2.5 ${isList ? 'sm:p-4' : ''}`}>
-        <div className="space-y-1">
-          {/* Source Type + Brand Kicker */}
+        <div className="space-y-1.5">
+          {/* Brand + Model / Demo Indicator */}
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-slate-500 font-medium truncate">
-              {product.brand} · <span className={sourceMeta.toneClass}>{sourceMeta.label}</span>
+            <span className="text-slate-600 font-semibold truncate">
+              {product.brand}
+              <span className="font-mono text-slate-400 font-normal ml-1.5">{product.modelCode}</span>
             </span>
             {cheapestListing?.dataProvenance === 'demo_catalog' ? (
-              <span className="text-[10px] font-mono uppercase text-amber-800 shrink-0">DEMO</span>
+              <span className="text-[10px] font-mono uppercase text-amber-800 bg-amber-50 border border-amber-200 px-1 rounded-sm shrink-0">
+                DEMO
+              </span>
             ) : null}
           </div>
 
-          {/* Product Name */}
-          <h3 className="text-sm font-medium text-[#0f1111] leading-snug line-clamp-2">
+          {/* Product Name (Untranslated canonical product title & model) */}
+          <h3 className="text-sm font-medium text-[#0f1111] leading-snug line-clamp-2 min-h-[2.5rem]">
             <button
               type="button"
               onClick={() => onSelectProduct(product.id)}
@@ -187,7 +245,7 @@ export function ProductCard({
             </button>
           </h3>
 
-          {/* Genuine Rating ONLY when genuine reviews/ratings exist */}
+          {/* Genuine Rating ONLY when genuine reviews exist */}
           {genuineRating !== null && genuineRating > 0 ? (
             <div className="flex items-center gap-1 text-xs text-slate-700 tabular-nums">
               <div className="flex items-center text-[#de7921]" aria-label={`Rated ${genuineRating} out of 5`}>
@@ -204,13 +262,13 @@ export function ProductCard({
           ) : null}
 
           {isList ? (
-            <p className="text-xs text-slate-600 line-clamp-2 pt-0.5">{product.description}</p>
+            <p className="text-xs text-slate-600 line-clamp-2">{product.description}</p>
           ) : null}
 
-          {/* Price Block */}
-          <div className="pt-1">
+          {/* Price Block with clear tabular numerals */}
+          <div className="pt-0.5 space-y-0.5">
             <div className="flex items-baseline flex-wrap gap-1.5 tabular-nums">
-              <span className="text-lg font-bold text-[#0f1111]">
+              <span className="text-lg font-bold tracking-tight text-[#0f1111]">
                 {currentConverted !== null
                   ? formatMoney(currentConverted, selectedCurrency, currencies)
                   : 'Unavailable'}
@@ -224,22 +282,24 @@ export function ProductCard({
 
             {cheapestListing && cheapestListing.currencyCode !== selectedCurrency ? (
               <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                Seller price: {formatMoney(cheapestListing.currentPrice, cheapestListing.currencyCode, currencies)}
+                {copy.sellerPriceLabel}: {formatMoney(cheapestListing.currentPrice, cheapestListing.currencyCode, currencies)}
               </p>
             ) : null}
 
             {listings.length > 1 && analytics.averagePrice !== null ? (
               <p className="text-[11px] text-slate-600 tabular-nums">
-                {listings.length} offers · Avg {formatMoney(analytics.averagePrice, selectedCurrency, currencies)}
+                {listings.length} {copy.offersLabel} · {copy.avgLabel}{' '}
+                {formatMoney(analytics.averagePrice, selectedCurrency, currencies)}
               </p>
             ) : null}
           </div>
 
-          {/* Seller, Stock & Delivery Metadata */}
+          {/* Seller, Country, Stock & Delivery Metadata */}
           <div className="space-y-0.5 pt-1 text-[11px] leading-tight">
             {cheapestListing ? (
               <p className="text-slate-700 truncate">
-                Seller: <strong className="font-medium">{cheapestListing.sellerName}</strong> ({sellerCountry})
+                {copy.sellerLabel}: <strong className="font-semibold text-[#0f1111]">{cheapestListing.sellerName}</strong>{' '}
+                <span className="font-mono text-slate-500">· {sellerCountry}</span>
               </p>
             ) : null}
             <p className={stockToneClass}>{stockLabel}</p>
@@ -250,7 +310,7 @@ export function ProductCard({
             {freeShippingVerified ? (
               <p className="text-[#007600] font-semibold inline-flex items-center gap-1">
                 <Check className="w-3 h-3" />
-                Verified Free Shipping
+                {copy.verifiedFreeShipping}
               </p>
             ) : null}
           </div>
@@ -261,19 +321,20 @@ export function ProductCard({
           <button
             type="button"
             onClick={() => onSelectProduct(product.id)}
-            className="flex-1 py-1.5 px-2.5 text-xs font-medium text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded transition-colors whitespace-nowrap"
+            className="flex-1 py-1.5 px-2.5 text-xs font-semibold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded transition-colors whitespace-nowrap"
           >
-            {listings.length > 1 ? `Compare ${listings.length} Offers` : 'View Product'}
+            {listings.length > 1 ? `${copy.compareOffersBtn} (${listings.length})` : copy.viewProductBtn}
           </button>
           <button
             type="button"
             onClick={() => onToggleCompare(product.id)}
-            title={isCompared ? 'Remove from compare' : 'Compare product'}
-            aria-label={`Compare ${product.name}`}
+            aria-pressed={isCompared}
+            title={isCompared ? copy.inCompareShortlistBtn : copy.addToCompareBtn}
+            aria-label={`${copy.compare} ${product.name}`}
             className={`p-1.5 rounded border transition-colors ${
               isCompared
                 ? 'bg-[#232f3e] border-[#232f3e] text-white'
-                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Scale className="w-3.5 h-3.5" />
@@ -281,12 +342,13 @@ export function ProductCard({
           <button
             type="button"
             onClick={() => onToggleFavorite(product.id)}
-            title={isFavorited ? 'Saved to favorites' : 'Save product'}
-            aria-label={`Save ${product.name}`}
+            aria-pressed={isFavorited}
+            title={isFavorited ? copy.savedToFavoritesBtn : copy.saveProductBtn}
+            aria-label={`${copy.saveProductBtn} ${product.name}`}
             className={`p-1.5 rounded border transition-colors ${
               isFavorited
                 ? 'bg-amber-50 border-[#e77600] text-[#c7511f]'
-                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Heart className={`w-3.5 h-3.5 ${isFavorited ? 'fill-[#c7511f]' : ''}`} />
@@ -295,4 +357,4 @@ export function ProductCard({
       </div>
     </article>
   );
-}
+});
