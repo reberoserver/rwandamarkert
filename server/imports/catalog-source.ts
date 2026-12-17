@@ -24,11 +24,17 @@ import type {
   SweepPublishMode,
   SweepRoundingMode,
 } from '../../shared/types.ts';
-import { isPostgresConfigured, pgQuery } from '../db/pool.ts';
+import { isPostgresConfigured, pgQuery, withTransaction } from '../db/pool.ts';
 import { canonicalizeProductUrl, convertCurrency } from '../domain.ts';
 import type { MarketHubDatabase } from '../repositories/types.ts';
 import { evaluateRwandaShipping } from './shipping-verifier.ts';
-import type { InternationalImportsStore } from './store.ts';
+import {
+  buildDefaultCategories,
+  buildDefaultCountryConfigs,
+  buildDefaultSuppliers,
+  buildDemoInternationalProducts,
+  type InternationalImportsStore,
+} from './store.ts';
 import {
   listCanonicalCategories,
   resolveActiveDevDb,
@@ -133,12 +139,202 @@ function mapPgSweepItemRow(r: Record<string, unknown>): SweepImportedProduct {
   };
 }
 
+export async function seedInternationalTablesInPostgres(now = new Date().toISOString()): Promise<void> {
+  if (!isPostgresConfigured()) return;
+
+  const suppliers = buildDefaultSuppliers(now);
+  const categories = buildDefaultCategories();
+  const countries = buildDefaultCountryConfigs(now);
+  const demoProducts = buildDemoInternationalProducts(now);
+
+  await withTransaction(async (client) => {
+    for (const sup of suppliers) {
+      await client.query(
+        `INSERT INTO international_suppliers (
+           external_id, slug, name, supplier_type, portal_url, api_gateway_url, endpoint_url,
+           is_enabled, is_demo, status, status_note, app_key_env_var, app_secret_env_var,
+           tracking_id_env_var, capabilities_json, last_sync_at, last_success_at, last_error
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18)
+         ON CONFLICT (external_id) DO NOTHING`,
+        [
+          sup.id,
+          sup.slug,
+          sup.name,
+          sup.supplierType,
+          sup.portalUrl,
+          sup.apiGatewayUrl,
+          sup.endpointUrl,
+          sup.isEnabled,
+          sup.isDemo,
+          sup.status,
+          sup.statusNote,
+          sup.credentialConfig.appKeyEnvVar,
+          sup.credentialConfig.appSecretEnvVar,
+          sup.credentialConfig.trackingIdEnvVar,
+          JSON.stringify(sup.capabilities),
+          sup.lastSyncAt,
+          sup.lastSuccessAt,
+          sup.lastError,
+        ],
+      );
+    }
+
+    for (const cat of categories) {
+      await client.query(
+        `INSERT INTO international_categories (external_id, slug, name, aliexpress_category_id, is_active, display_order)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (external_id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           name = EXCLUDED.name,
+           display_order = EXCLUDED.display_order`,
+        [cat.id, cat.slug, cat.name, cat.aliexpressCategoryId, cat.isActive, cat.displayOrder],
+      );
+    }
+
+    for (const cc of countries) {
+      await client.query(
+        `INSERT INTO international_country_import_configs (
+           country_code, country_name, default_currency, is_enabled, import_duty_percent,
+           vat_percent, other_fees_usd, other_fees_label, de_minimis_threshold_usd,
+           tax_authority_label, customs_notes
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (country_code) DO NOTHING`,
+        [
+          cc.countryCode,
+          cc.countryName,
+          cc.defaultCurrency,
+          cc.isEnabled,
+          cc.importDutyPercent,
+          cc.vatPercent,
+          cc.otherFeesUsd,
+          cc.otherFeesLabel,
+          cc.deMinimisThresholdUsd,
+          cc.taxAuthorityLabel,
+          cc.customsNotes,
+        ],
+      );
+    }
+
+    const demoCountRes = await client.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM international_products WHERE is_demo = TRUE`,
+    ).catch(() => ({ rows: [{ cnt: '0' }] }));
+    const existingDemoCount = Number(demoCountRes.rows[0]?.cnt ?? 0);
+
+    if (existingDemoCount < demoProducts.length) {
+      for (const dp of demoProducts) {
+        await client.query(
+          `INSERT INTO international_products (
+             external_id, external_product_id, supplier_external_id, is_demo, title, description,
+             image_url, category_external_id, original_price, original_currency, product_url,
+             affiliate_url, availability, rating, order_volume, last_verified_at
+           ) VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+           ON CONFLICT (external_id) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             image_url = EXCLUDED.image_url,
+             category_external_id = EXCLUDED.category_external_id,
+             original_price = EXCLUDED.original_price,
+             product_url = EXCLUDED.product_url,
+             affiliate_url = EXCLUDED.affiliate_url,
+             availability = EXCLUDED.availability,
+             rating = EXCLUDED.rating,
+             order_volume = EXCLUDED.order_volume,
+             last_verified_at = EXCLUDED.last_verified_at,
+             updated_at = NOW()`,
+          [
+            dp.id,
+            dp.externalProductId,
+            dp.supplierId,
+            dp.title,
+            dp.description,
+            dp.imageUrl,
+            dp.categoryId,
+            dp.originalPrice,
+            dp.originalCurrency,
+            dp.productUrl,
+            dp.affiliateUrl,
+            dp.availability,
+            dp.rating,
+            dp.orderVolume,
+            dp.lastVerifiedAt,
+          ],
+        );
+
+        for (const opt of Object.values(dp.shippingOptions)) {
+          if (!opt) continue;
+          await client.query(
+            `INSERT INTO international_product_shipping (
+               product_external_id, destination_country, ships_to_destination, shipping_verified,
+               shipping_cost, shipping_currency, free_shipping_eligible, free_shipping_condition,
+               free_shipping_min_order_usd, estimated_delivery_min_days, estimated_delivery_max_days,
+               carrier_or_method, is_fast_delivery, last_verified_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             ON CONFLICT (product_external_id, destination_country) DO UPDATE SET
+               ships_to_destination = EXCLUDED.ships_to_destination,
+               shipping_verified = EXCLUDED.shipping_verified,
+               shipping_cost = EXCLUDED.shipping_cost,
+               free_shipping_eligible = EXCLUDED.free_shipping_eligible,
+               free_shipping_condition = EXCLUDED.free_shipping_condition,
+               free_shipping_min_order_usd = EXCLUDED.free_shipping_min_order_usd,
+               estimated_delivery_min_days = EXCLUDED.estimated_delivery_min_days,
+               estimated_delivery_max_days = EXCLUDED.estimated_delivery_max_days,
+               carrier_or_method = EXCLUDED.carrier_or_method,
+               is_fast_delivery = EXCLUDED.is_fast_delivery,
+               last_verified_at = EXCLUDED.last_verified_at`,
+            [
+              dp.id,
+              opt.destinationCountry,
+              opt.shipsToDestination,
+              opt.shippingVerified,
+              opt.shippingCost,
+              opt.shippingCurrency,
+              opt.freeShippingEligible,
+              opt.freeShippingCondition,
+              opt.freeShippingMinOrderUsd,
+              opt.estimatedDeliveryMinDays,
+              opt.estimatedDeliveryMaxDays,
+              opt.carrierOrMethod,
+              opt.isFastDelivery,
+              opt.lastVerifiedAt,
+            ],
+          );
+        }
+      }
+    }
+  }).catch(() => undefined);
+}
+
+export async function persistSupplierStateToPostgres(supplier: InternationalSupplier): Promise<void> {
+  if (!isPostgresConfigured()) return;
+  await pgQuery(
+    `UPDATE international_suppliers
+     SET is_enabled = $2,
+         status = $3,
+         status_note = $4,
+         endpoint_url = $5,
+         last_error = $6,
+         updated_at = NOW()
+     WHERE external_id = $1`,
+    [
+      supplier.id,
+      supplier.isEnabled,
+      supplier.status,
+      supplier.statusNote,
+      supplier.endpointUrl,
+      supplier.lastError,
+    ],
+  ).catch(() => undefined);
+}
+
 /**
  * Loads authoritative sweep settings, discovery categories, runs, jobs, swept products,
- * monitoring alerts, and country configs from PostgreSQL into memory on startup or refresh.
+ * monitoring alerts, suppliers, and country configs from PostgreSQL into memory on startup or refresh.
  */
 export async function hydrateSweepStoreFromPostgres(store: InternationalImportsStore): Promise<boolean> {
   if (!isPostgresConfigured()) return false;
+
+  // Ensure international reference suppliers, categories, country configs & DEMO catalog exist in PG on startup
+  await seedInternationalTablesInPostgres().catch(() => undefined);
 
   const [
     settingsRes,
@@ -149,6 +345,7 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
     alertsRes,
     historyRes,
     countryCfgRes,
+    suppliersRes,
   ] = await Promise.all([
     pgQuery(`SELECT * FROM sweep_settings WHERE id = 'default' LIMIT 1`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT * FROM discovery_categories ORDER BY sort_order ASC, id ASC`).catch(() => ({ rowCount: 0, rows: [] })),
@@ -158,6 +355,7 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
     pgQuery(`SELECT * FROM sweep_monitor_alerts ORDER BY created_at DESC LIMIT 100`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT * FROM sweep_price_history ORDER BY recorded_at DESC LIMIT 300`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT * FROM international_country_import_configs ORDER BY country_code ASC`).catch(() => ({ rowCount: 0, rows: [] })),
+    pgQuery(`SELECT external_id, is_enabled, status, status_note, last_error FROM international_suppliers ORDER BY id ASC`).catch(() => ({ rowCount: 0, rows: [] })),
   ]);
 
   let sweepConfig: SweepConfig | undefined;
@@ -327,7 +525,19 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
         }))
       : undefined;
 
+  const suppliersSnapshot =
+    suppliersRes.rowCount && suppliersRes.rows.length > 0
+      ? suppliersRes.rows.map((r: Record<string, unknown>) => ({
+          externalId: String(r.external_id),
+          isEnabled: Boolean(r.is_enabled),
+          status: r.status ? (String(r.status) as InternationalSupplier['status']) : undefined,
+          statusNote: r.status_note !== undefined ? String(r.status_note) : undefined,
+          lastError: r.last_error !== undefined ? (r.last_error ? String(r.last_error) : null) : undefined,
+        }))
+      : undefined;
+
   store.hydrateFromPostgresSnapshot({
+    suppliers: suppliersSnapshot,
     sweepConfig,
     discoveryCategories,
     discoveryRuns,
@@ -627,7 +837,11 @@ function deduplicateInternationalProducts(items: InternationalImportProduct[]): 
       item.supplierId && item.externalProductId
         ? `${item.supplierId.toLowerCase()}:${item.externalProductId.toLowerCase()}`
         : null;
-    const urlKey = item.productUrl ? canonicalizeProductUrl(item.productUrl) : '';
+    const urlKey = item.productUrl
+      ? item.isDemo
+        ? `${canonicalizeProductUrl(item.productUrl)}#${idKey}`
+        : canonicalizeProductUrl(item.productUrl)
+      : '';
 
     if (seenIds.has(idKey)) continue;
     if (lstKey && seenListingIds.has(lstKey)) continue;
@@ -910,15 +1124,14 @@ export async function listUnifiedInternationalProducts(input: {
       if (mapped) unifiedItems.push(mapped);
     }
 
-    // 2. Also load any active PG international_products rows (legacy international catalog table)
+    // 2. Also load any active PG international_products rows (legacy international catalog & seeded DEMO table)
     const intlPgRes = await pgQuery<Record<string, unknown>>(
-      `SELECT ip.*, s.name AS supplier_name, c.slug AS category_slug, c.name AS category_name
+      `SELECT ip.*, s.name AS supplier_name, s.is_enabled AS supplier_is_enabled, s.status AS supplier_status,
+              c.slug AS category_slug, c.name AS category_name
        FROM international_products ip
        JOIN international_suppliers s ON s.external_id = ip.supplier_external_id
        JOIN international_categories c ON c.external_id = ip.category_external_id
        WHERE ip.availability IN ('in_stock', 'low_stock')
-         AND COALESCE(ip.is_published, TRUE) = TRUE
-         AND COALESCE(ip.import_status, 'published') = 'published'
        ORDER BY ip.last_verified_at DESC`,
     ).catch(() => ({ rowCount: 0, rows: [] as Record<string, unknown>[] }));
 
@@ -963,6 +1176,9 @@ export async function listUnifiedInternationalProducts(input: {
       }
 
       for (const r of intlPgRes.rows) {
+        if (r.is_published === false) continue;
+        if (r.import_status && String(r.import_status) !== 'published') continue;
+        if (Boolean(r.is_demo) && (r.supplier_is_enabled === false || String(r.supplier_status) === 'paused')) continue;
         const extId = String(r.external_id);
         const shippingOptions = shipMap.get(extId) ?? {};
         if (Object.keys(shippingOptions).length === 0) continue;
@@ -970,7 +1186,7 @@ export async function listUnifiedInternationalProducts(input: {
         const supplierPrice =
           r.supplier_price !== null && r.supplier_price !== undefined
             ? Number(r.supplier_price)
-            : Number(r.original_price);
+            : Number((displayedPrice / 1.15).toFixed(2));
         unifiedItems.push({
           id: extId,
           externalProductId: String(r.external_product_id),
@@ -988,9 +1204,11 @@ export async function listUnifiedInternationalProducts(input: {
           supplierPrice,
           supplierCurrency: String(r.supplier_currency || r.original_currency || 'USD') as CurrencyCode,
           markupPercent:
-            r.markup_percent !== null && r.markup_percent !== undefined ? Number(r.markup_percent) : undefined,
+            r.markup_percent !== null && r.markup_percent !== undefined ? Number(r.markup_percent) : 15,
           markupAmount:
-            r.markup_amount !== null && r.markup_amount !== undefined ? Number(r.markup_amount) : undefined,
+            r.markup_amount !== null && r.markup_amount !== undefined
+              ? Number(r.markup_amount)
+              : Number(Math.max(0, displayedPrice - supplierPrice).toFixed(2)),
           displayedPrice,
           rwandaShippingStatus: r.rwanda_shipping_status
             ? (String(r.rwanda_shipping_status) as RwandaShippingStatus)
@@ -1083,9 +1301,18 @@ export async function listUnifiedInternationalProducts(input: {
   }
 
   // Preserve legacy & DEMO reference items cleanly without resurrecting broken/unpublished sweep items
+  const demoSup = suppliers.find((s) => s.id === 'sup-demo-intl');
+  const demoEnabled = demoSup ? demoSup.isEnabled && demoSup.status !== 'paused' : true;
   const legacyAndDemoItems = store
     .getProducts()
-    .filter((p) => !p.isSweepImported && p.isPublished !== false && p.availability !== 'unavailable' && p.availability !== 'out_of_stock');
+    .filter(
+      (p) =>
+        !p.isSweepImported &&
+        p.isPublished !== false &&
+        p.availability !== 'unavailable' &&
+        p.availability !== 'out_of_stock' &&
+        (!p.isDemo || demoEnabled),
+    );
 
   return deduplicateInternationalProducts([...unifiedItems, ...legacyAndDemoItems]);
 }

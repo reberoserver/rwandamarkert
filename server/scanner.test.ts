@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MarketplaceConnector } from '../shared/types.ts';
@@ -238,7 +241,8 @@ test('merchantFeedAdapter auto-detects JSON, XML, and CSV merchant-submitted pay
 });
 
 test('every East African regional connector passes authorised test-fixture verification without fabricating listings', async () => {
-  const repo = new DevPreviewRepository();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmh-scannertest-'));
+  const repo = new DevPreviewRepository(path.join(tempDir, 'db.json'));
   setRepositoryForTest(repo);
 
   try {
@@ -308,6 +312,7 @@ test('every East African regional connector passes authorised test-fixture verif
     assert.equal(cdTest.reachable, true);
   } finally {
     setRepositoryForTest(null);
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 

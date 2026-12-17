@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -289,12 +290,11 @@ test('hasCountryPermission enforces super_admin global access and country-scoped
 });
 
 test('DevPreviewRepository multi-country search, admin country creation, delivery zones, and FX persistence', async () => {
-  const dbPath = path.resolve(process.cwd(), 'data', 'markethub-db.json');
-  const existed = fs.existsSync(dbPath);
-  const backup = existed ? fs.readFileSync(dbPath, 'utf8') : null;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmh-multicountry-'));
+  const dbPath = path.join(tempDir, 'db.json');
 
   try {
-    const repo = new DevPreviewRepository();
+    const repo = new DevPreviewRepository(dbPath);
     const bootstrap = await repo.getBootstrapData();
     const codes = bootstrap.countries.map((c) => c.code);
     assert.deepEqual(codes.slice(0, 6), ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD']);
@@ -375,10 +375,6 @@ test('DevPreviewRepository multi-country search, admin country creation, deliver
     ]);
     assert.equal(scopedUser?.countryScopes?.[0]?.countryCode, 'CD');
   } finally {
-    if (backup !== null) {
-      fs.writeFileSync(dbPath, backup, 'utf8');
-    } else if (fs.existsSync(dbPath)) {
-      fs.unlinkSync(dbPath);
-    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

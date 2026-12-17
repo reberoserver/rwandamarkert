@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from 'pg';
@@ -73,7 +76,9 @@ test('withTransaction executes BEGIN/COMMIT on success and ROLLBACK on error', a
 });
 
 test('Repository enforces external_seller checkout guard, records price history deltas, and skips duplicate listings', async () => {
-  const repo = new DevPreviewRepository();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmh-repotest-'));
+  const repo = new DevPreviewRepository(path.join(tempDir, 'db.json'));
+  try {
 
   const admin = await repo.ensureEnvAdminUser('super@rwandamarkethub.rw', 'hashed:pass');
   assert.equal(admin.role, 'super_admin');
@@ -125,5 +130,8 @@ test('Repository enforces external_seller checkout guard, records price history 
       currentPrice: prevPrice,
       stockQuantity: prevStock,
     });
+  }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

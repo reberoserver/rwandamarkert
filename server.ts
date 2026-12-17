@@ -82,6 +82,7 @@ import {
   listUnifiedInternationalCategories,
   listUnifiedInternationalProducts,
   listUnifiedSuppliers,
+  persistSupplierStateToPostgres,
 } from './server/imports/catalog-source.ts';
 import { computeSweepAnalytics } from './server/imports/markup.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
@@ -395,6 +396,7 @@ export async function createMarketHubApp(options: {
   app.get(
     '/api/bootstrap',
     asyncHandler(async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       const payload = await repo.getBootstrapData();
       res.json(payload);
     }),
@@ -404,6 +406,7 @@ export async function createMarketHubApp(options: {
   app.get(
     '/api/products',
     asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       const q = String(req.query.q ?? '').trim();
       const categorySlug = String(req.query.category ?? '').trim();
       const brand = String(req.query.brand ?? '').trim();
@@ -2662,6 +2665,7 @@ export async function createMarketHubApp(options: {
   app.get(
     '/api/imports/bootstrap',
     asyncHandler(async (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
@@ -2713,6 +2717,7 @@ export async function createMarketHubApp(options: {
   app.get(
     '/api/imports/products',
     asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
@@ -2810,24 +2815,74 @@ export async function createMarketHubApp(options: {
       }).length;
 
       const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
+      const demoSupplier = suppliers.find((s) => s.id === 'sup-demo-intl');
       const sweepConfig = importsStore.getSweepConfig();
-      const hasSuccessfulDiscoveryRun = importsStore
-        .getDiscoveryRuns()
-        .some((r) => r.status === 'completed' || r.status === 'partial');
+      const discoveryRuns = importsStore.getDiscoveryRuns();
+      const hasSuccessfulDiscoveryRun = discoveryRuns.some(
+        (r) => r.status === 'completed' || r.status === 'partial',
+      );
+      const aeCreds = inspectAliExpressAutonomousCredentials();
+      const awaitingVerificationCount = importsStore
+        .getSweepItems()
+        .filter(
+          (i) =>
+            !i.isDuplicate &&
+            i.supplierId !== 'sup-demo-intl' &&
+            (i.importStatus === 'pending_review' || i.importStatus === 'exception_review'),
+        ).length;
+
+      const requestedPage = req.query.page !== undefined ? Math.max(1, Number(req.query.page) || 1) : 1;
+      const requestedPageSize =
+        req.query.pageSize !== undefined
+          ? Math.max(1, Math.min(100, Number(req.query.pageSize) || 12))
+          : null;
+      const total = items.length;
+      const totalPages = requestedPageSize ? Math.max(1, Math.ceil(total / requestedPageSize)) : 1;
+      const safePage = Math.min(requestedPage, totalPages);
+      const pagedItems = requestedPageSize
+        ? items.slice((safePage - 1) * requestedPageSize, safePage * requestedPageSize)
+        : items;
+
+      const demoCount = items.filter((i) => i.product.isDemo).length;
+      const genuineCount = items.filter((i) => !i.product.isDemo).length;
+      const lastDiscoveryAttemptAt = sweepConfig.lastDiscoveryAt || discoveryRuns[0]?.startedAt || null;
+      const lastDiscoveryError =
+        sweepConfig.lastDiscoveryError || discoveryRuns.find((r) => r.errorMessage)?.errorMessage || null;
 
       res.json({
         countryConfig,
         displayCurrency: currency,
-        items,
+        items: pagedItems,
+        total,
+        page: safePage,
+        pageSize: requestedPageSize ?? total,
+        totalPages,
         totalForDestination: allForDestination.length,
         freeShippingCount,
         paidShippingCount,
         fastDeliveryCount,
+        demoEnabled: Boolean(demoSupplier?.isEnabled && demoSupplier.status !== 'paused'),
+        demoCount,
+        genuineCount,
+        aliExpressStatus: aliExpress?.status ?? 'awaiting_credentials',
         liveAliExpressConnected: Boolean(
           aliExpress?.isEnabled && aliExpress.credentialConfig.allCredentialsConfigured,
         ),
         hasSuccessfulDiscoveryRun,
         lastDiscoveryAt: sweepConfig.lastDiscoveryAt,
+        lastDiscoveryAttemptAt,
+        lastDiscoveryError,
+        emptyStateDiagnostics: {
+          aliExpressConfigured: aeCreds.allCredentialsConfigured,
+          missingCredentials: aeCreds.missingEnvVars,
+          engineStatus: sweepConfig.engineStatus,
+          lastDiscoveryAttemptAt,
+          lastDiscoveryError,
+          awaitingVerificationCount,
+          demoEnabled: Boolean(demoSupplier?.isEnabled && demoSupplier.status !== 'paused'),
+          demoCount,
+          genuineCount,
+        },
       });
     }),
   );
@@ -2835,6 +2890,7 @@ export async function createMarketHubApp(options: {
   app.get(
     '/api/imports/products/:id',
     asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
       await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
@@ -2996,6 +3052,7 @@ export async function createMarketHubApp(options: {
           res.status(404).json({ error: 'International supplier not found.' });
           return;
         }
+        await persistSupplierStateToPostgres(updated);
         await repo.appendAuditLog(
           req.auth!.email,
           'UPDATE_INTL_SUPPLIER',
@@ -3007,6 +3064,40 @@ export async function createMarketHubApp(options: {
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update supplier.' });
       }
+    }),
+  );
+
+  app.post(
+    '/api/admin/imports/demo/toggle',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to toggle the DEMO reference catalogue.',
+        });
+        return;
+      }
+      await ensureImportsHydrated();
+      const importsStore = getInternationalImportsStore();
+      const desiredEnabled =
+        typeof req.body?.isEnabled === 'boolean'
+          ? req.body.isEnabled
+          : !(importsStore.getSupplierById('sup-demo-intl')?.isEnabled ?? true);
+      const updated = importsStore.setDemoCatalogEnabled(desiredEnabled);
+      if (!updated) {
+        res.status(404).json({ error: 'DEMO reference supplier not found.' });
+        return;
+      }
+      await persistSupplierStateToPostgres(updated);
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'TOGGLE_DEMO_INTL_CATALOG',
+        'international_supplier',
+        updated.id,
+        `${updated.isEnabled ? 'Enabled' : 'Disabled'} DEMO sample international catalogue.`,
+      );
+      res.json({ supplier: updated, demoEnabled: updated.isEnabled });
     }),
   );
 

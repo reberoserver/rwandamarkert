@@ -61,7 +61,7 @@ export function buildDefaultDiscoveryCategories(): DiscoveryCategoryConfig[] {
   ];
 }
 
-function buildDefaultCategories(): InternationalCategory[] {
+export function buildDefaultCategories(): InternationalCategory[] {
   return [
     {
       id: 'icat-electronics',
@@ -103,10 +103,106 @@ function buildDefaultCategories(): InternationalCategory[] {
       isActive: true,
       displayOrder: 5,
     },
+    {
+      id: 'icat-smartphones',
+      slug: 'smartphones',
+      name: 'Phones & Electronics',
+      aliexpressCategoryId: '509',
+      isActive: true,
+      displayOrder: 6,
+    },
+    {
+      id: 'icat-appliances',
+      slug: 'home-appliances',
+      name: 'Home & Kitchen',
+      aliexpressCategoryId: '15',
+      isActive: true,
+      displayOrder: 7,
+    },
+    {
+      id: 'icat-fashion',
+      slug: 'fashion-clothing',
+      name: 'Fashion & Clothing',
+      aliexpressCategoryId: '3',
+      isActive: true,
+      displayOrder: 8,
+    },
+    {
+      id: 'icat-shoes',
+      slug: 'shoes-accessories',
+      name: 'Shoes & Accessories',
+      aliexpressCategoryId: '322',
+      isActive: true,
+      displayOrder: 9,
+    },
+    {
+      id: 'icat-beauty',
+      slug: 'beauty-personal-care',
+      name: 'Beauty & Personal Care',
+      aliexpressCategoryId: '66',
+      isActive: true,
+      displayOrder: 10,
+    },
+    {
+      id: 'icat-baby',
+      slug: 'baby-childrens-products',
+      name: "Baby & Children's Products",
+      aliexpressCategoryId: '1501',
+      isActive: true,
+      displayOrder: 11,
+    },
+    {
+      id: 'icat-sports',
+      slug: 'sports-outdoor',
+      name: 'Sports & Outdoor',
+      aliexpressCategoryId: '18',
+      isActive: true,
+      displayOrder: 12,
+    },
+    {
+      id: 'icat-automotive',
+      slug: 'automotive-accessories',
+      name: 'Automotive Accessories',
+      aliexpressCategoryId: '34',
+      isActive: true,
+      displayOrder: 13,
+    },
+    {
+      id: 'icat-tools',
+      slug: 'tools-hardware',
+      name: 'Tools & Hardware',
+      aliexpressCategoryId: '1420',
+      isActive: true,
+      displayOrder: 14,
+    },
+    {
+      id: 'icat-toys',
+      slug: 'toys-hobbies',
+      name: 'Toys & Hobbies',
+      aliexpressCategoryId: '26',
+      isActive: true,
+      displayOrder: 15,
+    },
+    {
+      id: 'icat-office',
+      slug: 'office-supplies',
+      name: 'Office Supplies',
+      aliexpressCategoryId: '21',
+      isActive: true,
+      displayOrder: 16,
+    },
+    {
+      id: 'icat-pets',
+      slug: 'pet-supplies',
+      name: 'Pet Supplies',
+      aliexpressCategoryId: '200003498',
+      isActive: true,
+      displayOrder: 17,
+    },
   ];
 }
 
-function buildDefaultCountryConfigs(now: string): InternationalCountryImportConfig[] {
+export function buildDefaultCountryConfigs(now: string): InternationalCountryImportConfig[] {
   return [
     {
       countryCode: 'RW',
@@ -195,7 +291,7 @@ function buildDefaultCountryConfigs(now: string): InternationalCountryImportConf
   ];
 }
 
-function buildDefaultSuppliers(now: string): InternationalSupplier[] {
+export function buildDefaultSuppliers(now: string): InternationalSupplier[] {
   const aeCreds = inspectSupplierCredentials(
     'ALIEXPRESS_APP_KEY',
     'ALIEXPRESS_APP_SECRET',
@@ -299,7 +395,7 @@ function buildDefaultSuppliers(now: string): InternationalSupplier[] {
         shippingFieldsAvailable: ['destinationCountry', 'shippingVerified', 'freeShippingEligible', 'freeShippingCondition', 'estimatedDeliveryDays'],
         authorizationRequirements: 'DEMO preview only — disable in Admin once live AliExpress Affiliate API credentials are active.',
       },
-      productCount: 8,
+      productCount: 22,
       lastSyncAt: now,
       lastSuccessAt: now,
       lastError: null,
@@ -307,11 +403,162 @@ function buildDefaultSuppliers(now: string): InternationalSupplier[] {
   ];
 }
 
+function computeDemoPricingFromDisplay(displayedUsd: number) {
+  const displayedPrice = Number(displayedUsd.toFixed(2));
+  const supplierPrice = Number((displayedPrice / 1.15).toFixed(2));
+  const markupAmount = Number((displayedPrice - supplierPrice).toFixed(2));
+  return {
+    supplierPrice,
+    supplierCurrency: 'USD' as const,
+    markupPercent: 15,
+    markupAmount,
+    displayedPrice,
+    originalPrice: displayedPrice,
+    originalCurrency: 'USD' as const,
+  };
+}
+
+function buildExtraDemoProduct(input: {
+  id: string;
+  externalProductId: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+  categoryId: string;
+  categorySlug: string;
+  categoryName: string;
+  supplierPriceUsd: number;
+  rwFree: boolean;
+  rwShippingCostUsd?: number;
+  rwMinOrderUsd?: number | null;
+  rwCarrier: string;
+  rwDays: [number, number];
+  rwVerified?: boolean;
+  availability?: 'in_stock' | 'low_stock';
+  rating?: number;
+  orderVolume?: number;
+  availableSizes?: string[];
+  availableColors?: string[];
+  now: string;
+}): InternationalImportProduct {
+  const supplierPrice = Number(input.supplierPriceUsd.toFixed(2));
+  const displayedPrice = Number((supplierPrice * 1.15).toFixed(2));
+  const markupAmount = Number((displayedPrice - supplierPrice).toFixed(2));
+  const rwVerified = input.rwVerified ?? true;
+  const rwCost = !rwVerified ? null : input.rwFree ? 0 : (input.rwShippingCostUsd ?? 8.5);
+  const keCost = input.rwFree ? 0 : Number(((input.rwShippingCostUsd ?? 8.5) * 0.85).toFixed(2));
+
+  return {
+    id: input.id,
+    externalProductId: input.externalProductId,
+    supplierId: 'sup-demo-intl',
+    supplierName: 'DEMO: Reference International Supplier (Sample Data)',
+    isDemo: true,
+    isSweepImported: false,
+    isPublished: true,
+    title: input.title,
+    description: input.description,
+    imageUrl: input.imageUrl,
+    categoryId: input.categoryId,
+    categorySlug: input.categorySlug,
+    categoryName: input.categoryName,
+    originalPrice: displayedPrice,
+    originalCurrency: 'USD',
+    supplierPrice,
+    supplierCurrency: 'USD',
+    markupPercent: 15,
+    markupAmount,
+    displayedPrice,
+    rwandaShippingStatus: !rwVerified
+      ? 'SHIPPING_UNVERIFIED'
+      : input.rwFree
+        ? 'FREE_TO_RWANDA'
+        : 'PAID_SHIPPING',
+    sellerName: 'DEMO Global Reference Hub',
+    sellerRating: input.rating ?? 4.7,
+    availableSizes: input.availableSizes,
+    availableColors: input.availableColors,
+    productUrl: `https://www.aliexpress.com/?demo=${encodeURIComponent(input.id)}`,
+    affiliateUrl: `https://portals.aliexpress.com/?demo=${encodeURIComponent(input.id)}`,
+    availability: input.availability ?? 'in_stock',
+    rating: input.rating ?? 4.7,
+    orderVolume: input.orderVolume ?? 640,
+    lastVerifiedAt: input.now,
+    shippingOptions: {
+      RW: {
+        destinationCountry: 'RW',
+        shipsToDestination: true,
+        shippingVerified: rwVerified,
+        shippingCost: rwCost,
+        shippingCurrency: 'USD',
+        freeShippingEligible: Boolean(rwVerified && input.rwFree && rwCost === 0),
+        freeShippingCondition:
+          rwVerified && input.rwFree
+            ? input.rwMinOrderUsd
+              ? `Verified free shipping on orders over $${input.rwMinOrderUsd}`
+              : 'Verified free shipping to Rwanda'
+            : null,
+        freeShippingMinOrderUsd: input.rwMinOrderUsd ?? null,
+        estimatedDeliveryMinDays: rwVerified ? input.rwDays[0] : null,
+        estimatedDeliveryMaxDays: rwVerified ? input.rwDays[1] : null,
+        carrierOrMethod: input.rwCarrier,
+        isFastDelivery: rwVerified && input.rwDays[1] <= 12,
+        lastVerifiedAt: input.now,
+      },
+      KE: {
+        destinationCountry: 'KE',
+        shipsToDestination: true,
+        shippingVerified: true,
+        shippingCost: keCost,
+        shippingCurrency: 'USD',
+        freeShippingEligible: input.rwFree,
+        freeShippingCondition: input.rwFree ? 'Verified free shipping to Kenya' : null,
+        freeShippingMinOrderUsd: input.rwMinOrderUsd ?? null,
+        estimatedDeliveryMinDays: Math.max(5, input.rwDays[0] - 2),
+        estimatedDeliveryMaxDays: Math.max(9, input.rwDays[1] - 2),
+        carrierOrMethod: input.rwCarrier,
+        isFastDelivery: input.rwDays[1] <= 12,
+        lastVerifiedAt: input.now,
+      },
+      UG: {
+        destinationCountry: 'UG',
+        shipsToDestination: true,
+        shippingVerified: true,
+        shippingCost: input.rwFree ? 0 : Number(((input.rwShippingCostUsd ?? 8.5) + 1.5).toFixed(2)),
+        shippingCurrency: 'USD',
+        freeShippingEligible: input.rwFree,
+        freeShippingCondition: input.rwFree ? 'Verified free shipping on orders over $35' : null,
+        freeShippingMinOrderUsd: input.rwFree ? 35 : null,
+        estimatedDeliveryMinDays: input.rwDays[0] + 1,
+        estimatedDeliveryMaxDays: input.rwDays[1] + 2,
+        carrierOrMethod: 'Standard Tracked Air',
+        isFastDelivery: false,
+        lastVerifiedAt: input.now,
+      },
+      TZ: {
+        destinationCountry: 'TZ',
+        shipsToDestination: true,
+        shippingVerified: true,
+        shippingCost: input.rwFree ? 0 : Number(((input.rwShippingCostUsd ?? 8.5) + 1.0).toFixed(2)),
+        shippingCurrency: 'USD',
+        freeShippingEligible: input.rwFree,
+        freeShippingCondition: input.rwFree ? 'Verified free shipping to Tanzania' : null,
+        freeShippingMinOrderUsd: null,
+        estimatedDeliveryMinDays: input.rwDays[0] + 1,
+        estimatedDeliveryMaxDays: input.rwDays[1] + 2,
+        carrierOrMethod: 'Standard Tracked Air',
+        isFastDelivery: false,
+        lastVerifiedAt: input.now,
+      },
+    },
+  };
+}
+
 /**
  * Explicitly marked DEMO reference international products with realistic asymmetric
  * East African destination shipping coverage. Never claims to be live AliExpress pricing.
  */
-function buildDemoInternationalProducts(now: string): InternationalImportProduct[] {
+export function buildDemoInternationalProducts(now: string): InternationalImportProduct[] {
   return [
     {
       id: 'intl-demo-gan-140w',
@@ -326,10 +573,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-electronics',
       categorySlug: 'power-and-charging',
       categoryName: 'Power & GaN Charging',
-      originalPrice: 54.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(54.0),
+      rwandaShippingStatus: 'FREE_TO_RWANDA',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.8,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-gan-140w',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-gan-140w',
       availability: 'in_stock',
       rating: 4.8,
       orderVolume: 1420,
@@ -440,10 +689,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-wearables',
       categorySlug: 'smart-wearables',
       categoryName: 'Smartwatches & Wearables',
-      originalPrice: 129.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(129.0),
+      rwandaShippingStatus: 'FREE_TO_RWANDA',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.7,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-smartwatch-ti',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-smartwatch-ti',
       availability: 'in_stock',
       rating: 4.7,
       orderVolume: 860,
@@ -525,10 +776,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-audio-video',
       categorySlug: 'audio-and-projection',
       categoryName: 'Audio & Portable Projection',
-      originalPrice: 168.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(168.0),
+      rwandaShippingStatus: 'PAID_SHIPPING',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.6,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-projector-hd',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-projector-hd',
       availability: 'in_stock',
       rating: 4.6,
       orderVolume: 510,
@@ -625,10 +878,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-audio-video',
       categorySlug: 'audio-and-projection',
       categoryName: 'Audio & Portable Projection',
-      originalPrice: 89.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(89.0),
+      rwandaShippingStatus: 'FREE_TO_RWANDA',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.9,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-anc-headphones',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-anc-headphones',
       availability: 'in_stock',
       rating: 4.9,
       orderVolume: 2340,
@@ -740,10 +995,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-solar',
       categorySlug: 'solar-and-backup-power',
       categoryName: 'Solar & Backup Power',
-      originalPrice: 285.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(285.0),
+      rwandaShippingStatus: 'PAID_SHIPPING',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.7,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-solar-mppt',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-solar-mppt',
       availability: 'in_stock',
       rating: 4.7,
       orderVolume: 390,
@@ -825,10 +1082,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-computing',
       categorySlug: 'computing-peripherals',
       categoryName: 'Computing & Workstations',
-      originalPrice: 38.5,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(38.5),
+      rwandaShippingStatus: 'FREE_TO_RWANDA',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.8,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-usbc-dock',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-usbc-dock',
       availability: 'in_stock',
       rating: 4.8,
       orderVolume: 3120,
@@ -940,10 +1199,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-electronics',
       categorySlug: 'power-and-charging',
       categoryName: 'Power & GaN Charging',
-      originalPrice: 67.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(67.0),
+      rwandaShippingStatus: 'FREE_TO_RWANDA',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.6,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-phone-gimbal',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-phone-gimbal',
       availability: 'in_stock',
       rating: 4.6,
       orderVolume: 940,
@@ -1025,10 +1286,12 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
       categoryId: 'icat-solar',
       categorySlug: 'solar-and-backup-power',
       categoryName: 'Solar & Backup Power',
-      originalPrice: 219.0,
-      originalCurrency: 'USD',
-      productUrl: 'https://www.aliexpress.com/',
-      affiliateUrl: 'https://portals.aliexpress.com/',
+      ...computeDemoPricingFromDisplay(219.0),
+      rwandaShippingStatus: 'SHIPPING_UNAVAILABLE',
+      sellerName: 'DEMO Global Reference Hub',
+      sellerRating: 4.8,
+      productUrl: 'https://www.aliexpress.com/?demo=intl-demo-lifepo4-pack',
+      affiliateUrl: 'https://portals.aliexpress.com/?demo=intl-demo-lifepo4-pack',
       availability: 'low_stock',
       rating: 4.8,
       orderVolume: 430,
@@ -1097,14 +1360,254 @@ function buildDemoInternationalProducts(now: string): InternationalImportProduct
         },
       },
     },
+    // 14 additional multi-category DEMO products (all deliverable to Rwanda, realistic mix of Free & Paid shipping)
+    buildExtraDemoProduct({
+      id: 'intl-demo-phone-rugged-5g',
+      externalProductId: 'DEMO-INTL-PHONE5G',
+      title: 'DEMO 6.7" AMOLED 5G Smartphone (8GB/256GB, Dual SIM, 50MP OIS)',
+      description: 'DEMO sample listing — Unlocked global 5G dual-SIM smartphone with 120Hz AMOLED screen and 5000mAh fast charge.',
+      imageUrl: '/src/assets/images/prod_samsung_s24_1797525952153.jpg',
+      categoryId: 'icat-smartphones',
+      categorySlug: 'smartphones',
+      categoryName: 'Phones & Electronics',
+      supplierPriceUsd: 240,
+      rwFree: true,
+      rwCarrier: 'Priority Tracked Air Standard',
+      rwDays: [9, 14],
+      orderVolume: 1850,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-espresso-grinder',
+      externalProductId: 'DEMO-INTL-COFFEE2',
+      title: 'DEMO Stainless Conical Burr Electric Coffee Grinder & Digital Scale Set',
+      description: 'DEMO sample listing — 38-step precision conical burr coffee grinder ideal for Rwanda single-origin espresso and pour-over.',
+      imageUrl: '/src/assets/images/prod_rwanda_coffee_1797525950069.jpg',
+      categoryId: 'icat-appliances',
+      categorySlug: 'home-appliances',
+      categoryName: 'Home & Kitchen',
+      supplierPriceUsd: 58,
+      rwFree: true,
+      rwCarrier: 'Standard Tracked Air Parcel',
+      rwDays: [10, 16],
+      orderVolume: 920,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-airfryer-5l',
+      externalProductId: 'DEMO-INTL-AIRFRY5',
+      title: 'DEMO 5.5L Digital Oil-Free Smart Air Fryer (220V EU Plug, Stainless Basket)',
+      description: 'DEMO sample listing — Touch-control 1500W digital air fryer with viewing window and non-stick dishwasher-safe basket.',
+      imageUrl: '/src/assets/images/hero_kigali_commerce_1797525952109.jpg',
+      categoryId: 'icat-appliances',
+      categorySlug: 'home-appliances',
+      categoryName: 'Home & Kitchen',
+      supplierPriceUsd: 68,
+      rwFree: false,
+      rwShippingCostUsd: 14.5,
+      rwCarrier: 'EAC Air/Road Parcel Line',
+      rwDays: [11, 18],
+      orderVolume: 710,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-waterproof-jacket',
+      externalProductId: 'DEMO-INTL-JACKET3',
+      title: 'DEMO Lightweight Breathable Rain Shell Jacket (Windproof, Unisex S–XXL)',
+      description: 'DEMO sample listing — Packable seam-sealed waterproof commuter shell built for Kigali highland rainy seasons.',
+      imageUrl: '/src/assets/images/imports_hero_logistics_1797531193716.jpg',
+      categoryId: 'icat-fashion',
+      categorySlug: 'fashion-clothing',
+      categoryName: 'Fashion & Clothing',
+      supplierPriceUsd: 28,
+      rwFree: true,
+      rwCarrier: 'AliExpress Standard Air',
+      rwDays: [10, 15],
+      availableSizes: ['S', 'M', 'L', 'XL', 'XXL'],
+      availableColors: ['Forest Navy', 'Charcoal', 'Olive'],
+      orderVolume: 2150,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-trail-sneakers',
+      externalProductId: 'DEMO-INTL-SHOES42',
+      title: 'DEMO All-Terrain Breathable Trail Running Sneakers (EU 39–45, Anti-Slip Sole)',
+      description: 'DEMO sample listing — Cushioned EVA midsole outdoor running shoes with reinforced toe cap and grip outsole.',
+      imageUrl: '/src/assets/images/hero_ea_tech_deals_1797535522490.jpg',
+      categoryId: 'icat-shoes',
+      categorySlug: 'shoes-accessories',
+      categoryName: 'Shoes & Accessories',
+      supplierPriceUsd: 34,
+      rwFree: true,
+      rwCarrier: 'Standard Tracked Small Packet',
+      rwDays: [11, 16],
+      availableSizes: ['39', '40', '41', '42', '43', '44', '45'],
+      availableColors: ['Black/Orange', 'Slate Grey'],
+      orderVolume: 1640,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-ionic-hairdryer',
+      externalProductId: 'DEMO-INTL-BEAUTY1',
+      title: 'DEMO High-Speed Brushless Ionic Hair Dryer (110,000 RPM, Low Noise 220V)',
+      description: 'DEMO sample listing — Compact magnetic-nozzle ionic blow dryer with smart heat control protecting hair health.',
+      imageUrl: '/src/assets/images/hero_kigali_commerce_1797525952109.jpg',
+      categoryId: 'icat-beauty',
+      categorySlug: 'beauty-personal-care',
+      categoryName: 'Beauty & Personal Care',
+      supplierPriceUsd: 42,
+      rwFree: true,
+      rwCarrier: 'Direct Air Express Standard',
+      rwDays: [8, 12],
+      orderVolume: 1380,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-baby-monitor-hd',
+      externalProductId: 'DEMO-INTL-BABYCAM',
+      title: 'DEMO 2K Pan-Tilt Wi-Fi Baby Monitor Camera with Night Vision & Two-Way Audio',
+      description: 'DEMO sample listing — Cry-detection nursery camera with temperature sensor, lullabies, and encrypted app stream.',
+      imageUrl: '/src/assets/images/import_mini_projector_1797531195828.jpg',
+      categoryId: 'icat-baby',
+      categorySlug: 'baby-childrens-products',
+      categoryName: "Baby & Children's Products",
+      supplierPriceUsd: 36,
+      rwFree: true,
+      rwCarrier: 'Standard Tracked Air',
+      rwDays: [9, 14],
+      orderVolume: 1120,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-solar-headlamp',
+      externalProductId: 'DEMO-INTL-SPORTL',
+      title: 'DEMO Rechargeable Waterproof LED Cycling & Hiking Headlamp (1200 Lumens, USB-C)',
+      description: 'DEMO sample listing — IPX6 weatherproof aluminum bike headlight and hiking lamp with battery power bank output.',
+      imageUrl: '/src/assets/images/hero_solar_home_hub_1797535523640.jpg',
+      categoryId: 'icat-sports',
+      categorySlug: 'sports-outdoor',
+      categoryName: 'Sports & Outdoor',
+      supplierPriceUsd: 22,
+      rwFree: true,
+      rwCarrier: 'Standard Air Small Packet',
+      rwDays: [10, 15],
+      orderVolume: 2740,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-car-tire-inflator',
+      externalProductId: 'DEMO-INTL-AUTOPUMP',
+      title: 'DEMO Cordless 150 PSI Digital Car Tire Inflator & Jump Starter (12V)',
+      description: 'DEMO sample listing — Portable auto-shutoff air compressor with LED emergency beacon and USB-C power bank.',
+      imageUrl: '/src/assets/images/import_gan_charger_1797531194633.jpg',
+      categoryId: 'icat-automotive',
+      categorySlug: 'automotive-accessories',
+      categoryName: 'Automotive Accessories',
+      supplierPriceUsd: 44,
+      rwFree: false,
+      rwShippingCostUsd: 6.5,
+      rwCarrier: 'Registered Air Courier',
+      rwDays: [10, 15],
+      orderVolume: 1590,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-cordless-drill',
+      externalProductId: 'DEMO-INTL-TOOL21V',
+      title: 'DEMO 21V Brushless Cordless Drill Driver Kit (2 Batteries, 32-Piece Bits)',
+      description: 'DEMO sample listing — Heavy-duty brushless hammer drill with dual 2.0Ah packs and hard workshop carry case.',
+      imageUrl: '/src/assets/images/hero_solar_home_hub_1797535523640.jpg',
+      categoryId: 'icat-tools',
+      categorySlug: 'tools-hardware',
+      categoryName: 'Tools & Hardware',
+      supplierPriceUsd: 62,
+      rwFree: false,
+      rwShippingCostUsd: 12.0,
+      rwCarrier: 'Tool Cargo Air Corridor',
+      rwDays: [12, 19],
+      orderVolume: 830,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-stem-robotics-kit',
+      externalProductId: 'DEMO-INTL-STEMTOY',
+      title: 'DEMO Solar & Mechanical STEM 12-in-1 Robotics Building Kit (Ages 8+)',
+      description: 'DEMO sample listing — Educational engineering assembly kit powered by miniature solar panel for young builders.',
+      imageUrl: '/src/assets/images/hero_ea_tech_deals_1797535522490.jpg',
+      categoryId: 'icat-toys',
+      categorySlug: 'toys-hobbies',
+      categoryName: 'Toys & Hobbies',
+      supplierPriceUsd: 24,
+      rwFree: true,
+      rwCarrier: 'Standard Air Small Packet',
+      rwDays: [10, 15],
+      orderVolume: 1470,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-thermal-label-printer',
+      externalProductId: 'DEMO-INTL-OFFICEPR',
+      title: 'DEMO Bluetooth Thermal Shipping & Barcode Label Printer (108mm, USB/Mobile)',
+      description: 'DEMO sample listing — Inkless high-speed thermal label printer for e-commerce warehouses and retail POS.',
+      imageUrl: '/src/assets/images/prod_macbook_pro_1797525953140.jpg',
+      categoryId: 'icat-office',
+      categorySlug: 'office-supplies',
+      categoryName: 'Office Supplies',
+      supplierPriceUsd: 49,
+      rwFree: true,
+      rwCarrier: 'Direct Air Express Standard',
+      rwDays: [8, 12],
+      orderVolume: 1210,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-smart-pet-feeder',
+      externalProductId: 'DEMO-INTL-PET4L',
+      title: 'DEMO 4L Wi-Fi Automatic Pet Feeder with Dual Power Supply & Portion Timer',
+      description: 'DEMO sample listing — Stainless bowl programmable pet food dispenser with backup battery compartment.',
+      imageUrl: '/src/assets/images/imports_hero_logistics_1797531193716.jpg',
+      categoryId: 'icat-pets',
+      categorySlug: 'pet-supplies',
+      categoryName: 'Pet Supplies',
+      supplierPriceUsd: 46,
+      rwFree: true,
+      rwCarrier: 'Standard Tracked Air',
+      rwDays: [10, 16],
+      orderVolume: 680,
+      now,
+    }),
+    buildExtraDemoProduct({
+      id: 'intl-demo-nvme-enclosure',
+      externalProductId: 'DEMO-INTL-NVME10G',
+      title: 'DEMO 10Gbps Tool-Free USB-C M.2 NVMe & SATA SSD Aluminum Enclosure',
+      description: 'DEMO sample listing — High-speed portable SSD enclosure with thermal pad and USB-C to C/A braided cable.',
+      imageUrl: '/src/assets/images/import_gan_charger_1797531194633.jpg',
+      categoryId: 'icat-computing',
+      categorySlug: 'computing-peripherals',
+      categoryName: 'Computing & Workstations',
+      supplierPriceUsd: 19,
+      rwFree: true,
+      rwCarrier: 'AliExpress Choice Air',
+      rwDays: [7, 11],
+      orderVolume: 4280,
+      now,
+    }),
   ];
+}
+
+function isRunningInTestRunner(): boolean {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    process.execArgv.some((arg) => arg.includes('--test')) ||
+    process.argv.some((arg) => arg.includes('--test') || /\.test\.(?:ts|tsx|js|mjs)$/.test(arg))
+  );
 }
 
 export class InternationalImportsStore {
   private state: InternationalImportsSnapshot;
   private filePath: string | null;
 
-  constructor(persistToDisk = process.env.NODE_ENV !== 'test') {
+  constructor(persistToDisk = !isRunningInTestRunner()) {
     this.filePath = persistToDisk
       ? path.resolve(process.cwd(), 'data', 'markethub-imports.json')
       : null;
@@ -1158,14 +1661,33 @@ export class InternationalImportsStore {
           ...defaultCats.filter((c) => !existingSlugs.has(c.slug)),
         ].sort((a, b) => a.sortOrder - b.sortOrder);
 
+        // Merge expanded international categories without losing any admin-created categories
+        const loadedIntlCats = Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : fresh.categories;
+        const existingIntlCatIds = new Set(loadedIntlCats.map((c) => c.id));
+        const mergedIntlCategories = [
+          ...loadedIntlCats,
+          ...fresh.categories.filter((c) => !existingIntlCatIds.has(c.id)),
+        ].sort((a, b) => a.displayOrder - b.displayOrder);
+
+        // Upgrade stale DEMO products (keeping admin toggle on sup-demo-intl and ALL non-demo products intact)
+        const parsedProducts = Array.isArray(parsed.products) ? parsed.products : [];
+        const nonDemoProducts = parsedProducts.filter((p) => !p.isDemo && p.supplierId !== 'sup-demo-intl');
+        const parsedDemoProducts = parsedProducts.filter((p) => p.isDemo || p.supplierId === 'sup-demo-intl');
+        const hasUpgradedDemo =
+          parsedDemoProducts.length >= fresh.products.length &&
+          parsedDemoProducts.every((p) => p.productUrl && p.productUrl !== 'https://www.aliexpress.com/');
+        const mergedProducts = hasUpgradedDemo
+          ? [...nonDemoProducts, ...parsedDemoProducts]
+          : [...nonDemoProducts, ...fresh.products];
+
         return {
           suppliers: Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0 ? parsed.suppliers : fresh.suppliers,
-          categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : fresh.categories,
+          categories: mergedIntlCategories,
           countryConfigs:
             Array.isArray(parsed.countryConfigs) && parsed.countryConfigs.length > 0
               ? parsed.countryConfigs
               : fresh.countryConfigs,
-          products: Array.isArray(parsed.products) ? parsed.products : fresh.products,
+          products: mergedProducts,
           syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : fresh.syncLogs,
           sweepConfig: parsed.sweepConfig
             ? { ...fresh.sweepConfig, ...parsed.sweepConfig }
@@ -2024,7 +2546,13 @@ export class InternationalImportsStore {
     return false;
   }
 
+  setDemoCatalogEnabled(enabled: boolean): InternationalSupplier | null {
+    return this.updateSupplier('sup-demo-intl', { isEnabled: enabled });
+  }
+
   hydrateFromPostgresSnapshot(snapshot: {
+    suppliers?: Array<{ externalId: string; isEnabled: boolean; status?: InternationalSupplier['status']; statusNote?: string; lastError?: string | null }>;
+    demoProducts?: InternationalImportProduct[];
     sweepConfig?: SweepConfig;
     discoveryCategories?: DiscoveryCategoryConfig[];
     discoveryRuns?: DiscoveryRunRecord[];
@@ -2034,6 +2562,24 @@ export class InternationalImportsStore {
     sweepAlerts?: SweepMonitorAlert[];
     countryConfigs?: InternationalCountryImportConfig[];
   }): void {
+    if (snapshot.suppliers && snapshot.suppliers.length > 0) {
+      const byExt = new Map(snapshot.suppliers.map((s) => [s.externalId, s]));
+      this.state.suppliers = this.state.suppliers.map((sup) => {
+        const pgSup = byExt.get(sup.id);
+        if (!pgSup) return sup;
+        return {
+          ...sup,
+          isEnabled: pgSup.isEnabled,
+          status: pgSup.status ?? sup.status,
+          statusNote: pgSup.statusNote ?? sup.statusNote,
+          lastError: pgSup.lastError !== undefined ? pgSup.lastError : sup.lastError,
+        };
+      });
+    }
+    if (snapshot.demoProducts && snapshot.demoProducts.length > 0) {
+      const nonDemo = this.state.products.filter((p) => !p.isDemo && p.supplierId !== 'sup-demo-intl');
+      this.state.products = [...nonDemo, ...snapshot.demoProducts];
+    }
     if (snapshot.sweepConfig) {
       this.state.sweepConfig = { ...this.state.sweepConfig, ...snapshot.sweepConfig };
     }

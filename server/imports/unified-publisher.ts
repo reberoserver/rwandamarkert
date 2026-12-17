@@ -76,12 +76,22 @@ function toProductVariants(item: SweepImportedProduct): ProductVariantOption[] {
 }
 
 const CATEGORY_EQUIVALENT_GROUPS: string[][] = [
-  ['cat-smartphones', 'smartphones', 'icat-electronics', 'power-and-charging', 'electronics', 'icat-wearables', 'smart-wearables'],
+  ['cat-smartphones', 'smartphones', 'icat-smartphones', 'icat-electronics', 'power-and-charging', 'electronics', 'icat-wearables', 'smart-wearables'],
   ['cat-laptops', 'laptops', 'icat-computing', 'computing-peripherals'],
   ['cat-audio', 'audio', 'icat-audio-video', 'audio-and-projection'],
   ['cat-energy', 'solar-energy', 'cat-solar', 'icat-solar', 'solar-and-backup-power'],
   ['cat-coffee', 'rwanda-origin', 'cat-agro'],
-  ['cat-appliances', 'home-appliances'],
+  ['cat-appliances', 'home-appliances', 'icat-appliances'],
+  ['cat-fashion', 'fashion-clothing', 'icat-fashion'],
+  ['cat-shoes', 'shoes-accessories', 'icat-shoes'],
+  ['cat-beauty', 'beauty-personal-care', 'icat-beauty'],
+  ['cat-baby', 'baby-childrens-products', 'icat-baby'],
+  ['cat-sports', 'sports-outdoor', 'icat-sports'],
+  ['cat-automotive', 'automotive-accessories', 'icat-automotive'],
+  ['cat-tools', 'tools-hardware', 'icat-tools'],
+  ['cat-toys', 'toys-hobbies', 'icat-toys'],
+  ['cat-office', 'office-supplies', 'icat-office'],
+  ['cat-pets', 'pet-supplies', 'icat-pets'],
 ];
 
 export function getEquivalentCategoryTokens(token: string): string[] {

@@ -43,6 +43,7 @@ interface HomePageViewProps {
   compareIds: string[];
   recentlyViewedIds: string[];
   loading: boolean;
+  catalogVersion?: number;
   isAuthenticated: boolean;
   onSelectProduct: (productId: string) => void;
   onToggleFavorite: (productId: string) => void;
@@ -133,6 +134,7 @@ export function HomePageView({
   compareIds,
   recentlyViewedIds,
   loading,
+  catalogVersion = 0,
   isAuthenticated,
   onSelectProduct,
   onToggleFavorite,
@@ -159,7 +161,10 @@ export function HomePageView({
     const dest = selectedCountry || 'RW';
     setIntlLoading(true);
 
-    fetch(`/api/imports/products?country=${encodeURIComponent(dest)}&currency=${encodeURIComponent(selectedCurrency)}&sort=best_value`)
+    fetch(
+      `/api/imports/products?country=${encodeURIComponent(dest)}&currency=${encodeURIComponent(selectedCurrency)}&sort=best_value`,
+      { cache: 'no-store' },
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (active && json?.items) {
@@ -175,7 +180,7 @@ export function HomePageView({
       country: selectedCountry || 'ALL',
       currency: selectedCurrency,
     });
-    fetch(`/api/intelligence/dashboard?${intelParams.toString()}`)
+    fetch(`/api/intelligence/dashboard?${intelParams.toString()}`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (active && json?.popularByCountry) {
@@ -187,7 +192,7 @@ export function HomePageView({
     return () => {
       active = false;
     };
-  }, [selectedCountry, selectedCurrency]);
+  }, [selectedCountry, selectedCurrency, catalogVersion]);
 
   const campaigns: HeroCampaign[] = useMemo(
     () => [

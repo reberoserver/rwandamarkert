@@ -105,6 +105,7 @@ export default function App() {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogVersion, setCatalogVersion] = useState(0);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
 
   // Auth state (Bearer token held strictly in memory, never in localStorage)
@@ -573,6 +574,7 @@ export default function App() {
             compareIds={compareIds}
             recentlyViewedIds={recentlyViewedIds}
             loading={catalogLoading}
+            catalogVersion={catalogVersion}
             isAuthenticated={Boolean(authToken)}
             onSelectProduct={openProduct}
             onToggleFavorite={toggleFavorite}
@@ -631,6 +633,7 @@ export default function App() {
             displayCurrency={selectedCurrency}
             currencies={currencies}
             language={language}
+            catalogVersion={catalogVersion}
             onCurrencyChange={setSelectedCurrency}
           />
         ) : nav === 'compare' ? (
@@ -759,6 +762,7 @@ export default function App() {
                 onRefreshData={async () => {
                   await loadBootstrap();
                   await loadCatalog();
+                  setCatalogVersion((v) => v + 1);
                   if (authToken) await loadUserProfile(authToken);
                 }}
               />
@@ -773,6 +777,7 @@ export default function App() {
                 onBootstrapRefresh={async () => {
                   await loadBootstrap();
                   await loadCatalog();
+                  setCatalogVersion((v) => v + 1);
                 }}
               />
             )}

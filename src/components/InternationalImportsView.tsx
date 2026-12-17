@@ -13,6 +13,7 @@ import type {
   CurrencyCode,
   CurrencyInfo,
   EastAfricaImportCountry,
+  InternationalCatalogEmptyDiagnostics,
   InternationalCatalogItem,
   InternationalCategory,
   InternationalCountryImportConfig,
@@ -41,10 +42,12 @@ interface InternationalImportsViewProps {
   displayCurrency: CurrencyCode;
   currencies: CurrencyInfo[];
   language?: StorefrontLanguage;
+  catalogVersion?: number;
   onCurrencyChange: (currency: CurrencyCode) => void;
 }
 
 const VALID_EA_COUNTRIES: EastAfricaImportCountry[] = ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'];
+const PAGE_SIZE = 12;
 
 function toEastAfricaCountry(code: string): EastAfricaImportCountry {
   const upper = code.toUpperCase() as EastAfricaImportCountry;
@@ -56,6 +59,7 @@ export function InternationalImportsView({
   displayCurrency,
   currencies,
   language = 'en',
+  catalogVersion = 0,
   onCurrencyChange,
 }: InternationalImportsViewProps) {
   const vc = getViewsCopy(language);
@@ -72,20 +76,24 @@ export function InternationalImportsView({
   const [liveAliExpressConnected, setLiveAliExpressConnected] = useState(false);
   const [hasSuccessfulDiscoveryRun, setHasSuccessfulDiscoveryRun] = useState(false);
 
-  // Filters & sorting
+  // Filters, sorting & pagination
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedSupplier, setSelectedSupplier] = useState('');
   const [shippingFilter, setShippingFilter] = useState<'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery'>('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock'>('all');
   const [sortBy, setSortBy] = useState<'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price'>('best_value');
+  const [page, setPage] = useState(1);
 
   // Catalogue state
   const [items, setItems] = useState<InternationalCatalogItem[]>([]);
   const [activeCountryConfig, setActiveCountryConfig] = useState<InternationalCountryImportConfig | null>(null);
+  const [totalFiltered, setTotalFiltered] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [totalForDestination, setTotalForDestination] = useState(0);
   const [freeShippingCount, setFreeShippingCount] = useState(0);
   const [fastDeliveryCount, setFastDeliveryCount] = useState(0);
+  const [emptyDiag, setEmptyDiag] = useState<InternationalCatalogEmptyDiagnostics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -97,7 +105,11 @@ export function InternationalImportsView({
   const [failedCardImages, setFailedCardImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    fetch('/api/imports/bootstrap')
+    setPage(1);
+  }, [destinationCountry, shippingFilter, availabilityFilter, sortBy, searchQuery, selectedCategory, selectedSupplier]);
+
+  useEffect(() => {
+    fetch('/api/imports/bootstrap', { cache: 'no-store' })
       .then(async (resp) => {
         const json = await resp.json();
         if (!resp.ok) throw new Error(json.error || 'Failed to load international imports metadata.');
@@ -110,7 +122,7 @@ export function InternationalImportsView({
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'Unable to initialize International Imports.');
       });
-  }, []);
+  }, [catalogVersion]);
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
@@ -122,28 +134,64 @@ export function InternationalImportsView({
         shipping: shippingFilter,
         availability: availabilityFilter,
         sort: sortBy,
+        page: String(page),
+        pageSize: String(PAGE_SIZE),
       });
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       if (selectedCategory) params.set('category', selectedCategory);
       if (selectedSupplier) params.set('supplier', selectedSupplier);
 
-      const resp = await fetch(`/api/imports/products?${params.toString()}`);
+      const resp = await fetch(`/api/imports/products?${params.toString()}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Failed to load international products.');
-      setItems(json.items ?? []);
+      const nextItems = Array.isArray(json.items) ? json.items : [];
+      setItems(nextItems);
       setActiveCountryConfig(json.countryConfig ?? null);
+      setTotalFiltered(Number(json.total ?? nextItems.length));
+      setTotalPages(Math.max(1, Number(json.totalPages ?? 1)));
+      if (json.page && Number(json.page) !== page) {
+        setPage(Number(json.page));
+      }
       setTotalForDestination(Number(json.totalForDestination ?? 0));
       setFreeShippingCount(Number(json.freeShippingCount ?? 0));
       setFastDeliveryCount(Number(json.fastDeliveryCount ?? 0));
       setLiveAliExpressConnected(Boolean(json.liveAliExpressConnected));
       setHasSuccessfulDiscoveryRun(Boolean(json.hasSuccessfulDiscoveryRun));
+      setEmptyDiag(json.emptyStateDiagnostics ?? null);
+
+      const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
+      if (metaEnv?.DEV) {
+        console.debug('[InternationalImports] catalogue loaded', {
+          country: destinationCountry,
+          page: json.page ?? page,
+          total: json.total ?? nextItems.length,
+          rendered: nextItems.length,
+          demoCount: json.demoCount ?? 0,
+          genuineCount: json.genuineCount ?? 0,
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load international products.');
       setItems([]);
+      setTotalFiltered(0);
     } finally {
       setLoading(false);
     }
-  }, [destinationCountry, displayCurrency, shippingFilter, availabilityFilter, sortBy, searchQuery, selectedCategory, selectedSupplier]);
+  }, [
+    destinationCountry,
+    displayCurrency,
+    shippingFilter,
+    availabilityFilter,
+    sortBy,
+    searchQuery,
+    selectedCategory,
+    selectedSupplier,
+    page,
+    catalogVersion,
+  ]);
 
   useEffect(() => {
     loadProducts();
@@ -152,6 +200,7 @@ export function InternationalImportsView({
   function handleDestinationChange(nextCountry: EastAfricaImportCountry) {
     setDestinationCountry(nextCountry);
     setSelectedProductId(null);
+    setPage(1);
     const meta = countries.find((c) => c.countryCode === nextCountry);
     if (meta?.defaultCurrency) {
       onCurrencyChange(meta.defaultCurrency);
@@ -567,17 +616,62 @@ export function InternationalImportsView({
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="border border-slate-200 bg-white rounded-xl p-10 text-center space-y-3">
+        <div className="border border-slate-200 bg-white rounded-xl p-8 sm:p-10 text-center space-y-4">
           <Package className="w-8 h-8 text-slate-400 mx-auto" />
-          <h2 className="text-base font-semibold text-slate-900">
-            {vc.noIntlProductsTitlePrefix} {countryLabel}
-          </h2>
-          <p className="text-xs text-slate-600 max-w-md mx-auto">
-            {vc.noIntlProductsDesc}
-          </p>
+          <div className="space-y-1.5">
+            <h2 className="text-base font-semibold text-slate-900">
+              {vc.noIntlProductsTitlePrefix} {countryLabel}
+            </h2>
+            <p className="text-xs text-slate-600 max-w-lg mx-auto">
+              {vc.noIntlProductsDesc}
+            </p>
+          </div>
+
+          {emptyDiag ? (
+            <div className="max-w-xl mx-auto border border-slate-200 bg-slate-50 rounded-lg p-4 text-left text-xs text-slate-700 space-y-1.5">
+              <p>
+                <strong>AliExpress API Status:</strong>{' '}
+                {emptyDiag.aliExpressConfigured
+                  ? `Configured (engine ${emptyDiag.engineStatus})`
+                  : `Not configured — missing server credentials (${emptyDiag.missingCredentials.join(', ')})`}
+              </p>
+              <p>
+                <strong>Last Discovery Attempt:</strong>{' '}
+                {emptyDiag.lastDiscoveryAttemptAt
+                  ? formatDateShort(emptyDiag.lastDiscoveryAttemptAt, language)
+                  : 'No live discovery run executed yet'}
+              </p>
+              {emptyDiag.lastDiscoveryError ? (
+                <p className="text-amber-800">
+                  <strong>Last Run Status:</strong> {emptyDiag.lastDiscoveryError}
+                </p>
+              ) : null}
+              <p>
+                <strong>Products Awaiting Verification:</strong> {emptyDiag.awaitingVerificationCount} ·{' '}
+                <strong>DEMO Reference Catalogue:</strong> {emptyDiag.demoEnabled ? 'Enabled' : 'Paused in Admin'}
+              </p>
+            </div>
+          ) : null}
+
+          {(searchQuery || selectedCategory || selectedSupplier || shippingFilter !== 'all' || availabilityFilter !== 'all') ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSelectedCategory('');
+                setSelectedSupplier('');
+                setShippingFilter('all');
+                setAvailabilityFilter('all');
+              }}
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+            >
+              {vc.resetFiltersBtn}
+            </button>
+          ) : null}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {items.map((entry) => {
             const { product, shipping, landedCost, supplier } = entry;
             const isCompared = compareIds.includes(product.id);
@@ -749,6 +843,52 @@ export function InternationalImportsView({
               </article>
             );
           })}
+          </div>
+
+          {totalPages > 1 || totalFiltered > items.length ? (
+            <nav
+              aria-label="International Imports Pagination"
+              className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 bg-white rounded-xl px-4 py-3 text-xs"
+            >
+              <span className="text-slate-600 tabular-nums">
+                Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min((page - 1) * PAGE_SIZE + items.length, totalFiltered)} of{' '}
+                {totalFiltered} products for {countryLabel}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    aria-current={pageNum === page ? 'page' : undefined}
+                    onClick={() => setPage(pageNum)}
+                    className={`px-2.5 py-1.5 rounded-lg font-semibold tabular-nums ${
+                      pageNum === page
+                        ? 'bg-slate-900 text-white'
+                        : 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          ) : null}
         </div>
       )}
 

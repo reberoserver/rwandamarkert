@@ -724,8 +724,11 @@ if (isMain) {
       );
     });
 
+    const { seedInternationalTablesInPostgres } = await import('../server/imports/catalog-source.ts');
+    await seedInternationalTablesInPostgres();
+
     await closePool();
-    console.log('[Seed] Multi-country PostgreSQL reference data seeded cleanly.');
+    console.log('[Seed] Multi-country PostgreSQL reference data & international DEMO catalog seeded cleanly.');
   })().catch(async (err) => {
     console.error('[Seed] Failed:', err);
     const { closePool } = await import('../server/db/pool.ts');

@@ -1833,6 +1833,32 @@ export interface ImportVisibilityDiagnosticItem {
   repairable: boolean;
 }
 
+export interface ImportVisibilityPipelineCounts {
+  // Exact 14 production pipeline visibility counts
+  discovered: number;
+  extracted: number;
+  savedToPostgres: number;
+  awaitingValidation: number;
+  rejected: number;
+  verifiedFreeRwanda: number;
+  paidShipping: number;
+  unverifiedShipping: number;
+  approvedForPublication: number;
+  published: number;
+  linkedToCanonicalProducts: number;
+  approvedListings: number;
+  returnedByPublicApi: number;
+  visibleToStorefront: number;
+  // Backwards-compatible summary aliases
+  awaitingApproval: number;
+  visibleInPublicCatalog: number;
+  missingFromPublicCatalog: number;
+  rejectedNotFreeShipping: number;
+  unavailable: number;
+  duplicate: number;
+  failedImports: number;
+}
+
 export interface ImportVisibilityDiagnosticReport {
   checkedAt: string;
   storageMode: 'postgres' | 'dev_preview';
@@ -1840,20 +1866,44 @@ export interface ImportVisibilityDiagnosticReport {
   publishedCount: number;
   visibleInPublicCatalogCount: number;
   missingFromPublicCatalogCount: number;
-  counts: {
-    discovered: number;
-    awaitingApproval: number;
-    published: number;
-    visibleInPublicCatalog: number;
-    missingFromPublicCatalog: number;
-    rejectedNotFreeShipping: number;
-    unverifiedShipping: number;
-    unavailable: number;
-    duplicate: number;
-    failedImports: number;
-  };
+  aliExpressConfigured: boolean;
+  demoEnabled: boolean;
+  demoCount: number;
+  genuineCount: number;
+  lastDiscoveryAttemptAt: string | null;
+  lastDiscoveryError: string | null;
+  lastSuccessfulDiscoveryRun: {
+    id: string;
+    startedAt: string;
+    finishedAt: string | null;
+    discoveredCount: number;
+    publishedCount: number;
+    status: string;
+  } | null;
+  lastSuccessfulPublication: {
+    sweepItemId: string;
+    title: string;
+    publishedAt: string;
+    markethubProductId: string | null;
+    markethubListingId: string | null;
+  } | null;
+  actionableErrors: string[];
+  counts: ImportVisibilityPipelineCounts;
+  countSources: Record<keyof ImportVisibilityPipelineCounts, string>;
   issues: ImportVisibilityDiagnosticItem[];
   items: ImportVisibilityDiagnosticItem[];
+}
+
+export interface InternationalCatalogEmptyDiagnostics {
+  aliExpressConfigured: boolean;
+  missingCredentials: string[];
+  engineStatus: SweepEngineStatus;
+  lastDiscoveryAttemptAt: string | null;
+  lastDiscoveryError: string | null;
+  awaitingVerificationCount: number;
+  demoEnabled: boolean;
+  demoCount: number;
+  genuineCount: number;
 }
 
 export interface ImportVisibilityRepairResult {

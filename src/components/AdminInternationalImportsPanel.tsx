@@ -29,12 +29,14 @@ interface AdminInternationalImportsPanelProps {
   authToken: string;
   onFeedback: (msg: string) => void;
   onError: (msg: string) => void;
+  onRefreshStorefront?: () => Promise<void>;
 }
 
 export function AdminInternationalImportsPanel({
   authToken,
   onFeedback,
   onError,
+  onRefreshStorefront,
 }: AdminInternationalImportsPanelProps) {
   const [data, setData] = useState<AdminImportsOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -93,6 +95,7 @@ export function AdminInternationalImportsPanel({
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Unable to update supplier status.');
       await loadOverview();
+      if (onRefreshStorefront) await onRefreshStorefront();
       onFeedback(`${json.supplier.name} is now ${json.supplier.isEnabled ? 'enabled' : 'disabled'}.`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Failed to toggle supplier.');
@@ -168,6 +171,7 @@ export function AdminInternationalImportsPanel({
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Supplier sync failed.');
       await loadOverview();
+      if (onRefreshStorefront) await onRefreshStorefront();
       if (json.log?.status === 'missing_credentials') {
         onError(json.log.message);
       } else {
@@ -197,6 +201,7 @@ export function AdminInternationalImportsPanel({
       setNewCatName('');
       setNewCatAeId('');
       await loadOverview();
+      if (onRefreshStorefront) await onRefreshStorefront();
       onFeedback(`Added international category "${json.category.name}".`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to add category.');
@@ -213,6 +218,7 @@ export function AdminInternationalImportsPanel({
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Failed to update category.');
       await loadOverview();
+      if (onRefreshStorefront) await onRefreshStorefront();
       onFeedback(`Updated category "${cat.name}" (${json.category.isActive ? 'Active' : 'Hidden'}).`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to update category.');
@@ -264,6 +270,7 @@ export function AdminInternationalImportsPanel({
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Failed to update country status.');
       await loadOverview();
+      if (onRefreshStorefront) await onRefreshStorefront();
       onFeedback(`International imports for ${cfg.countryName} are now ${json.countryConfig.isEnabled ? 'enabled' : 'disabled'}.`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to toggle destination country.');

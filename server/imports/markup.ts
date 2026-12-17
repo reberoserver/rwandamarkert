@@ -192,7 +192,8 @@ export function computeSweepAnalytics(input: {
   missingFromPublicCatalogCount?: number;
 }): SweepAnalyticsSummary {
   const { jobs, items, currencies, discoveryRuns = [] } = input;
-  const activeItems = items.filter((item) => !item.isDuplicate);
+  const genuineItems = items.filter((item) => item.supplierId !== 'sup-demo-intl');
+  const activeItems = genuineItems.filter((item) => !item.isDuplicate);
   const duplicatesDetected =
     items.filter((item) => item.isDuplicate).length +
     jobs.reduce((acc, j) => acc + Math.max(0, j.duplicatesDetected), 0) +

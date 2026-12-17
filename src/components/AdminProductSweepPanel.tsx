@@ -150,6 +150,7 @@ export function AdminProductSweepPanel({
   const [monitoring, setMonitoring] = useState(false);
   const [checkingVisibility, setCheckingVisibility] = useState(false);
   const [repairingLinks, setRepairingLinks] = useState(false);
+  const [togglingDemo, setTogglingDemo] = useState(false);
   const [lastRepairResult, setLastRepairResult] = useState<ImportVisibilityRepairResult | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionItemId, setActionItemId] = useState<string | null>(null);
@@ -393,6 +394,33 @@ export function AdminProductSweepPanel({
       onError(err instanceof Error ? err.message : 'Unable to repair missing catalogue links.');
     } finally {
       setRepairingLinks(false);
+    }
+  }
+
+  async function handleToggleDemoCatalog(nextEnabled: boolean) {
+    setTogglingDemo(true);
+    try {
+      const resp = await fetch('/api/admin/imports/demo/toggle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to update DEMO reference catalog.');
+      onFeedback(
+        nextEnabled
+          ? `DEMO reference catalog enabled (${json.demoCount ?? 22} labelled DEMO items visible in International Imports).`
+          : 'DEMO reference catalog hidden from storefront. Only genuine imported products remain visible.',
+      );
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to toggle DEMO reference catalog.');
+    } finally {
+      setTogglingDemo(false);
     }
   }
 
@@ -863,8 +891,92 @@ export function AdminProductSweepPanel({
           </div>
         ) : null}
 
-        {/* KPI Cards: 10 Visibility & Pipeline Counts */}
-        {analytics ? (
+        {/* Full 14-Count Catalogue Visibility Pipeline Diagnostic */}
+        {diagnostics ? (
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <p className="font-semibold text-[#0f1111]">
+                14-Point Catalogue Visibility Pipeline ({diagnostics.storageMode === 'postgres' ? 'PostgreSQL' : 'Preview Store'})
+              </p>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 tabular-nums">
+                <span>
+                  Genuine: <strong className="text-[#0f1111]">{diagnostics.genuineCount}</strong>
+                </span>
+                <span>
+                  DEMO Reference:{' '}
+                  <strong className={diagnostics.demoEnabled ? 'text-amber-800' : 'text-slate-500'}>
+                    {diagnostics.demoCount} ({diagnostics.demoEnabled ? 'Visible' : 'Hidden'})
+                  </strong>
+                </span>
+                <span>
+                  Last Successful Discovery:{' '}
+                  <strong>
+                    {diagnostics.lastSuccessfulDiscoveryRun
+                      ? `${formatDateShort(diagnostics.lastSuccessfulDiscoveryRun.finishedAt ?? diagnostics.lastSuccessfulDiscoveryRun.startedAt)} (${diagnostics.lastSuccessfulDiscoveryRun.publishedCount} pub)`
+                      : 'None recorded'}
+                  </strong>
+                </span>
+                <span>
+                  Last Successful Publication:{' '}
+                  <strong>
+                    {diagnostics.lastSuccessfulPublication
+                      ? `${formatDateShort(diagnostics.lastSuccessfulPublication.publishedAt)} (${diagnostics.lastSuccessfulPublication.title.slice(0, 28)})`
+                      : 'None recorded'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+              {(
+                [
+                  { key: 'discovered', label: '1. Discovered', tone: 'slate' },
+                  { key: 'extracted', label: '2. Extracted OK', tone: 'slate' },
+                  { key: 'savedToPostgres', label: '3. Saved in DB', tone: 'slate' },
+                  { key: 'awaitingValidation', label: '4. Awaiting Review', tone: 'amber' },
+                  { key: 'rejected', label: '5. Rejected', tone: 'red' },
+                  { key: 'verifiedFreeRwanda', label: '6. Free RW Ship', tone: 'emerald' },
+                  { key: 'paidShipping', label: '7. Paid Shipping', tone: 'slate' },
+                  { key: 'unverifiedShipping', label: '8. Unverified Ship', tone: 'amber' },
+                  { key: 'approvedForPublication', label: '9. Approved', tone: 'emerald' },
+                  { key: 'published', label: '10. Published', tone: 'emerald' },
+                  { key: 'linkedToCanonicalProducts', label: '11. Canonical Linked', tone: 'emerald' },
+                  { key: 'approvedListings', label: '12. Approved Listings', tone: 'emerald' },
+                  { key: 'returnedByPublicApi', label: '13. Public API', tone: 'emerald' },
+                  { key: 'visibleToStorefront', label: '14. Storefront Visible', tone: 'emerald' },
+                ] as Array<{
+                  key: keyof typeof diagnostics.counts;
+                  label: string;
+                  tone: 'slate' | 'amber' | 'red' | 'emerald';
+                }>
+              ).map((metric) => {
+                const val = diagnostics.counts[metric.key];
+                const sourceQuery = diagnostics.countSources?.[metric.key] ?? '';
+                const toneCls =
+                  metric.tone === 'emerald'
+                    ? 'border-emerald-200 bg-emerald-50/40 text-emerald-900'
+                    : metric.tone === 'amber'
+                      ? 'border-amber-200 bg-amber-50/40 text-amber-900'
+                      : metric.tone === 'red'
+                        ? 'border-red-200 bg-red-50/40 text-red-900'
+                        : 'border-slate-200 bg-white text-slate-900';
+                return (
+                  <div
+                    key={metric.key}
+                    title={sourceQuery}
+                    className={`border rounded-lg p-2.5 flex flex-col justify-between gap-1 ${toneCls}`}
+                  >
+                    <p className="text-[11px] font-medium leading-tight">{metric.label}</p>
+                    <p className="text-lg font-bold tabular-nums">{val}</p>
+                    <p className="text-[9px] font-mono text-slate-500 line-clamp-2" title={sourceQuery}>
+                      {sourceQuery}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : analytics ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs pt-1">
             <div className="border border-slate-200 rounded-lg p-3">
               <p className="text-slate-500">Discovered</p>
@@ -882,38 +994,6 @@ export function AdminProductSweepPanel({
               <p className="text-emerald-800 font-medium">Visible in Public Catalogue</p>
               <p className="text-lg font-bold text-emerald-800 tabular-nums mt-0.5">{visibleCatalogCount}</p>
             </div>
-            <div
-              className={`border rounded-lg p-3 ${
-                missingCatalogCount > 0 ? 'border-red-300 bg-red-50' : 'border-slate-200'
-              }`}
-            >
-              <p className={missingCatalogCount > 0 ? 'text-red-800 font-medium' : 'text-slate-500'}>
-                Missing from Public Catalogue
-              </p>
-              <p
-                className={`text-lg font-bold tabular-nums mt-0.5 ${
-                  missingCatalogCount > 0 ? 'text-red-700' : 'text-[#0f1111]'
-                }`}
-              >
-                {missingCatalogCount}
-              </p>
-            </div>
-            <div className="border border-red-200 bg-red-50/40 rounded-lg p-3">
-              <p className="text-red-800 font-medium">Rejected (Not Free RW)</p>
-              <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.rejectedShippingCount}</p>
-            </div>
-            <div className="border border-amber-200 rounded-lg p-3">
-              <p className="text-amber-900">Unverified Shipping</p>
-              <p className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">{analytics.shippingUnverifiedCount}</p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Unavailable</p>
-              <p className="text-lg font-bold text-slate-800 tabular-nums mt-0.5">{analytics.unavailableCount}</p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-slate-500">Duplicates</p>
-              <p className="text-lg font-bold text-slate-800 tabular-nums mt-0.5">{analytics.duplicatesDetected}</p>
-            </div>
             <div className="border border-slate-200 rounded-lg p-3">
               <p className="text-slate-500">Failed Imports</p>
               <p className="text-lg font-bold text-red-700 tabular-nums mt-0.5">{analytics.failedImportsCount}</p>
@@ -921,7 +1001,22 @@ export function AdminProductSweepPanel({
           </div>
         ) : null}
 
-        {/* Public Catalogue Visibility Diagnostic & Repair Bar */}
+        {/* Actionable Pipeline Errors */}
+        {diagnostics && diagnostics.actionableErrors.length > 0 ? (
+          <div className="border border-amber-300 bg-amber-50/70 rounded-lg p-3.5 space-y-1.5 text-xs">
+            <p className="font-semibold text-amber-950 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              Actionable Visibility &amp; Pipeline Notices ({diagnostics.actionableErrors.length})
+            </p>
+            <ul className="list-disc pl-5 space-y-1 text-amber-900">
+              {diagnostics.actionableErrors.map((errMsg, idx) => (
+                <li key={idx}>{errMsg}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {/* Public Catalogue Visibility Diagnostic, Repair & DEMO Toggle Bar */}
         <div className="border border-slate-200 bg-slate-50/70 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="space-y-0.5">
             <p className="font-semibold text-[#0f1111]">
@@ -929,11 +1024,25 @@ export function AdminProductSweepPanel({
             </p>
             <p className="text-slate-600">
               {missingCatalogCount === 0
-                ? `All ${visibleCatalogCount} published import(s) have active canonical products, international listings, and live public API visibility. Theoretical markup: $${analytics?.totalTheoreticalMarkupUsd.toFixed(2) ?? '0.00'} (+${config?.defaultMarkupPercent ?? 15}%).`
+                ? `All ${visibleCatalogCount} published genuine import(s) + ${diagnostics?.demoEnabled ? diagnostics.demoCount : 0} DEMO item(s) active in public API. Theoretical markup: $${analytics?.totalTheoreticalMarkupUsd.toFixed(2) ?? '0.00'} (+${config?.defaultMarkupPercent ?? 15}%).`
                 : `${missingCatalogCount} published import(s) are missing unified catalogue links or public API visibility. Run safe repair to restore links without duplicating records.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={togglingDemo}
+              onClick={() => handleToggleDemoCatalog(!(diagnostics?.demoEnabled ?? true))}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-lg border disabled:opacity-50 ${
+                diagnostics?.demoEnabled
+                  ? 'bg-amber-100 text-amber-950 border-amber-300 hover:bg-amber-200'
+                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {diagnostics?.demoEnabled
+                ? `Hide DEMO Catalog (${diagnostics?.demoCount ?? 22})`
+                : `Show DEMO Catalog (${diagnostics?.demoCount ?? 22})`}
+            </button>
             <button
               type="button"
               disabled={checkingVisibility}

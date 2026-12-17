@@ -67,6 +67,14 @@ import type {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.resolve(DATA_DIR, 'markethub-db.json');
 
+function isRunningInTestRunner(): boolean {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    process.execArgv.some((arg) => arg.includes('--test')) ||
+    process.argv.some((arg) => arg.includes('--test') || /\.test\.(?:ts|tsx|js|mjs)$/.test(arg))
+  );
+}
+
 export function buildDevPreviewDatabase(): MarketHubDatabase {
   const now = new Date().toISOString();
   const d = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400_000).toISOString();
@@ -1538,6 +1546,9 @@ export class DevPreviewRepository implements MarketHubRepository {
 
   private saveDb(db: MarketHubDatabase): void {
     this.cachedDb = db;
+    if (this.dbPath === DB_PATH && isRunningInTestRunner()) {
+      return;
+    }
     try {
       const dir = path.dirname(this.dbPath);
       if (!fs.existsSync(dir)) {

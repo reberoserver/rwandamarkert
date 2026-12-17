@@ -957,7 +957,7 @@ export function AdminDashboard({
 
             {section === 'international_imports' ? (
               <AdminInternationalImportsPanel
-                authToken={authToken}
+                authToken={authToken ?? ''}
                 onFeedback={(msg) => {
                   setError(null);
                   setFeedback(msg);
@@ -965,6 +965,10 @@ export function AdminDashboard({
                 onError={(msg) => {
                   setFeedback(null);
                   setError(msg);
+                }}
+                onRefreshStorefront={async () => {
+                  await loadOverview();
+                  await onBootstrapRefresh();
                 }}
               />
             ) : null}

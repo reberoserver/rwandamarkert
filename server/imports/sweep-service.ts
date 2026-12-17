@@ -2498,8 +2498,11 @@ export async function runImportVisibilityDiagnostics(input: {
   const productStateById = new Map<string, { exists: boolean; approved: boolean }>();
   const listingStateById = new Map<string, { exists: boolean; approved: boolean; productId: string | null }>();
 
+  let pgSavedSweepCount = 0;
+  let pgApprovedListingsCount = 0;
+
   if (isPostgresConfigured()) {
-    const [prodRes, lstRes] = await Promise.all([
+    const [prodRes, lstRes, savedSweepRes] = await Promise.all([
       pgQuery<{ ext_id: string; is_approved: boolean }>(
         `SELECT COALESCE(external_id, id::text) AS ext_id, is_approved
          FROM products
@@ -2514,16 +2517,23 @@ export async function runImportVisibilityDiagnostics(input: {
          JOIN products p ON p.id = l.product_id
          WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL AND l.listing_type = 'international_import'`,
       ),
+      pgQuery<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM sweep_imported_products`).catch(() => ({
+        rows: [{ cnt: '0' }],
+      })),
     ]);
+
+    pgSavedSweepCount = Number(savedSweepRes.rows[0]?.cnt ?? allItems.length);
 
     for (const r of prodRes.rows) {
       productStateById.set(String(r.ext_id), { exists: true, approved: Boolean(r.is_approved) });
     }
     for (const r of lstRes.rows) {
       const avail = String(r.availability);
+      const isAvailApproved = Boolean(r.is_approved) && (avail === 'in_stock' || avail === 'low_stock');
+      if (isAvailApproved) pgApprovedListingsCount += 1;
       listingStateById.set(String(r.ext_id), {
         exists: true,
-        approved: Boolean(r.is_approved) && (avail === 'in_stock' || avail === 'low_stock'),
+        approved: isAvailApproved,
         productId: String(r.prod_ext_id),
       });
     }
@@ -2535,9 +2545,11 @@ export async function runImportVisibilityDiagnostics(input: {
       }
       for (const l of db.listings) {
         if (l.listingType !== 'international_import') continue;
+        const isAvailApproved = l.isApproved && (l.availability === 'in_stock' || l.availability === 'low_stock');
+        if (isAvailApproved) pgApprovedListingsCount += 1;
         listingStateById.set(l.id, {
           exists: true,
-          approved: l.isApproved && (l.availability === 'in_stock' || l.availability === 'low_stock'),
+          approved: isAvailApproved,
           productId: l.productId,
         });
       }
@@ -2553,16 +2565,32 @@ export async function runImportVisibilityDiagnostics(input: {
   const suppliers = store.getSuppliers();
   const rwCountryConfig = store.getCountryConfig('RW');
   const publicVisibleKeys = new Set<string>();
+  let visibleToStorefrontCount = 0;
+  let demoStorefrontCount = 0;
+  let genuineStorefrontCount = 0;
 
   if (rwCountryConfig) {
-    const visibleItems = filterAndSortInternationalCatalog({
+    // Pass live supplier flags for actual storefront count visible to visitors right now
+    const actualStorefrontItems = filterAndSortInternationalCatalog({
+      products: publicUnifiedProducts,
+      suppliers,
+      countryConfig: rwCountryConfig,
+      currencies,
+      query: { country: 'RW', currency: 'USD', shippingFilter: 'all', sort: 'best_value' },
+    });
+    visibleToStorefrontCount = actualStorefrontItems.length;
+    demoStorefrontCount = actualStorefrontItems.filter((i) => i.product.isDemo).length;
+    genuineStorefrontCount = actualStorefrontItems.filter((i) => !i.product.isDemo).length;
+
+    // Also evaluate sweep linkage regardless of supplier toggle state
+    const visibleItemsAllSuppliers = filterAndSortInternationalCatalog({
       products: publicUnifiedProducts,
       suppliers: suppliers.map((s) => ({ ...s, isEnabled: true })),
       countryConfig: rwCountryConfig,
       currencies,
       query: { country: 'RW', currency: 'USD', shippingFilter: 'all', sort: 'best_value' },
     });
-    for (const entry of visibleItems) {
+    for (const entry of visibleItemsAllSuppliers) {
       publicVisibleKeys.add(entry.product.id.toLowerCase());
       if (entry.product.markethubListingId) {
         publicVisibleKeys.add(entry.product.markethubListingId.toLowerCase());
@@ -2646,9 +2674,126 @@ export async function runImportVisibilityDiagnostics(input: {
     missingFromPublicCatalogCount,
   });
 
+  const activeGenuineItems = allItems.filter((item) => !item.isDuplicate && item.supplierId !== 'sup-demo-intl');
+  const extractedCount = activeGenuineItems.filter((item) => !item.failureReason).length;
+  const awaitingValidationCount = activeGenuineItems.filter(
+    (item) => item.importStatus === 'pending_review' || item.importStatus === 'exception_review',
+  ).length;
+  const rejectedCount = activeGenuineItems.filter(
+    (item) => item.importStatus === 'rejected' || item.importStatus === 'rejected_shipping',
+  ).length;
+  const approvedForPublicationCount = activeGenuineItems.filter(
+    (item) => item.importStatus === 'approved' || item.importStatus === 'published',
+  ).length;
+  const linkedToCanonicalProductsCount = diagnosticItems.filter(
+    (d) => d.hasCanonicalProduct && d.canonicalProductApproved,
+  ).length;
+
+  const sweepConfig = store.getSweepConfig();
+  const aeCreds = inspectAliExpressAutonomousCredentials();
+  const demoSupplier = suppliers.find((s) => s.id === 'sup-demo-intl');
+  const demoEnabled = Boolean(demoSupplier && demoSupplier.isEnabled && demoSupplier.status !== 'paused');
+
+  const lastSuccessfulDiscovery = discoveryRuns.find(
+    (r) => r.status === 'completed' || (r.status === 'partial' && r.discoveredCount > 0),
+  );
+  const latestPublishedItem = [...publishedItems].sort((a, b) =>
+    (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+  )[0];
+
+  const lastDiscoveryAttemptAt = sweepConfig.lastDiscoveryAt || discoveryRuns[0]?.startedAt || null;
+  const lastDiscoveryError =
+    sweepConfig.lastDiscoveryError || discoveryRuns.find((r) => r.errorMessage)?.errorMessage || null;
+
+  const actionableErrors: string[] = [];
+  if (!aeCreds.allCredentialsConfigured) {
+    actionableErrors.push(
+      `AliExpress Affiliate API not configured: set ${aeCreds.missingEnvVars.join(', ')} in server environment to enable live product discovery.`,
+    );
+  }
+  if (lastDiscoveryError) {
+    actionableErrors.push(`Last discovery issue: ${lastDiscoveryError}`);
+  }
+  if (missingFromPublicCatalogCount > 0) {
+    actionableErrors.push(
+      `${missingFromPublicCatalogCount} published sweep product(s) are disconnected from unified products/product_listings — run "Repair Visibility Links".`,
+    );
+  }
+  if (awaitingValidationCount > 0) {
+    actionableErrors.push(
+      `${awaitingValidationCount} discovered product(s) await admin validation or exception review before publication.`,
+    );
+  }
+  if (visibleToStorefrontCount === 0) {
+    actionableErrors.push(
+      'Rwanda International Imports storefront currently displays 0 products (DEMO sample catalog is paused and 0 genuine imports are published).',
+    );
+  }
+
   const issues = diagnosticItems.filter(
     (d) => !d.canonicalProductApproved || !d.listingApproved || !d.visibleInImportsApi,
   );
+
+  const srcPrefix = storageMode === 'postgres' ? 'PostgreSQL' : 'DevPreview Store (PG inactive)';
+  const countSources: ImportVisibilityDiagnosticReport['countSources'] = {
+    discovered:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: GREATEST(COALESCE(SUM(discovery_runs.discovered_count),0), COALESCE(SUM(sweep_jobs.items_found),0), COUNT(sweep_imported_products))`
+        : `${srcPrefix}: max(discoveryRuns.discoveredCount, sweepJobs.itemsFound, sweepItems.length)`,
+    extracted:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND failure_reason IS NULL`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && !i.failureReason)`,
+    savedToPostgres:
+      storageMode === 'postgres'
+        ? 'PostgreSQL: SELECT COUNT(*) FROM sweep_imported_products'
+        : 'DevPreview JSON mode (PostgreSQL inactive — persisted in data/markethub-imports.json)',
+    awaitingValidation:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND import_status IN ('pending_review','exception_review')`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && ['pending_review','exception_review'].includes(i.importStatus))`,
+    rejected:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND import_status IN ('rejected','rejected_shipping')`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && ['rejected','rejected_shipping'].includes(i.importStatus))`,
+    verifiedFreeRwanda:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND rwanda_shipping_status = 'FREE_TO_RWANDA'`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && i.rwandaShippingStatus === 'FREE_TO_RWANDA')`,
+    paidShipping:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND rwanda_shipping_status = 'PAID_SHIPPING'`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && i.rwandaShippingStatus === 'PAID_SHIPPING')`,
+    unverifiedShipping:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND rwanda_shipping_status = 'SHIPPING_UNVERIFIED'`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && i.rwandaShippingStatus === 'SHIPPING_UNVERIFIED')`,
+    approvedForPublication:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND import_status IN ('approved','published')`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && ['approved','published'].includes(i.importStatus))`,
+    published:
+      storageMode === 'postgres'
+        ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND is_published = TRUE AND import_status = 'published' AND availability IN ('in_stock','low_stock')`
+        : `${srcPrefix}: sweepItems.filter(i => !i.isDuplicate && i.isPublished && i.importStatus === 'published')`,
+    linkedToCanonicalProducts:
+      storageMode === 'postgres'
+        ? 'PostgreSQL: COUNT(products WHERE is_approved = TRUE AND deleted_at IS NULL matched by markethub_product_id)'
+        : 'DevPreview: db.products matched by markethubProductId (isApproved === true)',
+    approvedListings:
+      storageMode === 'postgres'
+        ? "PostgreSQL: SELECT COUNT(*) FROM product_listings WHERE listing_type = 'international_import' AND is_approved = TRUE AND deleted_at IS NULL AND availability IN ('in_stock','low_stock')"
+        : "DevPreview: db.listings.filter(l => l.listingType === 'international_import' && l.isApproved)",
+    returnedByPublicApi: 'listUnifiedInternationalProducts() (GET /api/imports/products unified source across PG/DevPreview + active DEMO)',
+    visibleToStorefront: 'filterAndSortInternationalCatalog(country=RW, live supplier enablement flags) rendered by InternationalImportsView',
+    awaitingApproval: `${srcPrefix}: pending_review + approved + exception_review`,
+    visibleInPublicCatalog: 'Published genuine sweep items verified present in canonical products + approved listings + /api/imports/products',
+    missingFromPublicCatalog: 'Published genuine sweep items missing canonical product, approved listing, or /api/imports/products entry',
+    rejectedNotFreeShipping: `${srcPrefix}: rejected_shipping items`,
+    unavailable: `${srcPrefix}: out_of_stock or unavailable sweep items`,
+    duplicate: `${srcPrefix}: duplicate sweep records detected`,
+    failedImports: `${srcPrefix}: jobs + runs + item extraction failures`,
+  };
 
   return {
     checkedAt,
@@ -2657,18 +2802,56 @@ export async function runImportVisibilityDiagnostics(input: {
     publishedCount: publishedItems.length,
     visibleInPublicCatalogCount,
     missingFromPublicCatalogCount,
+    aliExpressConfigured: aeCreds.allCredentialsConfigured,
+    demoEnabled,
+    demoCount: demoStorefrontCount,
+    genuineCount: genuineStorefrontCount,
+    lastDiscoveryAttemptAt,
+    lastDiscoveryError,
+    lastSuccessfulDiscoveryRun: lastSuccessfulDiscovery
+      ? {
+          id: lastSuccessfulDiscovery.id,
+          startedAt: lastSuccessfulDiscovery.startedAt,
+          finishedAt: lastSuccessfulDiscovery.finishedAt,
+          discoveredCount: lastSuccessfulDiscovery.discoveredCount,
+          publishedCount: lastSuccessfulDiscovery.publishedCount,
+          status: lastSuccessfulDiscovery.status,
+        }
+      : null,
+    lastSuccessfulPublication: latestPublishedItem
+      ? {
+          sweepItemId: latestPublishedItem.id,
+          title: latestPublishedItem.title,
+          publishedAt: latestPublishedItem.updatedAt || latestPublishedItem.createdAt,
+          markethubProductId: latestPublishedItem.markethubProductId ?? null,
+          markethubListingId: latestPublishedItem.markethubListingId ?? null,
+        }
+      : null,
+    actionableErrors,
     counts: {
       discovered: summary.discoveredTotal,
-      awaitingApproval: summary.awaitingApproval,
+      extracted: extractedCount,
+      savedToPostgres: storageMode === 'postgres' ? pgSavedSweepCount : 0,
+      awaitingValidation: awaitingValidationCount,
+      rejected: rejectedCount,
+      verifiedFreeRwanda: summary.freeToRwandaCount,
+      paidShipping: summary.paidShippingCount,
+      unverifiedShipping: summary.shippingUnverifiedCount,
+      approvedForPublication: approvedForPublicationCount,
       published: publishedItems.length,
+      linkedToCanonicalProducts: linkedToCanonicalProductsCount,
+      approvedListings: pgApprovedListingsCount,
+      returnedByPublicApi: publicUnifiedProducts.length,
+      visibleToStorefront: visibleToStorefrontCount,
+      awaitingApproval: summary.awaitingApproval,
       visibleInPublicCatalog: visibleInPublicCatalogCount,
       missingFromPublicCatalog: missingFromPublicCatalogCount,
       rejectedNotFreeShipping: summary.rejectedShippingCount,
-      unverifiedShipping: summary.shippingUnverifiedCount,
       unavailable: summary.unavailableCount,
       duplicate: summary.duplicatesDetected,
       failedImports: summary.failedImportsCount,
     },
+    countSources,
     issues,
     items: diagnosticItems,
   };
