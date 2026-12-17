@@ -736,6 +736,14 @@ export function RegionalComparisonView({
                               href={safeExternalHref(offer.affiliateUrl || offer.productUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => {
+                                if (offer.sourceKind !== 'international_import') {
+                                  void fetch(`/api/listings/${encodeURIComponent(offer.id)}/click`, {
+                                    method: 'POST',
+                                    keepalive: true,
+                                  }).catch(() => undefined);
+                                }
+                              }}
                               className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
                             >
                               {offer.sourceKind === 'international_import' ? 'Supplier' : 'Visit'}

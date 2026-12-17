@@ -4,6 +4,9 @@ import {
   Sparkles,
   CheckCircle2,
   XCircle,
+  Download,
+  FileText,
+  Store as StoreIcon,
 } from 'lucide-react';
 import type {
   AdminCountryScope,
@@ -16,6 +19,7 @@ import type {
   DeliveryDestination,
   FxProviderConfig,
   FxRateHistoryEntry,
+  ListingVisibilityTier,
   MarketplaceConnector,
   OrderRecord,
   Product,
@@ -23,10 +27,13 @@ import type {
   ProductMatchRecord,
   PublicUser,
   ScanJob,
+  Store,
   SubscriptionPlan,
   SystemSettings,
   UserRole,
   Vendor,
+  VendorVerificationDocument,
+  VendorVerificationStatus,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney } from '../utils/format.ts';
 import { ConnectorManagerPanel } from './ConnectorManagerPanel.tsx';
@@ -35,6 +42,7 @@ import { AdminInternationalImportsPanel } from './AdminInternationalImportsPanel
 interface AdminOverviewPayload {
   users: PublicUser[];
   vendors: Vendor[];
+  stores: Store[];
   products: Product[];
   listings: ProductListing[];
   connectors: MarketplaceConnector[];
@@ -145,6 +153,28 @@ export function AdminDashboard({
   const [scopeVendorsPerm, setScopeVendorsPerm] = useState(true);
   const [scopeConnectorsPerm, setScopeConnectorsPerm] = useState(false);
 
+  // Vendor verification & subscription plan editor state
+  const [vendorReviewNotes, setVendorReviewNotes] = useState<Record<string, string>>({});
+  const [vendorPlanDrafts, setVendorPlanDrafts] = useState<Record<string, string>>({});
+  const [vendorCheckoutDrafts, setVendorCheckoutDrafts] = useState<Record<string, boolean>>({});
+  const [planDrafts, setPlanDrafts] = useState<
+    Record<
+      string,
+      {
+        monthlyPriceRwf: string;
+        maxListings: string;
+        listingVisibility: ListingVisibilityTier;
+        commissionRatePercent: string;
+        maxVariantsPerProduct: string;
+        csvBulkImport: boolean;
+        feedIntegrationsEnabled: boolean;
+        isActive: boolean;
+      }
+    >
+  >({});
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
+  const [savingVendorId, setSavingVendorId] = useState<string | null>(null);
+
   const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'super_admin'));
 
   async function loadOverview() {
@@ -166,6 +196,32 @@ export function AdminDashboard({
         setFxAuthEnv(payload.fxProviderConfig.authHeaderEnv ?? '');
         setFxEnabled(payload.fxProviderConfig.isEnabled);
       }
+      const nextNotes: Record<string, string> = {};
+      const nextVendorPlans: Record<string, string> = {};
+      const nextVendorCheckout: Record<string, boolean> = {};
+      for (const v of payload.vendors) {
+        nextNotes[v.id] = v.verificationNote ?? '';
+        nextVendorPlans[v.id] = v.subscriptionPlanId;
+        nextVendorCheckout[v.id] = v.internalCheckoutEnabled;
+      }
+      setVendorReviewNotes(nextNotes);
+      setVendorPlanDrafts(nextVendorPlans);
+      setVendorCheckoutDrafts(nextVendorCheckout);
+
+      const nextPlanDrafts: typeof planDrafts = {};
+      for (const p of payload.subscriptionPlans) {
+        nextPlanDrafts[p.id] = {
+          monthlyPriceRwf: String(p.monthlyPriceRwf),
+          maxListings: String(p.maxListings),
+          listingVisibility: p.listingVisibility ?? 'standard',
+          commissionRatePercent: String(p.commissionRatePercent),
+          maxVariantsPerProduct: String(p.maxVariantsPerProduct ?? 10),
+          csvBulkImport: Boolean(p.csvBulkImport),
+          feedIntegrationsEnabled: Boolean(p.feedIntegrationsEnabled),
+          isActive: p.isActive !== false,
+        };
+      }
+      setPlanDrafts(nextPlanDrafts);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin data.');
     } finally {
@@ -234,18 +290,104 @@ export function AdminDashboard({
     }
   }
 
-  async function updateVendor(id: string, verificationStatus: string, internalCheckoutEnabled: boolean) {
+  async function updateVendor(
+    id: string,
+    verificationStatus: VendorVerificationStatus,
+    internalCheckoutEnabled: boolean,
+    options?: {
+      verificationNote?: string;
+      storeApproved?: boolean;
+      subscriptionPlanId?: string;
+    },
+  ) {
     setError(null);
     setFeedback(null);
-    const resp = await fetch(`/api/admin/vendors/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({ verificationStatus, internalCheckoutEnabled }),
-    });
-    if (resp.ok) {
+    setSavingVendorId(id);
+    try {
+      const resp = await fetch(`/api/admin/vendors/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          verificationStatus,
+          internalCheckoutEnabled,
+          verificationNote: options?.verificationNote,
+          storeApproved: options?.storeApproved,
+          subscriptionPlanId: options?.subscriptionPlanId,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setError(json.error || 'Failed to update vendor.');
+        return;
+      }
       await loadOverview();
       await onBootstrapRefresh();
       setFeedback(`Updated vendor status to ${verificationStatus}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update vendor.');
+    } finally {
+      setSavingVendorId(null);
+    }
+  }
+
+  async function saveSubscriptionPlan(planId: string) {
+    const draft = planDrafts[planId];
+    if (!draft) return;
+    setError(null);
+    setFeedback(null);
+    setSavingPlanId(planId);
+    try {
+      const resp = await fetch(`/api/admin/subscription-plans/${encodeURIComponent(planId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          monthlyPriceRwf: Number(draft.monthlyPriceRwf),
+          maxListings: Number(draft.maxListings),
+          listingVisibility: draft.listingVisibility,
+          commissionRatePercent: Number(draft.commissionRatePercent),
+          maxVariantsPerProduct: Number(draft.maxVariantsPerProduct),
+          csvBulkImport: draft.csvBulkImport,
+          feedIntegrationsEnabled: draft.feedIntegrationsEnabled,
+          isActive: draft.isActive,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setError(json.error || 'Failed to update subscription plan.');
+        return;
+      }
+      await loadOverview();
+      await onBootstrapRefresh();
+      setFeedback(`Saved subscription plan configuration (${json.plan?.name ?? planId}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update subscription plan.');
+    } finally {
+      setSavingPlanId(null);
+    }
+  }
+
+  async function downloadVendorDocument(doc: VendorVerificationDocument) {
+    if (!authToken) return;
+    setError(null);
+    try {
+      const resp = await fetch(doc.url, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Unable to download verification document.');
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = doc.fileName || 'verification-document';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download document.');
     }
   }
 
@@ -900,37 +1042,424 @@ export function AdminDashboard({
             ) : null}
 
             {section === 'vendors' ? (
-              <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-                <h2 className="text-base font-semibold text-slate-900">Vendor Registrations & Verification</h2>
-                <div className="divide-y divide-slate-100">
-                  {data.vendors.map((v) => (
-                    <div key={v.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">{v.businessName}</p>
-                        <p className="text-xs text-slate-500">
-                          {v.registrationNumber} · {v.city}, {v.countryCode} · Status: {v.verificationStatus} · Internal Checkout:{' '}
-                          {v.internalCheckoutEnabled ? 'Yes' : 'No'}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => updateVendor(v.id, 'approved', true)}
-                          className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
-                        >
-                          Approve & Enable Checkout
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateVendor(v.id, 'rejected', false)}
-                          className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
-                        >
-                          Reject
-                        </button>
-                      </div>
+              <div className="space-y-6">
+                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        East African Vendor Applications & Verification ({data.vendors.length})
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Review merchant registration records, documents, country currency assignments, and storefront approvals.
+                      </p>
                     </div>
-                  ))}
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 tabular-nums">
+                      <span>
+                        Verified:{' '}
+                        <strong className="text-emerald-700">
+                          {data.vendors.filter((v) => v.verificationStatus === 'verified' || v.verificationStatus === 'approved').length}
+                        </strong>
+                      </span>
+                      <span>
+                        Pending:{' '}
+                        <strong className="text-amber-700">
+                          {data.vendors.filter((v) => v.verificationStatus === 'pending').length}
+                        </strong>
+                      </span>
+                      <span>
+                        Rejected/Suspended:{' '}
+                        <strong className="text-red-700">
+                          {data.vendors.filter((v) => v.verificationStatus === 'rejected' || v.verificationStatus === 'suspended').length}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200">
+                    {data.vendors.map((v) => {
+                      const store = (data.stores ?? []).find((s) => s.vendorId === v.id);
+                      const status = v.verificationStatus === 'approved' ? 'verified' : v.verificationStatus;
+                      const statusColor =
+                        status === 'verified'
+                          ? 'text-emerald-700'
+                          : status === 'pending'
+                            ? 'text-amber-700'
+                            : 'text-red-700';
+                      const reviewNote = vendorReviewNotes[v.id] ?? v.verificationNote ?? '';
+                      const selectedPlanId = vendorPlanDrafts[v.id] ?? v.subscriptionPlanId;
+                      const checkoutEnabled = vendorCheckoutDrafts[v.id] ?? v.internalCheckoutEnabled;
+                      const isSaving = savingVendorId === v.id;
+
+                      return (
+                        <div key={v.id} className="py-5 space-y-4">
+                          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                                {v.logoUrl ? (
+                                  <img
+                                    src={v.logoUrl}
+                                    alt={`${v.businessName} logo`}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <StoreIcon className="w-5 h-5 text-slate-400" />
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="text-sm font-semibold text-slate-900">{v.businessName}</p>
+                                  <span className={`text-xs font-semibold uppercase tracking-wide ${statusColor}`}>
+                                    {status}
+                                  </span>
+                                  {store ? (
+                                    <span className="text-xs text-slate-500">
+                                      · Store: <strong className="text-slate-700">{store.name}</strong> (
+                                      {store.isApproved ? 'Store Live' : 'Store Pending'})
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-slate-400">· No storefront configured yet</span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-600">
+                                  {v.city}, {v.countryCode} · Currency:{' '}
+                                  <strong className="text-slate-800">{v.defaultCurrency ?? 'RWF'}</strong>
+                                  {v.businessAddress ? ` · ${v.businessAddress}` : ''}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  Reg #: {v.registrationNumber || 'Not provided'}
+                                  {v.taxId ? ` · Tax ID: ${v.taxId}` : ''} · Contact: {v.contactEmail || '—'}
+                                  {v.contactPhone ? ` · ${v.contactPhone}` : ''}
+                                </p>
+                                {store?.description ? (
+                                  <p className="text-xs text-slate-600 line-clamp-2 max-w-2xl">
+                                    {store.description}
+                                  </p>
+                                ) : null}
+                                {v.productCategoryIds && v.productCategoryIds.length > 0 ? (
+                                  <p className="text-xs text-slate-500">
+                                    Categories:{' '}
+                                    <span className="text-slate-700">
+                                      {v.productCategoryIds
+                                        .map((cid) => data.categories.find((c) => c.id === cid || c.slug === cid)?.name ?? cid)
+                                        .join(', ')}
+                                    </span>
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
+                              <div className="flex items-center gap-2 text-xs">
+                                <label className="text-slate-500" htmlFor={`vendor-plan-${v.id}`}>
+                                  Plan:
+                                </label>
+                                <select
+                                  id={`vendor-plan-${v.id}`}
+                                  value={selectedPlanId}
+                                  onChange={(e) =>
+                                    setVendorPlanDrafts((prev) => ({ ...prev, [v.id]: e.target.value }))
+                                  }
+                                  className="px-2 py-1 border border-slate-300 rounded-lg bg-white text-slate-800"
+                                >
+                                  {data.subscriptionPlans.map((plan) => (
+                                    <option key={plan.id} value={plan.id}>
+                                      {plan.name} ({plan.maxListings} listings)
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checkoutEnabled}
+                                  onChange={(e) =>
+                                    setVendorCheckoutDrafts((prev) => ({
+                                      ...prev,
+                                      [v.id]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                Enable Internal Checkout
+                              </label>
+                            </div>
+                          </div>
+
+                          {/* Verification Documents */}
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                            <p className="text-xs font-medium text-slate-700">
+                              Verification Documents ({v.verificationDocuments?.length ?? 0})
+                            </p>
+                            {v.verificationDocuments && v.verificationDocuments.length > 0 ? (
+                              <div className="flex flex-wrap gap-2">
+                                {v.verificationDocuments.map((doc) => (
+                                  <button
+                                    key={doc.id}
+                                    type="button"
+                                    onClick={() => downloadVendorDocument(doc)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-400 rounded-lg"
+                                  >
+                                    <FileText className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>{doc.label || doc.fileName}</span>
+                                    <Download className="w-3 h-3 text-slate-400" />
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-slate-500">
+                                No verification documents uploaded yet.
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Review Note & Status Actions */}
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <input
+                              type="text"
+                              value={reviewNote}
+                              onChange={(e) =>
+                                setVendorReviewNotes((prev) => ({ ...prev, [v.id]: e.target.value }))
+                              }
+                              placeholder="Reviewer note (shown to merchant on status change)..."
+                              className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+                            />
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  updateVendor(v.id, 'verified', checkoutEnabled, {
+                                    verificationNote: reviewNote,
+                                    storeApproved: true,
+                                    subscriptionPlanId: selectedPlanId,
+                                  })
+                                }
+                                className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg"
+                              >
+                                Verify & Approve Store
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  updateVendor(v.id, 'pending', false, {
+                                    verificationNote: reviewNote,
+                                    storeApproved: false,
+                                    subscriptionPlanId: selectedPlanId,
+                                  })
+                                }
+                                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg"
+                              >
+                                Set Pending
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  updateVendor(v.id, 'rejected', false, {
+                                    verificationNote: reviewNote,
+                                    storeApproved: false,
+                                    subscriptionPlanId: selectedPlanId,
+                                  })
+                                }
+                                className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-50 rounded-lg"
+                              >
+                                Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  updateVendor(v.id, 'suspended', false, {
+                                    verificationNote: reviewNote,
+                                    storeApproved: false,
+                                    subscriptionPlanId: selectedPlanId,
+                                  })
+                                }
+                                className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 rounded-lg"
+                              >
+                                Suspend
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {/* Configurable Subscription Plans */}
+                {user.role === 'super_admin' ||
+                user.countryScopes?.some((s) => s.countryCode === '*' && s.canManageSettings) ? (
+                  <div className="border border-slate-200 bg-white rounded-xl overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-200">
+                      <h2 className="text-base font-semibold text-slate-900">
+                        Merchant Subscription Plans & Listing Visibility
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Configure product limits, search/comparison visibility tiers, variant allowances, and feed access per plan.
+                      </p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                            <th className="py-2.5 px-4">Plan Tier</th>
+                            <th className="py-2.5 px-3">Monthly (RWF)</th>
+                            <th className="py-2.5 px-3">Product Limit</th>
+                            <th className="py-2.5 px-3">Visibility Tier</th>
+                            <th className="py-2.5 px-3">Max Variants</th>
+                            <th className="py-2.5 px-3">Commission %</th>
+                            <th className="py-2.5 px-3">CSV / Feeds</th>
+                            <th className="py-2.5 px-4 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {data.subscriptionPlans.map((plan) => {
+                            const draft = planDrafts[plan.id];
+                            if (!draft) return null;
+                            return (
+                              <tr key={plan.id}>
+                                <td className="py-3 px-4">
+                                  <p className="font-semibold text-slate-900">{plan.name}</p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {plan.tier ?? plan.id}
+                                    {(plan.trialDays ?? 0) > 0 ? ` · ${plan.trialDays}d trial` : ''}
+                                  </p>
+                                </td>
+                                <td className="py-3 px-3">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    aria-label={`${plan.name} monthly price RWF`}
+                                    value={draft.monthlyPriceRwf}
+                                    onChange={(e) =>
+                                      setPlanDrafts((prev) => ({
+                                        ...prev,
+                                        [plan.id]: { ...draft, monthlyPriceRwf: e.target.value },
+                                      }))
+                                    }
+                                    className="w-24 px-2 py-1 border border-slate-300 rounded text-right tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-3 px-3">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    aria-label={`${plan.name} max listings`}
+                                    value={draft.maxListings}
+                                    onChange={(e) =>
+                                      setPlanDrafts((prev) => ({
+                                        ...prev,
+                                        [plan.id]: { ...draft, maxListings: e.target.value },
+                                      }))
+                                    }
+                                    className="w-20 px-2 py-1 border border-slate-300 rounded text-right tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-3 px-3">
+                                  <select
+                                    aria-label={`${plan.name} visibility`}
+                                    value={draft.listingVisibility}
+                                    onChange={(e) =>
+                                      setPlanDrafts((prev) => ({
+                                        ...prev,
+                                        [plan.id]: {
+                                          ...draft,
+                                          listingVisibility: e.target.value as ListingVisibilityTier,
+                                        },
+                                      }))
+                                    }
+                                    className="px-2 py-1 border border-slate-300 rounded bg-white"
+                                  >
+                                    <option value="standard">Standard</option>
+                                    <option value="priority">Priority</option>
+                                    <option value="featured">Featured</option>
+                                    <option value="enterprise_spotlight">Enterprise Spotlight</option>
+                                  </select>
+                                </td>
+                                <td className="py-3 px-3">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    aria-label={`${plan.name} max variants`}
+                                    value={draft.maxVariantsPerProduct}
+                                    onChange={(e) =>
+                                      setPlanDrafts((prev) => ({
+                                        ...prev,
+                                        [plan.id]: { ...draft, maxVariantsPerProduct: e.target.value },
+                                      }))
+                                    }
+                                    className="w-16 px-2 py-1 border border-slate-300 rounded text-right tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-3 px-3">
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    min={0}
+                                    max={50}
+                                    aria-label={`${plan.name} commission rate`}
+                                    value={draft.commissionRatePercent}
+                                    onChange={(e) =>
+                                      setPlanDrafts((prev) => ({
+                                        ...prev,
+                                        [plan.id]: { ...draft, commissionRatePercent: e.target.value },
+                                      }))
+                                    }
+                                    className="w-16 px-2 py-1 border border-slate-300 rounded text-right tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-3 px-3">
+                                  <div className="flex items-center gap-3">
+                                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={draft.csvBulkImport}
+                                        onChange={(e) =>
+                                          setPlanDrafts((prev) => ({
+                                            ...prev,
+                                            [plan.id]: { ...draft, csvBulkImport: e.target.checked },
+                                          }))
+                                        }
+                                      />
+                                      CSV
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={draft.feedIntegrationsEnabled}
+                                        onChange={(e) =>
+                                          setPlanDrafts((prev) => ({
+                                            ...prev,
+                                            [plan.id]: {
+                                              ...draft,
+                                              feedIntegrationsEnabled: e.target.checked,
+                                            },
+                                          }))
+                                        }
+                                      />
+                                      Feeds
+                                    </label>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-right">
+                                  <button
+                                    type="button"
+                                    disabled={savingPlanId === plan.id}
+                                    onClick={() => saveSubscriptionPlan(plan.id)}
+                                    className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg"
+                                  >
+                                    {savingPlanId === plan.id ? 'Saving...' : 'Save Plan'}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

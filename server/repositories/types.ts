@@ -27,6 +27,7 @@ import type {
   ProductCondition,
   ProductListing,
   ProductMatchRecord,
+  ProductVariantOption,
   PublicUser,
   ScanJob,
   ScanLogEntry,
@@ -37,6 +38,10 @@ import type {
   UserAccount,
   UserRole,
   Vendor,
+  VendorAnalyticsReport,
+  VendorIntegration,
+  VendorIntegrationPlatform,
+  VendorVerificationDocument,
 } from '../../shared/types.ts';
 
 export interface MarketHubDatabase {
@@ -62,6 +67,7 @@ export interface MarketHubDatabase {
   searches: SearchRecord[];
   notifications: NotificationItem[];
   subscriptionPlans: SubscriptionPlan[];
+  vendorIntegrations: VendorIntegration[];
   orders: OrderRecord[];
   auditLogs: AuditLogEntry[];
   settings: SystemSettings;
@@ -266,12 +272,19 @@ export interface MarketHubRepository {
     businessName: string;
     storeName: string;
     registrationNumber: string;
+    taxId?: string;
+    contactEmail?: string;
     contactPhone: string;
     city: string;
+    businessAddress?: string;
     countryCode: CountryCode;
+    defaultCurrency?: CurrencyCode;
     supportedCountries?: CountryCode[];
     crossBorderEnabled?: boolean;
     deliveryDestinations?: string[];
+    productCategoryIds?: string[];
+    logoUrl?: string;
+    verificationDocuments?: VendorVerificationDocument[];
     description: string;
     websiteUrl: string;
   }): Promise<{ vendor: Vendor; store: Store }>;
@@ -281,6 +294,10 @@ export interface MarketHubRepository {
     name: string;
     brand: string;
     modelCode?: string;
+    gtin?: string;
+    color?: string;
+    sizeLabel?: string;
+    packaging?: string;
     categoryId: string;
     description: string;
     price: number;
@@ -288,6 +305,8 @@ export interface MarketHubRepository {
     condition: ProductCondition;
     stockQuantity: number;
     productUrl: string;
+    imageUrl?: string;
+    variants?: ProductVariantOption[];
     listingType?: ListingType;
     availableCountries?: CountryCode[];
     deliveryDestinations?: string[];
@@ -303,7 +322,46 @@ export interface MarketHubRepository {
     isAdmin: boolean;
     currentPrice?: number;
     stockQuantity?: number;
+    imageUrl?: string;
+    variants?: ProductVariantOption[];
   }): Promise<ProductListing>;
+  listVendorIntegrations(ownerUserId: string, isAdmin?: boolean): Promise<VendorIntegration[]>;
+  upsertVendorIntegration(input: {
+    id?: string;
+    ownerUserId: string;
+    ownerEmail: string;
+    platform: VendorIntegrationPlatform;
+    label: string;
+    endpointUrl: string;
+    authHeaderEnv?: string;
+    syncFrequencyMinutes?: number;
+    isEnabled?: boolean;
+  }): Promise<VendorIntegration>;
+  deleteVendorIntegration(integrationId: string, actorUserId: string, isAdmin: boolean): Promise<boolean>;
+  recordVendorIntegrationSync(input: {
+    integrationId: string;
+    ownerUserId: string;
+    ownerEmail: string;
+    isAdmin?: boolean;
+    items: {
+      externalId: string;
+      title: string;
+      brand: string;
+      categorySlug: string;
+      description: string;
+      price: number;
+      currency: CurrencyCode;
+      productUrl: string;
+      imageUrl?: string;
+      condition: ProductCondition;
+      stockQuantity: number;
+      variants?: ProductVariantOption[];
+    }[];
+    errorMessage?: string | null;
+  }): Promise<{ integration: VendorIntegration; importedCount: number; duplicatesSkipped: number; errors: string[] }>;
+  updateVendorSubscriptionPlan(ownerUserId: string, planId: string): Promise<Vendor>;
+  getVendorAnalytics(ownerUserId: string): Promise<VendorAnalyticsReport | null>;
+  recordListingClick(listingId: string): Promise<boolean>;
 
   // Connectors & Scanner Queue
   listConnectors(): Promise<MarketplaceConnector[]>;
@@ -416,7 +474,30 @@ export interface MarketHubRepository {
     actorEmail: string,
     status: Vendor['verificationStatus'],
     internalCheckoutEnabled?: boolean,
+    options?: {
+      verificationNote?: string;
+      storeApproved?: boolean;
+      subscriptionPlanId?: string;
+    },
   ): Promise<Vendor | null>;
+  updateSubscriptionPlanConfig(
+    planId: string,
+    actorEmail: string,
+    patch: Partial<{
+      name: string;
+      targetAudience: string;
+      monthlyPriceRwf: number;
+      maxListings: number;
+      listingVisibility: SubscriptionPlan['listingVisibility'];
+      csvBulkImport: boolean;
+      feedIntegrationsEnabled: boolean;
+      marketIntelAccess: boolean;
+      maxVariantsPerProduct: number;
+      trialDays: number;
+      commissionRatePercent: number;
+      isActive: boolean;
+    }>,
+  ): Promise<SubscriptionPlan | null>;
   updateUserAccount(
     userId: string,
     actorEmail: string,

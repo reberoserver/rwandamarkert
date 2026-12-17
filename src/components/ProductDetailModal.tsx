@@ -600,7 +600,13 @@ export function ProductDetailView({
                           <button
                             type="button"
                             disabled={listing.availability === 'out_of_stock'}
-                            onClick={() => onAddToCart(listing, product)}
+                            onClick={() => {
+                              void fetch(`/api/listings/${encodeURIComponent(listing.id)}/click`, {
+                                method: 'POST',
+                                keepalive: true,
+                              }).catch(() => undefined);
+                              onAddToCart(listing, product);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
                           >
                             <ShoppingCart className="w-3.5 h-3.5" />
@@ -611,6 +617,12 @@ export function ProductDetailView({
                             href={safeExternalHref(listing.productUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => {
+                              void fetch(`/api/listings/${encodeURIComponent(listing.id)}/click`, {
+                                method: 'POST',
+                                keepalive: true,
+                              }).catch(() => undefined);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
                           >
                             Visit Seller

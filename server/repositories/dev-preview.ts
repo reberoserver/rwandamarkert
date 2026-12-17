@@ -18,9 +18,12 @@ import type {
   ProductMatchRecord,
   ScanJob,
   ScanLogEntry,
+  SubscriptionPlan,
   UserAccount,
   UserRole,
   Vendor,
+  VendorAnalyticsReport,
+  VendorIntegration,
 } from '../../shared/types.ts';
 import { areDemoAccountsEnabled, hashPassword, toPublicUser } from '../auth.ts';
 import {
@@ -33,6 +36,14 @@ import {
   parseCsvListings,
   validateSafeExternalUrl,
 } from '../domain.ts';
+import {
+  buildVendorAnalyticsReport,
+  canonicalizeVerificationStatus,
+  canVendorPublishProducts,
+  normalizeMerchantIntegrationUrl,
+  resolveVendorCountryAndCurrency,
+  sanitizeProductVariants,
+} from '../vendor-portal.ts';
 import { buildCoreReferenceData } from '../../database/seed.ts';
 import type {
   AdminOverviewData,
@@ -119,12 +130,19 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         contactEmail: 'vendor@kigalitech.rw',
         contactPhone: '+250 788 301 440',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
         supportedCountries: ['RW', 'BI', 'CD'],
         crossBorderEnabled: true,
         city: 'Kigali',
-        verificationStatus: 'approved',
+        businessAddress: 'KG 7 Ave, Kigali Heights, 2nd Floor, Gasabo, Kigali',
+        productCategoryIds: ['cat-smartphones', 'cat-laptops', 'cat-electronics'],
+        verificationDocuments: [],
+        verificationStatus: 'verified',
+        verifiedAt: d(24),
+        verifiedByEmail: 'admin@rwandamarkethub.rw',
         internalCheckoutEnabled: true,
-        subscriptionPlanId: 'plan-pro',
+        subscriptionPlanId: 'plan-enterprise',
+        subscriptionStatus: 'active',
         createdAt: d(25),
       },
       {
@@ -136,12 +154,19 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         contactEmail: 'hello@kivuroasters.rw',
         contactPhone: '+250 788 519 204',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
         supportedCountries: ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'],
         crossBorderEnabled: true,
         city: 'Rubavu',
-        verificationStatus: 'approved',
+        businessAddress: 'Avenue de la Production, Gisenyi, Rubavu',
+        productCategoryIds: ['cat-agro'],
+        verificationDocuments: [],
+        verificationStatus: 'verified',
+        verifiedAt: d(19),
+        verifiedByEmail: 'admin@rwandamarkethub.rw',
         internalCheckoutEnabled: true,
-        subscriptionPlanId: 'plan-growth',
+        subscriptionPlanId: 'plan-professional',
+        subscriptionStatus: 'active',
         createdAt: d(20),
       },
       {
@@ -152,12 +177,18 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         contactEmail: 'sales@nyamirambosolar.rw',
         contactPhone: '+250 783 412 880',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
         supportedCountries: ['RW', 'BI'],
         crossBorderEnabled: false,
         city: 'Kigali',
+        businessAddress: 'KN 2 Ave, Nyamirambo, Kigali',
+        productCategoryIds: ['cat-solar', 'cat-electronics'],
+        verificationDocuments: [],
         verificationStatus: 'pending',
         internalCheckoutEnabled: false,
-        subscriptionPlanId: 'plan-starter',
+        subscriptionPlanId: 'plan-free-trial',
+        subscriptionStatus: 'trial',
+        trialEndsAt: new Date(Date.now() + 27 * 86400_000).toISOString(),
         createdAt: d(3),
       },
     );
@@ -171,10 +202,16 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         description: 'Verified Kigali retail store for flagship phones, workstations, and enterprise accessories.',
         websiteUrl: 'https://kigaliheightstech.rw',
         locationLabel: 'Kigali, Gasabo',
+        businessAddress: 'KG 7 Ave, Kigali Heights, 2nd Floor, Gasabo, Kigali',
+        contactEmail: 'vendor@kigalitech.rw',
+        contactPhone: '+250 788 301 440',
         countryCode: 'RW',
         defaultCurrency: 'RWF',
         deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Bujumbura Mairie', 'Goma Border Hub'],
+        productCategoryIds: ['cat-smartphones', 'cat-laptops', 'cat-electronics'],
         isActive: true,
+        isApproved: true,
+        approvedAt: d(24),
         createdAt: d(25),
       },
       {
@@ -185,10 +222,16 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         description: 'Single-origin Bourbon coffee roasted weekly in Rubavu and stocked across Kigali & EAC.',
         websiteUrl: 'https://kivuroasters.rw',
         locationLabel: 'Rubavu & Kigali',
+        businessAddress: 'Avenue de la Production, Gisenyi, Rubavu',
+        contactEmail: 'hello@kivuroasters.rw',
+        contactPhone: '+250 788 519 204',
         countryCode: 'RW',
         defaultCurrency: 'RWF',
         deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Nairobi Metro', 'Kampala Central'],
+        productCategoryIds: ['cat-agro'],
         isActive: true,
+        isApproved: true,
+        approvedAt: d(19),
         createdAt: d(20),
       },
       {
@@ -199,10 +242,15 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         description: 'Backup power stations, hybrid inverters, and off-grid energy kits.',
         websiteUrl: 'https://nyamirambosolar.rw',
         locationLabel: 'Kigali, Nyarugenge',
+        businessAddress: 'KN 2 Ave, Nyamirambo, Kigali',
+        contactEmail: 'sales@nyamirambosolar.rw',
+        contactPhone: '+250 783 412 880',
         countryCode: 'RW',
         defaultCurrency: 'RWF',
         deliveryDestinations: ['Kigali City'],
+        productCategoryIds: ['cat-solar', 'cat-electronics'],
         isActive: true,
+        isApproved: false,
         createdAt: d(3),
       },
     );
@@ -1196,6 +1244,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     ],
     notifications,
     subscriptionPlans: core.subscriptionPlans,
+    vendorIntegrations: [],
     orders,
     auditLogs: [
       {
@@ -1268,16 +1317,50 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
   // Reconcile any missing currency metadata
   db.currencies = db.currencies.map((c) => coreCurrenciesByCode.get(c.code) ? { ...coreCurrenciesByCode.get(c.code)!, ...c } : c);
 
-  db.vendors = (db.vendors || []).map((v) => ({
-    ...v,
-    supportedCountries: v.supportedCountries ?? [v.countryCode],
-    crossBorderEnabled: v.crossBorderEnabled ?? false,
-  }));
+  const legacyPlanMap: Record<string, string> = {
+    'plan-starter': 'plan-basic',
+    'plan-growth': 'plan-professional',
+    'plan-pro': 'plan-enterprise',
+  };
+  const corePlanById = new Map(core.subscriptionPlans.map((p) => [p.id, p]));
+  const existingPlans = (db.subscriptionPlans || []).filter((p) => !legacyPlanMap[p.id]);
+  const existingPlanIds = new Set(existingPlans.map((p) => p.id));
+  db.subscriptionPlans = [
+    ...existingPlans.map((p) => {
+      const def = corePlanById.get(p.id);
+      return def ? { ...def, ...p, tier: p.tier ?? def.tier, listingVisibility: p.listingVisibility ?? def.listingVisibility, feedIntegrationsEnabled: p.feedIntegrationsEnabled ?? def.feedIntegrationsEnabled, maxVariantsPerProduct: p.maxVariantsPerProduct ?? def.maxVariantsPerProduct, trialDays: p.trialDays ?? def.trialDays, isActive: p.isActive ?? def.isActive } : p;
+    }),
+    ...core.subscriptionPlans.filter((p) => !existingPlanIds.has(p.id)),
+  ].sort((a, b) => a.monthlyPriceRwf - b.monthlyPriceRwf);
 
-  db.stores = (db.stores || []).map((s) => ({
-    ...s,
-    deliveryDestinations: s.deliveryDestinations ?? [],
-  }));
+  db.vendorIntegrations = db.vendorIntegrations ?? [];
+
+  db.vendors = (db.vendors || []).map((v) => {
+    const countryDefault = db.countries.find((c) => c.code === v.countryCode)?.defaultCurrency ?? 'RWF';
+    const mappedPlan = legacyPlanMap[v.subscriptionPlanId] ?? v.subscriptionPlanId ?? 'plan-free-trial';
+    const canonicalStatus = canonicalizeVerificationStatus(v.verificationStatus);
+    return {
+      ...v,
+      defaultCurrency: v.defaultCurrency ?? countryDefault,
+      supportedCountries: v.supportedCountries ?? [v.countryCode],
+      crossBorderEnabled: v.crossBorderEnabled ?? false,
+      productCategoryIds: v.productCategoryIds ?? [],
+      verificationDocuments: v.verificationDocuments ?? [],
+      verificationStatus: canonicalStatus,
+      subscriptionPlanId: mappedPlan,
+      subscriptionStatus: v.subscriptionStatus ?? (mappedPlan === 'plan-free-trial' ? 'trial' : 'active'),
+    };
+  });
+
+  db.stores = (db.stores || []).map((s) => {
+    const ownerVendor = db.vendors.find((v) => v.id === s.vendorId);
+    return {
+      ...s,
+      deliveryDestinations: s.deliveryDestinations ?? [],
+      productCategoryIds: s.productCategoryIds ?? ownerVendor?.productCategoryIds ?? [],
+      isApproved: s.isApproved ?? (ownerVendor ? canonicalizeVerificationStatus(ownerVendor.verificationStatus) === 'verified' : true),
+    };
+  });
 
   db.listings = (db.listings || []).map((l) => ({
     ...l,
@@ -1288,6 +1371,9 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
     deliveryDestinations: l.deliveryDestinations ?? [],
     listingType: l.listingType ?? (l.dataProvenance === 'authorized_feed' ? 'authorized_feed' : 'local_stock'),
     lastVerifiedAt: l.lastVerifiedAt ?? l.lastScannedAt,
+    clickCount: l.clickCount ?? 0,
+    searchAppearances: l.searchAppearances ?? 0,
+    variants: l.variants ?? [],
   }));
 
   db.users = (db.users || []).map((u) => ({
@@ -1376,12 +1462,17 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
 export class DevPreviewRepository implements MarketHubRepository {
   readonly mode = 'dev_preview' as const;
   private cachedDb: MarketHubDatabase | null = null;
+  private readonly dbPath: string;
+
+  constructor(dbPath = DB_PATH) {
+    this.dbPath = dbPath;
+  }
 
   private getDb(): MarketHubDatabase {
     if (this.cachedDb) return this.cachedDb;
     try {
-      if (fs.existsSync(DB_PATH)) {
-        const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')) as MarketHubDatabase;
+      if (fs.existsSync(this.dbPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.dbPath, 'utf8')) as MarketHubDatabase;
         this.cachedDb = hydrateLegacyDb(parsed);
         return this.cachedDb;
       }
@@ -1396,12 +1487,13 @@ export class DevPreviewRepository implements MarketHubRepository {
   private saveDb(db: MarketHubDatabase): void {
     this.cachedDb = db;
     try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+      const dir = path.dirname(this.dbPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
       }
-      const tmpPath = path.resolve(DATA_DIR, 'markethub-db.tmp.json');
+      const tmpPath = `${this.dbPath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-      fs.renameSync(tmpPath, DB_PATH);
+      fs.renameSync(tmpPath, this.dbPath);
     } catch (err) {
       console.warn('[DevPreviewRepository] Disk persistence skipped (running in-memory):', err instanceof Error ? err.message : err);
     }
@@ -1435,9 +1527,9 @@ export class DevPreviewRepository implements MarketHubRepository {
       categories: db.categories,
       products: db.products.filter((p) => p.isApproved),
       listings: db.listings.filter((l) => l.isApproved),
-      stores: db.stores.filter((s) => s.isActive),
+      stores: db.stores.filter((s) => s.isActive && s.isApproved !== false),
       vendors: db.vendors
-        .filter((v) => v.verificationStatus === 'approved')
+        .filter((v) => canonicalizeVerificationStatus(v.verificationStatus) === 'verified')
         .map((v) => ({
           id: v.id,
           businessName: v.businessName,
@@ -1536,7 +1628,12 @@ export class DevPreviewRepository implements MarketHubRepository {
         searchedAt: new Date().toISOString(),
       });
       if (db.searches.length > 200) db.searches = db.searches.slice(0, 200);
-      for (const item of results.slice(0, 5)) item.product.searchCount += 1;
+      for (const item of results.slice(0, 5)) {
+        item.product.searchCount += 1;
+        for (const lst of item.listings) {
+          lst.searchAppearances = (lst.searchAppearances ?? 0) + 1;
+        }
+      }
       this.saveDb(db);
     }
 
@@ -1876,39 +1973,68 @@ export class DevPreviewRepository implements MarketHubRepository {
   async upsertVendorStore(input: Parameters<MarketHubRepository['upsertVendorStore']>[0]) {
     const db = this.getDb();
     const now = new Date().toISOString();
-    const supportedCountries = input.supportedCountries?.length ? input.supportedCountries : [input.countryCode];
+    const { country, currency } = resolveVendorCountryAndCurrency(
+      input.countryCode,
+      input.defaultCurrency,
+      db.countries,
+    );
+    const supportedCountries = input.supportedCountries?.length
+      ? Array.from(new Set([country.code, ...input.supportedCountries]))
+      : [country.code];
     const deliveryDestinations = input.deliveryDestinations ?? [];
-    const defaultCurr = db.countries.find((c) => c.code === input.countryCode)?.defaultCurrency ?? 'RWF';
-    let vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
-    if (!vendor) {
+    const productCategoryIds = Array.isArray(input.productCategoryIds)
+      ? input.productCategoryIds.filter((id) => db.categories.some((c) => c.id === id || c.slug === id))
+      : undefined;
+
+    const existingVendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
+    let vendor: Vendor;
+    if (!existingVendor) {
+      const trialPlan = db.subscriptionPlans.find((p) => p.id === 'plan-free-trial') ?? db.subscriptionPlans[0];
+      const trialDays = trialPlan?.trialDays ?? 30;
       vendor = {
         id: `vnd-${Date.now()}`,
         ownerUserId: input.ownerUserId,
         businessName: input.businessName,
         registrationNumber: input.registrationNumber || 'PENDING-REG',
-        contactEmail: input.ownerEmail,
+        taxId: input.taxId || undefined,
+        contactEmail: input.contactEmail || input.ownerEmail,
         contactPhone: input.contactPhone,
-        countryCode: input.countryCode,
+        countryCode: country.code,
+        defaultCurrency: currency,
         supportedCountries,
         crossBorderEnabled: Boolean(input.crossBorderEnabled),
         city: input.city,
+        businessAddress: input.businessAddress || '',
+        productCategoryIds: productCategoryIds ?? [],
+        logoUrl: input.logoUrl || undefined,
+        verificationDocuments: input.verificationDocuments ?? [],
         verificationStatus: 'pending',
         internalCheckoutEnabled: false,
-        subscriptionPlanId: 'plan-starter',
+        subscriptionPlanId: trialPlan?.id ?? 'plan-free-trial',
+        subscriptionStatus: trialDays > 0 ? 'trial' : 'active',
+        trialEndsAt: trialDays > 0 ? new Date(Date.now() + trialDays * 86400_000).toISOString() : null,
         createdAt: now,
       };
       db.vendors.unshift(vendor);
     } else {
+      vendor = existingVendor;
       vendor.businessName = input.businessName;
       vendor.registrationNumber = input.registrationNumber || vendor.registrationNumber;
+      if (input.taxId !== undefined) vendor.taxId = input.taxId || undefined;
+      if (input.contactEmail) vendor.contactEmail = input.contactEmail;
       vendor.contactPhone = input.contactPhone || vendor.contactPhone;
       vendor.city = input.city;
-      vendor.countryCode = input.countryCode;
+      if (input.businessAddress !== undefined) vendor.businessAddress = input.businessAddress;
+      vendor.countryCode = country.code;
+      vendor.defaultCurrency = currency;
       vendor.supportedCountries = supportedCountries;
       if (typeof input.crossBorderEnabled === 'boolean') vendor.crossBorderEnabled = input.crossBorderEnabled;
+      if (productCategoryIds !== undefined) vendor.productCategoryIds = productCategoryIds;
+      if (input.logoUrl !== undefined) vendor.logoUrl = input.logoUrl || undefined;
+      if (input.verificationDocuments !== undefined) vendor.verificationDocuments = input.verificationDocuments;
     }
 
-    let store = db.stores.find((s) => s.vendorId === vendor!.id);
+    let store = db.stores.find((s) => s.vendorId === vendor.id);
     if (!store) {
       store = {
         id: `str-${Date.now()}`,
@@ -1917,11 +2043,18 @@ export class DevPreviewRepository implements MarketHubRepository {
         slug: `${input.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
         description: input.description,
         websiteUrl: input.websiteUrl,
-        locationLabel: `${input.city}, ${input.countryCode}`,
-        countryCode: input.countryCode,
-        defaultCurrency: defaultCurr,
+        logoUrl: input.logoUrl || vendor.logoUrl,
+        locationLabel: `${input.city}, ${country.code}`,
+        businessAddress: input.businessAddress || vendor.businessAddress,
+        contactEmail: input.contactEmail || vendor.contactEmail,
+        contactPhone: input.contactPhone || vendor.contactPhone,
+        countryCode: country.code,
+        defaultCurrency: currency,
         deliveryDestinations,
+        productCategoryIds: productCategoryIds ?? vendor.productCategoryIds ?? [],
         isActive: true,
+        isApproved: canonicalizeVerificationStatus(vendor.verificationStatus) === 'verified',
+        approvedAt: canonicalizeVerificationStatus(vendor.verificationStatus) === 'verified' ? now : null,
         createdAt: now,
       };
       db.stores.unshift(store);
@@ -1929,20 +2062,50 @@ export class DevPreviewRepository implements MarketHubRepository {
       store.name = input.storeName;
       store.description = input.description;
       store.websiteUrl = input.websiteUrl;
-      store.locationLabel = `${input.city}, ${input.countryCode}`;
-      store.countryCode = input.countryCode;
-      store.defaultCurrency = defaultCurr;
+      if (input.logoUrl !== undefined) store.logoUrl = input.logoUrl || undefined;
+      store.locationLabel = `${input.city}, ${country.code}`;
+      if (input.businessAddress !== undefined) store.businessAddress = input.businessAddress;
+      if (input.contactEmail) store.contactEmail = input.contactEmail;
+      if (input.contactPhone) store.contactPhone = input.contactPhone;
+      store.countryCode = country.code;
+      store.defaultCurrency = currency;
       if (input.deliveryDestinations) store.deliveryDestinations = deliveryDestinations;
+      if (productCategoryIds !== undefined) store.productCategoryIds = productCategoryIds;
     }
     this.saveDb(db);
     return { vendor, store };
+  }
+
+  private assertVendorPublishingAllowance(db: MarketHubDatabase, vendor: Vendor | undefined, store: MarketHubDatabase['stores'][number] | undefined, incomingCount = 1) {
+    if (!vendor) {
+      return { publishLiveImmediately: true, plan: db.subscriptionPlans[0] };
+    }
+    const policy = canVendorPublishProducts(vendor.verificationStatus);
+    if (!policy.allowed) {
+      throw new Error(`FORBIDDEN: ${policy.reason}`);
+    }
+    const plan = db.subscriptionPlans.find((p) => p.id === vendor.subscriptionPlanId) ?? db.subscriptionPlans[0];
+    if (plan) {
+      const currentCount = db.listings.filter(
+        (l) => (store && l.storeId === store.id) || l.sellerId === vendor.id,
+      ).length;
+      if (currentCount + incomingCount > plan.maxListings) {
+        throw new Error(
+          `PLAN_LIMIT: Your ${plan.name} plan allows up to ${plan.maxListings} products (currently ${currentCount}). Upgrade your subscription plan to publish more listings.`,
+        );
+      }
+    }
+    return { publishLiveImmediately: policy.publishLiveImmediately, plan };
   }
 
   async createVendorProduct(input: Parameters<MarketHubRepository['createVendorProduct']>[0]) {
     const db = this.getDb();
     const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
     const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
+    const { publishLiveImmediately, plan } = this.assertVendorPublishingAllowance(db, vendor, store, 1);
     const now = new Date().toISOString();
+
+    const sanitizedVariants = sanitizeProductVariants(input.variants, plan?.maxVariantsPerProduct ?? 10);
 
     let bestUncertain: { product: Product; score: ReturnType<typeof computeProductMatchScore> } | null = null;
     let product = db.products.find((p) => {
@@ -1954,17 +2117,26 @@ export class DevPreviewRepository implements MarketHubRepository {
     });
 
     if (!product) {
+      const cat = db.categories.find((c) => c.id === input.categoryId || c.slug === input.categoryId) ?? db.categories[0];
+      const specs: Record<string, string> = { Brand: input.brand, Condition: input.condition };
+      if (input.color) specs.Color = input.color;
+      if (input.sizeLabel) specs.Size = input.sizeLabel;
+      if (input.packaging) specs.Packaging = input.packaging;
       product = {
         id: `prd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         canonicalSlug: `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
         name: input.name,
         brand: normalizeBrandName(input.brand, input.name) || input.brand,
         modelCode: input.modelCode || 'VENDOR-SKU',
+        gtin: input.gtin || undefined,
+        color: input.color || undefined,
+        sizeLabel: input.sizeLabel || undefined,
+        packaging: input.packaging || undefined,
         normalizedSpecsKey: input.name.toLowerCase(),
-        categoryId: input.categoryId,
+        categoryId: cat?.id ?? input.categoryId,
         description: input.description,
-        images: [],
-        specs: { Brand: input.brand, Condition: input.condition },
+        images: input.imageUrl ? [input.imageUrl] : [],
+        specs,
         searchCount: 1,
         viewCount: 1,
         isApproved: true,
@@ -1972,6 +2144,9 @@ export class DevPreviewRepository implements MarketHubRepository {
         updatedAt: now,
       };
       db.products.unshift(product);
+    } else if (input.imageUrl && product.images.length === 0) {
+      product.images = [input.imageUrl];
+      product.updatedAt = now;
     }
 
     const sellerCountry = vendor?.countryCode ?? store?.countryCode ?? 'RW';
@@ -1999,6 +2174,13 @@ export class DevPreviewRepository implements MarketHubRepository {
       listingType: input.listingType ?? (availableCountries.length > 1 ? 'cross_border' : 'local_stock'),
       rawTitle: input.name,
       productUrl: input.productUrl,
+      imageUrl: input.imageUrl || undefined,
+      gtin: input.gtin || undefined,
+      modelNumber: input.modelCode || undefined,
+      color: input.color || undefined,
+      sizeLabel: input.sizeLabel || undefined,
+      packaging: input.packaging || undefined,
+      variants: sanitizedVariants,
       condition: input.condition,
       availability: input.stockQuantity > 0 ? (input.stockQuantity <= 3 ? 'low_stock' : 'in_stock') : 'out_of_stock',
       stockQuantity: Math.max(0, Math.floor(input.stockQuantity)),
@@ -2008,7 +2190,9 @@ export class DevPreviewRepository implements MarketHubRepository {
       dataProvenance: 'verified_vendor',
       purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
       isSponsored: false,
-      isApproved: true,
+      isApproved: publishLiveImmediately,
+      clickCount: 0,
+      searchAppearances: 0,
       lastVerifiedAt: now,
       lastScannedAt: now,
       createdAt: now,
@@ -2063,13 +2247,27 @@ export class DevPreviewRepository implements MarketHubRepository {
 
     const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
     const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
+    const { publishLiveImmediately, plan } = this.assertVendorPublishingAllowance(db, vendor, store, 0);
+    if (vendor && plan && !plan.csvBulkImport) {
+      throw new Error(`PLAN_LIMIT: CSV bulk import is not enabled on your ${plan.name} plan.`);
+    }
+
     const sellerName = store?.name ?? vendor?.businessName ?? input.ownerEmail;
     const sellerCountry = vendor?.countryCode ?? store?.countryCode ?? 'RW';
     const now = new Date().toISOString();
     let importedCount = 0;
     let duplicatesSkipped = 0;
+    const errors = [...parsed.errors];
+    const currentCount = vendor
+      ? db.listings.filter((l) => (store && l.storeId === store.id) || l.sellerId === vendor.id).length
+      : 0;
+    const maxListings = plan?.maxListings ?? 10000;
 
     for (const row of parsed.rows) {
+      if (vendor && currentCount + importedCount >= maxListings) {
+        errors.push(`Reached ${plan?.name ?? 'plan'} limit of ${maxListings} products; remaining rows skipped.`);
+        break;
+      }
       const dup = detectDuplicateListing(
         {
           marketplaceId: 'mkt-vendor-portal',
@@ -2111,7 +2309,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       }
 
       const listingId = `lst-${Date.now()}-${importedCount}`;
-      const availability: AvailabilityStatus = row.stockQuantity > 0 ? 'in_stock' : 'out_of_stock';
+      const availability: AvailabilityStatus = row.stockQuantity > 0 ? (row.stockQuantity <= 3 ? 'low_stock' : 'in_stock') : 'out_of_stock';
       db.listings.unshift({
         id: listingId,
         productId: product.id,
@@ -2136,7 +2334,10 @@ export class DevPreviewRepository implements MarketHubRepository {
         dataProvenance: 'verified_vendor',
         purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
         isSponsored: false,
-        isApproved: true,
+        isApproved: publishLiveImmediately,
+        clickCount: 0,
+        searchAppearances: 0,
+        variants: [],
         lastVerifiedAt: now,
         lastScannedAt: now,
         createdAt: now,
@@ -2162,25 +2363,28 @@ export class DevPreviewRepository implements MarketHubRepository {
     }
 
     this.saveDb(db);
-    return { importedCount, duplicatesSkipped, errors: parsed.errors };
+    return { importedCount, duplicatesSkipped, errors };
   }
 
-  async updateVendorListing(input: {
-    listingId: string;
-    actorUserId: string;
-    isAdmin: boolean;
-    currentPrice?: number;
-    stockQuantity?: number;
-  }): Promise<ProductListing> {
+  async updateVendorListing(input: Parameters<MarketHubRepository['updateVendorListing']>[0]): Promise<ProductListing> {
     const db = this.getDb();
     const listing = db.listings.find((l) => l.id === input.listingId);
     if (!listing) throw new Error('Listing not found.');
 
+    let maxVariants = 20;
     if (!input.isAdmin) {
       const vendor = db.vendors.find((v) => v.ownerUserId === input.actorUserId);
       const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : null;
-      if (!store || listing.storeId !== store.id) {
+      if (!store || (listing.storeId !== store.id && listing.sellerId !== vendor?.id)) {
         throw new Error('FORBIDDEN: You can only modify your own store listings.');
+      }
+      if (vendor) {
+        const policy = canVendorPublishProducts(vendor.verificationStatus);
+        if (!policy.allowed) {
+          throw new Error(`FORBIDDEN: ${policy.reason}`);
+        }
+        const plan = db.subscriptionPlans.find((p) => p.id === vendor.subscriptionPlanId);
+        maxVariants = plan?.maxVariantsPerProduct ?? 10;
       }
     }
 
@@ -2194,6 +2398,20 @@ export class DevPreviewRepository implements MarketHubRepository {
       listing.stockQuantity = qty;
       nextAvailability = qty === 0 ? 'out_of_stock' : qty <= 3 ? 'low_stock' : 'in_stock';
       listing.availability = nextAvailability;
+    }
+
+    if (input.imageUrl !== undefined) {
+      listing.imageUrl = input.imageUrl || undefined;
+      if (input.imageUrl) {
+        const prod = db.products.find((p) => p.id === listing.productId);
+        if (prod && prod.images.length === 0) {
+          prod.images = [input.imageUrl];
+        }
+      }
+    }
+
+    if (input.variants !== undefined) {
+      listing.variants = sanitizeProductVariants(input.variants, maxVariants);
     }
 
     const priceChanged = input.currentPrice !== undefined && input.currentPrice !== prevPrice;
@@ -2245,8 +2463,279 @@ export class DevPreviewRepository implements MarketHubRepository {
     }
 
     listing.lastScannedAt = now;
+    listing.lastVerifiedAt = now;
     this.saveDb(db);
     return listing;
+  }
+
+  async listVendorIntegrations(ownerUserId: string, isAdmin = false): Promise<VendorIntegration[]> {
+    const db = this.getDb();
+    if (isAdmin) return db.vendorIntegrations;
+    const vendor = db.vendors.find((v) => v.ownerUserId === ownerUserId);
+    if (!vendor) return [];
+    return db.vendorIntegrations.filter((i) => i.vendorId === vendor.id);
+  }
+
+  async upsertVendorIntegration(
+    input: Parameters<MarketHubRepository['upsertVendorIntegration']>[0],
+  ): Promise<VendorIntegration> {
+    const db = this.getDb();
+    const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
+    if (!vendor) {
+      throw new Error('Register your merchant profile before connecting a store feed.');
+    }
+    const store = db.stores.find((s) => s.vendorId === vendor.id);
+    if (!store) {
+      throw new Error('Store profile not found for this merchant.');
+    }
+    const policy = canVendorPublishProducts(vendor.verificationStatus);
+    if (!policy.allowed) {
+      throw new Error(`FORBIDDEN: ${policy.reason}`);
+    }
+    const plan = db.subscriptionPlans.find((p) => p.id === vendor.subscriptionPlanId);
+    if (plan && plan.feedIntegrationsEnabled === false) {
+      throw new Error(`PLAN_LIMIT: Store feed integrations require Professional, Enterprise, or Free Trial plan.`);
+    }
+
+    const normalizedUrl = normalizeMerchantIntegrationUrl(input.platform, input.endpointUrl);
+    const now = new Date().toISOString();
+    const existing = input.id
+      ? db.vendorIntegrations.find((i) => i.id === input.id && i.vendorId === vendor.id)
+      : undefined;
+
+    if (existing) {
+      existing.platform = input.platform;
+      existing.label = input.label.trim().slice(0, 120);
+      existing.endpointUrl = normalizedUrl;
+      existing.authHeaderEnv = input.authHeaderEnv?.trim() || undefined;
+      existing.syncFrequencyMinutes = Math.max(30, Math.min(10080, Number(input.syncFrequencyMinutes ?? existing.syncFrequencyMinutes)));
+      existing.isEnabled = input.isEnabled ?? existing.isEnabled;
+      existing.updatedAt = now;
+      this.saveDb(db);
+      return existing;
+    }
+
+    const integration: VendorIntegration = {
+      id: `vint-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      vendorId: vendor.id,
+      storeId: store.id,
+      platform: input.platform,
+      label: input.label.trim().slice(0, 120),
+      endpointUrl: normalizedUrl,
+      authHeaderEnv: input.authHeaderEnv?.trim() || undefined,
+      syncFrequencyMinutes: Math.max(30, Math.min(10080, Number(input.syncFrequencyMinutes ?? 720))),
+      isEnabled: input.isEnabled ?? true,
+      lastSyncAt: null,
+      lastStatus: 'never_synced',
+      lastError: null,
+      importedCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.vendorIntegrations.unshift(integration);
+    this.addAudit(db, input.ownerEmail, 'UPSERT_VENDOR_INTEGRATION', 'vendor_integration', integration.id, `Configured ${integration.platform} integration "${integration.label}".`);
+    this.saveDb(db);
+    return integration;
+  }
+
+  async deleteVendorIntegration(integrationId: string, actorUserId: string, isAdmin: boolean): Promise<boolean> {
+    const db = this.getDb();
+    const idx = db.vendorIntegrations.findIndex((i) => i.id === integrationId);
+    if (idx === -1) return false;
+    if (!isAdmin) {
+      const vendor = db.vendors.find((v) => v.ownerUserId === actorUserId);
+      if (!vendor || db.vendorIntegrations[idx].vendorId !== vendor.id) {
+        throw new Error('FORBIDDEN: You can only remove your own store integrations.');
+      }
+    }
+    db.vendorIntegrations.splice(idx, 1);
+    this.saveDb(db);
+    return true;
+  }
+
+  async recordVendorIntegrationSync(
+    input: Parameters<MarketHubRepository['recordVendorIntegrationSync']>[0],
+  ) {
+    const db = this.getDb();
+    const integration = db.vendorIntegrations.find((i) => i.id === input.integrationId);
+    if (!integration) throw new Error('Store integration not found.');
+    const vendor = db.vendors.find((v) => v.id === integration.vendorId);
+    if (!vendor) throw new Error('Vendor profile not found.');
+    if (!input.isAdmin && vendor.ownerUserId !== input.ownerUserId) {
+      throw new Error('FORBIDDEN: You can only sync your own store integrations.');
+    }
+    const store = db.stores.find((s) => s.id === integration.storeId || s.vendorId === vendor.id);
+    const now = new Date().toISOString();
+
+    if (input.errorMessage) {
+      integration.lastSyncAt = now;
+      integration.lastStatus = 'error';
+      integration.lastError = input.errorMessage;
+      integration.updatedAt = now;
+      this.saveDb(db);
+      return { integration, importedCount: 0, duplicatesSkipped: 0, errors: [input.errorMessage] };
+    }
+
+    const { publishLiveImmediately, plan } = this.assertVendorPublishingAllowance(db, vendor, store, 0);
+    const maxListings = plan?.maxListings ?? 10000;
+    const currentCount = db.listings.filter((l) => (store && l.storeId === store.id) || l.sellerId === vendor.id).length;
+    const sellerName = store?.name ?? vendor.businessName;
+    const sellerCountry = vendor.countryCode;
+
+    let importedCount = 0;
+    let duplicatesSkipped = 0;
+    const errors: string[] = [];
+
+    for (const item of input.items) {
+      if (currentCount + importedCount >= maxListings) {
+        errors.push(`Reached ${plan?.name ?? 'plan'} limit of ${maxListings} products.`);
+        break;
+      }
+      const dup = detectDuplicateListing(
+        {
+          marketplaceId: `vendor-${integration.platform}`,
+          productUrl: item.productUrl,
+          sellerName,
+          rawTitle: item.title,
+        },
+        db.listings,
+      );
+      if (dup) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      let product = db.products.find((p) => {
+        const m = computeProductMatchScore(p.name, item.title);
+        return m.compatible && m.shouldGroup;
+      });
+      if (!product) {
+        const cat = db.categories.find((c) => c.slug === item.categorySlug || c.id === item.categorySlug) ?? db.categories[0];
+        product = {
+          id: `prd-${Date.now()}-${importedCount}-${Math.random().toString(36).slice(2, 4)}`,
+          canonicalSlug: `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`,
+          name: item.title,
+          brand: normalizeBrandName(item.brand, item.title) || item.brand,
+          modelCode: `${integration.platform.toUpperCase()}-${importedCount + 1}`,
+          normalizedSpecsKey: item.title.toLowerCase(),
+          categoryId: cat.id,
+          description: item.description,
+          images: item.imageUrl ? [item.imageUrl] : [],
+          specs: { Brand: item.brand, Source: integration.platform },
+          searchCount: 1,
+          viewCount: 1,
+          isApproved: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.products.unshift(product);
+      }
+
+      const availability: AvailabilityStatus =
+        item.stockQuantity > 0 ? (item.stockQuantity <= 3 ? 'low_stock' : 'in_stock') : 'out_of_stock';
+      const listingId = `lst-${Date.now()}-${importedCount}-${Math.random().toString(36).slice(2, 4)}`;
+      db.listings.unshift({
+        id: listingId,
+        productId: product.id,
+        sellerId: vendor.id,
+        marketplaceId: `vendor-${integration.platform}`,
+        storeId: store?.id,
+        externalListingId: item.externalId,
+        sellerName,
+        sellerLocation: store?.locationLabel ?? `${vendor.city}, ${vendor.countryCode}`,
+        countryCode: sellerCountry,
+        sellerCountryCode: sellerCountry,
+        availableCountries: vendor.supportedCountries?.length ? vendor.supportedCountries : [sellerCountry],
+        deliveryDestinations: store?.deliveryDestinations ?? [],
+        listingType: 'authorized_feed',
+        rawTitle: item.title,
+        productUrl: item.productUrl,
+        imageUrl: item.imageUrl,
+        variants: sanitizeProductVariants(item.variants, plan?.maxVariantsPerProduct ?? 10),
+        condition: item.condition,
+        availability,
+        stockQuantity: item.stockQuantity,
+        currentPrice: item.price,
+        originalPrice: null,
+        currencyCode: item.currency,
+        dataProvenance: 'authorized_feed',
+        purchaseChannel: vendor.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
+        isSponsored: false,
+        isApproved: publishLiveImmediately,
+        clickCount: 0,
+        searchAppearances: 0,
+        lastVerifiedAt: now,
+        lastScannedAt: now,
+        createdAt: now,
+      });
+      db.priceHistory.push({
+        id: `ph-${Date.now()}-${importedCount}-${Math.random().toString(36).slice(2, 4)}`,
+        listingId,
+        productId: product.id,
+        countryCode: sellerCountry,
+        previousPrice: null,
+        newPrice: item.price,
+        price: item.price,
+        originalCurrency: item.currency,
+        currencyCode: item.currency,
+        normalizedCurrency: 'RWF',
+        normalizedRwf: convertCurrency(item.price, item.currency, 'RWF', db.currencies),
+        source: `${sellerName} (${integration.platform})`,
+        availabilityBefore: null,
+        availabilityAfter: availability,
+        recordedAt: now,
+      });
+      importedCount += 1;
+    }
+
+    integration.lastSyncAt = now;
+    integration.lastStatus = 'ok';
+    integration.lastError = errors.length ? errors[0] : null;
+    integration.importedCount = (integration.importedCount ?? 0) + importedCount;
+    integration.updatedAt = now;
+    this.addAudit(db, input.ownerEmail, 'SYNC_VENDOR_INTEGRATION', 'vendor_integration', integration.id, `Synced ${importedCount} products (${duplicatesSkipped} duplicates skipped) via ${integration.platform}.`);
+    this.saveDb(db);
+    return { integration, importedCount, duplicatesSkipped, errors };
+  }
+
+  async updateVendorSubscriptionPlan(ownerUserId: string, planId: string): Promise<Vendor> {
+    const db = this.getDb();
+    const vendor = db.vendors.find((v) => v.ownerUserId === ownerUserId);
+    if (!vendor) throw new Error('Register your business profile before selecting a subscription plan.');
+    const plan = db.subscriptionPlans.find((p) => p.id === planId && p.isActive !== false);
+    if (!plan) throw new Error('Subscription plan not found or inactive.');
+    vendor.subscriptionPlanId = plan.id;
+    vendor.subscriptionStatus = plan.tier === 'free_trial' ? 'trial' : 'active';
+    if (plan.tier === 'free_trial' && !vendor.trialEndsAt) {
+      vendor.trialEndsAt = new Date(Date.now() + (plan.trialDays ?? 30) * 86400_000).toISOString();
+    }
+    this.addAudit(db, vendor.contactEmail, 'CHANGE_VENDOR_PLAN', 'vendor', vendor.id, `Switched subscription plan to ${plan.name}.`);
+    this.saveDb(db);
+    return vendor;
+  }
+
+  async getVendorAnalytics(ownerUserId: string): Promise<VendorAnalyticsReport | null> {
+    const db = this.getDb();
+    const vendor = db.vendors.find((v) => v.ownerUserId === ownerUserId);
+    if (!vendor) return null;
+    const store = db.stores.find((s) => s.vendorId === vendor.id) ?? null;
+    const plan = db.subscriptionPlans.find((p) => p.id === vendor.subscriptionPlanId) ?? null;
+    return buildVendorAnalyticsReport({
+      vendor,
+      store,
+      plan,
+      products: db.products,
+      allListings: db.listings,
+      currencies: db.currencies,
+    });
+  }
+
+  async recordListingClick(listingId: string): Promise<boolean> {
+    const db = this.getDb();
+    const listing = db.listings.find((l) => l.id === listingId);
+    if (!listing) return false;
+    listing.clickCount = (listing.clickCount ?? 0) + 1;
+    this.saveDb(db);
+    return true;
   }
 
   async listConnectors() {
@@ -2754,15 +3243,111 @@ export class DevPreviewRepository implements MarketHubRepository {
     return this.getDb().listings.find((l) => l.id === listingId) ?? null;
   }
 
-  async updateVendorStatus(vendorId: string, actorEmail: string, status: Vendor['verificationStatus'], internalCheckoutEnabled?: boolean) {
+  async updateVendorStatus(
+    vendorId: string,
+    actorEmail: string,
+    status: Vendor['verificationStatus'],
+    internalCheckoutEnabled?: boolean,
+    options?: {
+      verificationNote?: string;
+      storeApproved?: boolean;
+      subscriptionPlanId?: string;
+    },
+  ) {
     const db = this.getDb();
     const vendor = db.vendors.find((v) => v.id === vendorId);
     if (!vendor) return null;
-    vendor.verificationStatus = status;
-    if (typeof internalCheckoutEnabled === 'boolean') vendor.internalCheckoutEnabled = internalCheckoutEnabled;
-    this.addAudit(db, actorEmail, 'UPDATE_VENDOR_STATUS', 'vendor', vendor.id, `Set status=${status}, checkout=${vendor.internalCheckoutEnabled}.`);
+    const now = new Date().toISOString();
+    const canonicalStatus = canonicalizeVerificationStatus(status);
+    vendor.verificationStatus = canonicalStatus;
+    vendor.verifiedByEmail = actorEmail;
+    if (canonicalStatus === 'verified') {
+      vendor.verifiedAt = now;
+    }
+    if (options?.verificationNote !== undefined) {
+      vendor.verificationNote = options.verificationNote.trim();
+    }
+    if (typeof internalCheckoutEnabled === 'boolean') {
+      vendor.internalCheckoutEnabled = internalCheckoutEnabled;
+    }
+    if (options?.subscriptionPlanId && db.subscriptionPlans.some((p) => p.id === options.subscriptionPlanId)) {
+      vendor.subscriptionPlanId = options.subscriptionPlanId;
+    }
+
+    const store = db.stores.find((s) => s.vendorId === vendor.id);
+    if (store) {
+      const nextStoreApproved =
+        typeof options?.storeApproved === 'boolean'
+          ? options.storeApproved
+          : canonicalStatus === 'verified';
+      store.isApproved = nextStoreApproved;
+      if (nextStoreApproved && !store.approvedAt) store.approvedAt = now;
+    }
+
+    // Automatically approve staged listings on verification or hide listings on suspension/rejection
+    for (const lst of db.listings) {
+      if (lst.sellerId === vendor.id || (store && lst.storeId === store.id)) {
+        if (canonicalStatus === 'verified') {
+          lst.isApproved = true;
+        } else if (canonicalStatus === 'suspended' || canonicalStatus === 'rejected') {
+          lst.isApproved = false;
+        }
+      }
+    }
+
+    this.addAudit(
+      db,
+      actorEmail,
+      'UPDATE_VENDOR_STATUS',
+      'vendor',
+      vendor.id,
+      `Set status=${canonicalStatus}, storeApproved=${store?.isApproved ?? false}, checkout=${vendor.internalCheckoutEnabled}${options?.verificationNote ? `, note="${options.verificationNote}"` : ''}.`,
+    );
     this.saveDb(db);
     return vendor;
+  }
+
+  async updateSubscriptionPlanConfig(
+    planId: string,
+    actorEmail: string,
+    patch: Parameters<MarketHubRepository['updateSubscriptionPlanConfig']>[2],
+  ): Promise<SubscriptionPlan | null> {
+    const db = this.getDb();
+    const plan = db.subscriptionPlans.find((p) => p.id === planId);
+    if (!plan) return null;
+    if (patch.name !== undefined && patch.name.trim()) plan.name = patch.name.trim();
+    if (patch.targetAudience !== undefined) plan.targetAudience = patch.targetAudience.trim();
+    if (patch.monthlyPriceRwf !== undefined && Number.isFinite(patch.monthlyPriceRwf) && patch.monthlyPriceRwf >= 0) {
+      plan.monthlyPriceRwf = Math.round(patch.monthlyPriceRwf);
+    }
+    if (patch.maxListings !== undefined && Number.isFinite(patch.maxListings) && patch.maxListings >= 1) {
+      plan.maxListings = Math.floor(patch.maxListings);
+    }
+    if (patch.listingVisibility !== undefined) plan.listingVisibility = patch.listingVisibility;
+    if (typeof patch.csvBulkImport === 'boolean') plan.csvBulkImport = patch.csvBulkImport;
+    if (typeof patch.feedIntegrationsEnabled === 'boolean') plan.feedIntegrationsEnabled = patch.feedIntegrationsEnabled;
+    if (typeof patch.marketIntelAccess === 'boolean') plan.marketIntelAccess = patch.marketIntelAccess;
+    if (patch.maxVariantsPerProduct !== undefined && Number.isFinite(patch.maxVariantsPerProduct) && patch.maxVariantsPerProduct >= 1) {
+      plan.maxVariantsPerProduct = Math.floor(patch.maxVariantsPerProduct);
+    }
+    if (patch.trialDays !== undefined && Number.isFinite(patch.trialDays) && patch.trialDays >= 0) {
+      plan.trialDays = Math.floor(patch.trialDays);
+    }
+    if (patch.commissionRatePercent !== undefined && Number.isFinite(patch.commissionRatePercent) && patch.commissionRatePercent >= 0) {
+      plan.commissionRatePercent = Number(patch.commissionRatePercent);
+    }
+    if (typeof patch.isActive === 'boolean') plan.isActive = patch.isActive;
+
+    this.addAudit(
+      db,
+      actorEmail,
+      'UPDATE_SUBSCRIPTION_PLAN',
+      'subscription_plan',
+      plan.id,
+      `Updated ${plan.name}: maxListings=${plan.maxListings}, visibility=${plan.listingVisibility ?? 'standard'}, price=${plan.monthlyPriceRwf} RWF.`,
+    );
+    this.saveDb(db);
+    return plan;
   }
 
   async updateUserAccount(userId: string, actorEmail: string, patch: { isActive?: boolean; role?: UserRole }) {

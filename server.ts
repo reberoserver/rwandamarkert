@@ -11,7 +11,11 @@ import type {
   ListingType,
   MarketplaceConnector,
   ProductCondition,
+  ProductVariantOption,
+  SubscriptionPlan,
   UserRole,
+  VendorIntegrationPlatform,
+  VendorVerificationDocument,
 } from './shared/types.ts';
 import {
   areDemoAccountsEnabled,
@@ -24,6 +28,7 @@ import {
   signSessionToken,
   toPublicUser,
   verifyPassword,
+  verifySessionToken,
   type AuthedRequest,
 } from './server/auth.ts';
 import {
@@ -52,6 +57,12 @@ import {
   isEastAfricaImportCountry,
 } from './server/imports/estimator.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
+import {
+  fetchAuthorizedMerchantFeed,
+  parseMerchantIntegrationPayload,
+  resolveSafeUploadFile,
+  saveValidatedVendorUpload,
+} from './server/vendor-portal.ts';
 
 const VALID_LISTING_TYPES: ListingType[] = [
   'local_stock',
@@ -59,6 +70,21 @@ const VALID_LISTING_TYPES: ListingType[] = [
   'international_import',
   'authorized_feed',
 ];
+
+const VALID_VENDOR_INTEGRATION_PLATFORMS: VendorIntegrationPlatform[] = [
+  'woocommerce',
+  'shopify',
+  'authorized_json_feed',
+];
+
+const SAFE_INTERNAL_UPLOAD_PATH_RE = /^\/api\/uploads\/[a-z0-9][a-z0-9._-]{3,120}\.(png|jpg|jpeg|webp|pdf)$/i;
+
+async function validateMediaOrUploadUrl(rawUrl: string): Promise<{ valid: boolean; reason?: string }> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { valid: true };
+  if (SAFE_INTERNAL_UPLOAD_PATH_RE.test(trimmed)) return { valid: true };
+  return resolveAndValidateExternalUrl(trimmed, { allowLocalhost: false });
+}
 
 async function syncFxIfStale(repo: MarketHubRepository): Promise<void> {
   try {
@@ -235,7 +261,7 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   const asyncHandler =
     (fn: (req: AuthedRequest, res: express.Response, next: express.NextFunction) => Promise<void>) =>
@@ -851,7 +877,90 @@ async function startServer() {
     }),
   );
 
+  // Public customer click tracking for vendor analytics
+  app.post(
+    '/api/listings/:id/click',
+    rateLimit(60, 60_000),
+    asyncHandler(async (req, res) => {
+      const ok = await repo.recordListingClick(String(req.params.id));
+      res.json({ ok });
+    }),
+  );
+
+  // Validated vendor uploads serving (public logos/products; authenticated owner/admin for verification documents)
+  app.get(
+    '/api/uploads/:filename',
+    asyncHandler(async (req, res) => {
+      const filename = String(req.params.filename ?? '').trim();
+      const resolved = resolveSafeUploadFile(filename);
+      if (!resolved) {
+        res.status(404).json({ error: 'File not found.' });
+        return;
+      }
+
+      if (resolved.isDocument) {
+        const authHeader = String(req.headers.authorization ?? '');
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const session = token ? verifySessionToken(token) : null;
+        if (!session) {
+          res.status(401).json({ error: 'Authentication required to access verification documents.' });
+          return;
+        }
+        const isAdmin = session.role === 'admin' || session.role === 'super_admin';
+        if (!isAdmin) {
+          const profile = await repo.getUserProfileData(session.userId);
+          const ownsDoc = profile?.vendor?.verificationDocuments?.some((d) => d.url.endsWith(`/${filename}`));
+          if (!ownsDoc) {
+            res.status(403).json({ error: 'Access denied to this verification document.' });
+            return;
+          }
+        }
+      }
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', resolved.mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        resolved.isDocument ? `attachment; filename="${filename}"` : `inline; filename="${filename}"`,
+      );
+      res.setHeader('Cache-Control', resolved.isDocument ? 'private, no-store' : 'public, max-age=3600');
+      res.sendFile(resolved.filePath);
+    }),
+  );
+
   // --- Vendor Endpoints ---
+  app.post(
+    '/api/vendor/uploads',
+    rateLimit(25, 60_000),
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const purpose = String(req.body?.purpose ?? '').trim() as 'logo' | 'product' | 'document';
+      const fileName = String(req.body?.fileName ?? 'upload').trim();
+      const mimeType = String(req.body?.mimeType ?? '').trim();
+      const dataBase64 = String(req.body?.dataBase64 ?? '').trim();
+      if (!['logo', 'product', 'document'].includes(purpose)) {
+        res.status(400).json({ error: 'Upload purpose must be logo, product, or document.' });
+        return;
+      }
+      if (!dataBase64) {
+        res.status(400).json({ error: 'File content is required.' });
+        return;
+      }
+      try {
+        const saved = saveValidatedVendorUpload({
+          purpose,
+          fileName,
+          mimeType,
+          dataBase64,
+        });
+        res.status(201).json(saved);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'File upload rejected.' });
+      }
+    }),
+  );
+
   app.post(
     '/api/vendor/store',
     requireAuth,
@@ -860,9 +969,15 @@ async function startServer() {
       const businessName = String(req.body?.businessName ?? '').trim();
       const storeName = String(req.body?.storeName ?? '').trim();
       const registrationNumber = String(req.body?.registrationNumber ?? '').trim();
+      const taxId = req.body?.taxId !== undefined ? String(req.body.taxId).trim() : undefined;
+      const contactEmail = req.body?.contactEmail ? String(req.body.contactEmail).trim() : undefined;
       const contactPhone = String(req.body?.contactPhone ?? '').trim();
       const city = String(req.body?.city ?? 'Kigali').trim();
+      const businessAddress = req.body?.businessAddress !== undefined ? String(req.body.businessAddress).trim() : undefined;
       const countryCode = (String(req.body?.countryCode ?? 'RW').trim().toUpperCase() as CountryCode) || 'RW';
+      const defaultCurrency = req.body?.defaultCurrency
+        ? (String(req.body.defaultCurrency).trim().toUpperCase() as CurrencyCode)
+        : undefined;
       const supportedCountries = Array.isArray(req.body?.supportedCountries)
         ? (req.body.supportedCountries as unknown[])
             .map((c) => String(c).trim().toUpperCase())
@@ -873,6 +988,11 @@ async function startServer() {
       const deliveryDestinations = Array.isArray(req.body?.deliveryDestinations)
         ? (req.body.deliveryDestinations as unknown[]).map((d) => String(d).trim()).filter(Boolean)
         : undefined;
+      const productCategoryIds = Array.isArray(req.body?.productCategoryIds)
+        ? (req.body.productCategoryIds as unknown[]).map((c) => String(c).trim()).filter(Boolean)
+        : undefined;
+      const logoUrl = req.body?.logoUrl !== undefined ? String(req.body.logoUrl).trim() : undefined;
+      const rawDocs = Array.isArray(req.body?.verificationDocuments) ? req.body.verificationDocuments : undefined;
       const description = String(req.body?.description ?? '').trim();
       const websiteUrl = String(req.body?.websiteUrl ?? 'https://rwandamarkethub.rw').trim();
 
@@ -885,23 +1005,69 @@ async function startServer() {
         res.status(400).json({ error: `Invalid website URL: ${urlCheck.reason}` });
         return;
       }
+      if (logoUrl) {
+        const logoCheck = await validateMediaOrUploadUrl(logoUrl);
+        if (!logoCheck.valid) {
+          res.status(400).json({ error: `Invalid logo URL: ${logoCheck.reason}` });
+          return;
+        }
+      }
 
-      const result = await repo.upsertVendorStore({
-        ownerUserId: req.auth!.userId,
-        ownerEmail: req.auth!.email,
-        businessName,
-        storeName,
-        registrationNumber,
-        contactPhone,
-        city,
-        countryCode,
-        supportedCountries,
-        crossBorderEnabled,
-        deliveryDestinations,
-        description,
-        websiteUrl,
-      });
-      res.json(result);
+      let verificationDocuments: VendorVerificationDocument[] | undefined;
+      if (rawDocs) {
+        verificationDocuments = [];
+        for (const doc of rawDocs.slice(0, 10)) {
+          if (!doc || typeof doc !== 'object') continue;
+          const d = doc as Record<string, unknown>;
+          const docUrl = String(d.url ?? '').trim();
+          const check = await validateMediaOrUploadUrl(docUrl);
+          if (!check.valid) {
+            res.status(400).json({ error: `Invalid verification document URL: ${check.reason}` });
+            return;
+          }
+          verificationDocuments.push({
+            id: String(d.id ?? `doc-${Date.now()}-${verificationDocuments.length}`),
+            documentType: (['business_registration', 'tax_certificate', 'owner_id', 'trade_license', 'other'].includes(
+              String(d.documentType ?? ''),
+            )
+              ? String(d.documentType)
+              : 'business_registration') as VendorVerificationDocument['documentType'],
+            fileName: String(d.fileName ?? 'document').slice(0, 140),
+            mimeType: String(d.mimeType ?? 'application/pdf').slice(0, 80),
+            sizeBytes: Number.isFinite(Number(d.sizeBytes)) ? Math.max(0, Number(d.sizeBytes)) : 0,
+            url: docUrl,
+            uploadedAt: String(d.uploadedAt ?? new Date().toISOString()),
+          });
+        }
+      }
+
+      try {
+        const result = await repo.upsertVendorStore({
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          businessName,
+          storeName,
+          registrationNumber,
+          taxId,
+          contactEmail,
+          contactPhone,
+          city,
+          businessAddress,
+          countryCode,
+          defaultCurrency,
+          supportedCountries,
+          crossBorderEnabled,
+          deliveryDestinations,
+          productCategoryIds,
+          logoUrl,
+          verificationDocuments,
+          description,
+          websiteUrl,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save vendor profile.' });
+      }
     }),
   );
 
@@ -919,6 +1085,12 @@ async function startServer() {
       const condition = (String(req.body?.condition ?? 'new') as ProductCondition) || 'new';
       const stockQuantity = Number(req.body?.stockQuantity ?? 10);
       const productUrl = String(req.body?.productUrl ?? 'https://rwandamarkethub.rw').trim();
+      const imageUrl = req.body?.imageUrl ? String(req.body.imageUrl).trim() : undefined;
+      const gtin = req.body?.gtin ? String(req.body.gtin).trim() : undefined;
+      const color = req.body?.color ? String(req.body.color).trim() : undefined;
+      const sizeLabel = req.body?.sizeLabel ? String(req.body.sizeLabel).trim() : undefined;
+      const packaging = req.body?.packaging ? String(req.body.packaging).trim() : undefined;
+      const variants = Array.isArray(req.body?.variants) ? (req.body.variants as ProductVariantOption[]) : undefined;
       const requestedListingType = String(req.body?.listingType ?? 'local_stock').trim() as ListingType;
       const listingType = VALID_LISTING_TYPES.includes(requestedListingType) ? requestedListingType : 'local_stock';
       const availableCountries = Array.isArray(req.body?.availableCountries)
@@ -943,25 +1115,44 @@ async function startServer() {
         res.status(400).json({ error: `Invalid product URL: ${urlCheck.reason}` });
         return;
       }
+      if (imageUrl) {
+        const imgCheck = await validateMediaOrUploadUrl(imageUrl);
+        if (!imgCheck.valid) {
+          res.status(400).json({ error: `Invalid product image URL: ${imgCheck.reason}` });
+          return;
+        }
+      }
 
-      const result = await repo.createVendorProduct({
-        ownerUserId: req.auth!.userId,
-        ownerEmail: req.auth!.email,
-        name,
-        brand,
-        modelCode: req.body?.modelCode ? String(req.body.modelCode) : undefined,
-        categoryId,
-        description,
-        price,
-        currencyCode,
-        condition,
-        stockQuantity,
-        productUrl,
-        listingType,
-        availableCountries,
-        deliveryDestinations,
-      });
-      res.status(201).json(result);
+      try {
+        const result = await repo.createVendorProduct({
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          name,
+          brand,
+          modelCode: req.body?.modelCode ? String(req.body.modelCode) : undefined,
+          gtin,
+          color,
+          sizeLabel,
+          packaging,
+          categoryId,
+          description,
+          price,
+          currencyCode,
+          condition,
+          stockQuantity,
+          productUrl,
+          imageUrl,
+          variants,
+          listingType,
+          availableCountries,
+          deliveryDestinations,
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to publish product.';
+        const status = /^(FORBIDDEN|PLAN_LIMIT):/.test(msg) ? 403 : 400;
+        res.status(status).json({ error: msg.replace(/^(FORBIDDEN|PLAN_LIMIT):\s*/, '') });
+      }
     }),
   );
 
@@ -971,16 +1162,22 @@ async function startServer() {
     requireRoles(['vendor', 'admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
       const csvText = String(req.body?.csvText ?? '');
-      const result = await repo.importVendorCsv({
-        ownerUserId: req.auth!.userId,
-        ownerEmail: req.auth!.email,
-        csvText,
-      });
-      if (result.importedCount === 0 && result.errors.length > 0 && result.duplicatesSkipped === 0) {
-        res.status(400).json({ error: result.errors[0], errors: result.errors });
-        return;
+      try {
+        const result = await repo.importVendorCsv({
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          csvText,
+        });
+        if (result.importedCount === 0 && result.errors.length > 0 && result.duplicatesSkipped === 0) {
+          res.status(400).json({ error: result.errors[0], errors: result.errors });
+          return;
+        }
+        res.status(201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to import CSV.';
+        const status = /^(FORBIDDEN|PLAN_LIMIT):/.test(msg) ? 403 : 400;
+        res.status(status).json({ error: msg.replace(/^(FORBIDDEN|PLAN_LIMIT):\s*/, '') });
       }
-      res.status(201).json(result);
     }),
   );
 
@@ -992,10 +1189,19 @@ async function startServer() {
       const isAdmin = req.auth!.role === 'admin' || req.auth!.role === 'super_admin';
       const currentPrice = req.body?.currentPrice !== undefined ? Number(req.body.currentPrice) : undefined;
       const stockQuantity = req.body?.stockQuantity !== undefined ? Number(req.body.stockQuantity) : undefined;
+      const imageUrl = req.body?.imageUrl !== undefined ? String(req.body.imageUrl).trim() : undefined;
+      const variants = Array.isArray(req.body?.variants) ? (req.body.variants as ProductVariantOption[]) : undefined;
 
       if (currentPrice !== undefined && (!Number.isFinite(currentPrice) || currentPrice <= 0)) {
         res.status(400).json({ error: 'Price must be positive.' });
         return;
+      }
+      if (imageUrl) {
+        const imgCheck = await validateMediaOrUploadUrl(imageUrl);
+        if (!imgCheck.valid) {
+          res.status(400).json({ error: `Invalid product image URL: ${imgCheck.reason}` });
+          return;
+        }
       }
 
       try {
@@ -1005,13 +1211,192 @@ async function startServer() {
           isAdmin,
           currentPrice,
           stockQuantity,
+          imageUrl,
+          variants,
         });
         res.json({ listing });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to update listing.';
-        const status = /own store/i.test(msg) ? 403 : /not found/i.test(msg) ? 404 : 400;
-        res.status(status).json({ error: msg });
+        const status = /own store|FORBIDDEN/i.test(msg) ? 403 : /not found/i.test(msg) ? 404 : 400;
+        res.status(status).json({ error: msg.replace(/^FORBIDDEN:\s*/, '') });
       }
+    }),
+  );
+
+  app.get(
+    '/api/vendor/integrations',
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const isAdmin = req.auth!.role === 'admin' || req.auth!.role === 'super_admin';
+      const integrations = await repo.listVendorIntegrations(req.auth!.userId, isAdmin && String(req.query.all ?? '') === 'true');
+      res.json({ integrations });
+    }),
+  );
+
+  app.post(
+    '/api/vendor/integrations',
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const platform = String(req.body?.platform ?? '').trim() as VendorIntegrationPlatform;
+      const label = String(req.body?.label ?? '').trim();
+      const endpointUrl = String(req.body?.endpointUrl ?? '').trim();
+      const authHeaderEnv = req.body?.authHeaderEnv ? String(req.body.authHeaderEnv).trim() : undefined;
+      const syncFrequencyMinutes = req.body?.syncFrequencyMinutes !== undefined ? Number(req.body.syncFrequencyMinutes) : 720;
+
+      if (!VALID_VENDOR_INTEGRATION_PLATFORMS.includes(platform)) {
+        res.status(400).json({ error: 'Platform must be woocommerce, shopify, or authorized_json_feed.' });
+        return;
+      }
+      if (label.length < 2) {
+        res.status(400).json({ error: 'Integration label is required.' });
+        return;
+      }
+      if (authHeaderEnv && !validateConnectorAuthEnvName(authHeaderEnv)) {
+        res.status(400).json({ error: 'Invalid auth environment variable name. Use uppercase alphanumeric and underscores.' });
+        return;
+      }
+      const urlCheck = await resolveAndValidateExternalUrl(endpointUrl, { allowLocalhost: false });
+      if (!urlCheck.valid) {
+        res.status(400).json({ error: `Invalid integration URL: ${urlCheck.reason}` });
+        return;
+      }
+
+      try {
+        const integration = await repo.upsertVendorIntegration({
+          id: req.body?.id ? String(req.body.id) : undefined,
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          platform,
+          label,
+          endpointUrl,
+          authHeaderEnv,
+          syncFrequencyMinutes,
+          isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : true,
+        });
+        res.status(201).json({ integration });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to save store integration.';
+        const status = /^(FORBIDDEN|PLAN_LIMIT):/.test(msg) ? 403 : 400;
+        res.status(status).json({ error: msg.replace(/^(FORBIDDEN|PLAN_LIMIT):\s*/, '') });
+      }
+    }),
+  );
+
+  app.delete(
+    '/api/vendor/integrations/:id',
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const isAdmin = req.auth!.role === 'admin' || req.auth!.role === 'super_admin';
+      try {
+        const deleted = await repo.deleteVendorIntegration(String(req.params.id), req.auth!.userId, isAdmin);
+        if (!deleted) {
+          res.status(404).json({ error: 'Store integration not found.' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to delete store integration.';
+        res.status(/FORBIDDEN/i.test(msg) ? 403 : 400).json({ error: msg.replace(/^FORBIDDEN:\s*/, '') });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/vendor/integrations/:id/sync',
+    rateLimit(15, 60_000),
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const isAdmin = req.auth!.role === 'admin' || req.auth!.role === 'super_admin';
+      const integrations = await repo.listVendorIntegrations(req.auth!.userId, isAdmin);
+      const integration = integrations.find((i) => i.id === String(req.params.id));
+      if (!integration) {
+        res.status(404).json({ error: 'Store integration not found.' });
+        return;
+      }
+
+      const profile = await repo.getUserProfileData(req.auth!.userId);
+      const fallbackCurrency = profile?.vendor?.defaultCurrency ?? profile?.store?.defaultCurrency ?? 'RWF';
+      const countryCode = profile?.vendor?.countryCode ?? 'RW';
+
+      try {
+        let items;
+        if (req.body?.samplePayload !== undefined) {
+          const payloadText =
+            typeof req.body.samplePayload === 'string'
+              ? req.body.samplePayload
+              : JSON.stringify(req.body.samplePayload);
+          items = parseMerchantIntegrationPayload(
+            integration.platform,
+            payloadText,
+            integration.endpointUrl,
+            fallbackCurrency,
+            countryCode,
+          );
+        } else {
+          items = await fetchAuthorizedMerchantFeed(integration, fallbackCurrency, countryCode);
+        }
+
+        const result = await repo.recordVendorIntegrationSync({
+          integrationId: integration.id,
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          isAdmin,
+          items,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Store feed synchronization failed.';
+        if (/^(FORBIDDEN|PLAN_LIMIT):/.test(msg)) {
+          res.status(403).json({ error: msg.replace(/^(FORBIDDEN|PLAN_LIMIT):\s*/, '') });
+          return;
+        }
+        await repo.recordVendorIntegrationSync({
+          integrationId: integration.id,
+          ownerUserId: req.auth!.userId,
+          ownerEmail: req.auth!.email,
+          isAdmin,
+          items: [],
+          errorMessage: msg,
+        });
+        res.status(400).json({ error: msg });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/vendor/subscription',
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const planId = String(req.body?.planId ?? '').trim();
+      if (!planId) {
+        res.status(400).json({ error: 'planId is required.' });
+        return;
+      }
+      try {
+        const vendor = await repo.updateVendorSubscriptionPlan(req.auth!.userId, planId);
+        res.json({ vendor });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to switch plan.' });
+      }
+    }),
+  );
+
+  app.get(
+    '/api/vendor/analytics',
+    requireAuth,
+    requireRoles(['vendor', 'admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const report = await repo.getVendorAnalytics(req.auth!.userId);
+      if (!report) {
+        res.status(404).json({ error: 'Register your business profile to view store analytics.' });
+        return;
+      }
+      res.json(report);
     }),
   );
 
@@ -1130,21 +1515,73 @@ async function startServer() {
         return;
       }
       const status = String(req.body?.verificationStatus ?? '');
-      if (!['pending', 'approved', 'rejected', 'suspended'].includes(status)) {
-        res.status(400).json({ error: 'Invalid verification status.' });
+      if (!['pending', 'verified', 'approved', 'rejected', 'suspended'].includes(status)) {
+        res.status(400).json({ error: 'Invalid verification status. Use pending, verified, rejected, or suspended.' });
         return;
       }
       const vendor = await repo.updateVendorStatus(
         vendorId,
         req.auth!.email,
-        status as 'pending' | 'approved' | 'rejected' | 'suspended',
+        status as 'pending' | 'verified' | 'approved' | 'rejected' | 'suspended',
         typeof req.body?.internalCheckoutEnabled === 'boolean' ? req.body.internalCheckoutEnabled : undefined,
+        {
+          verificationNote: req.body?.verificationNote !== undefined ? String(req.body.verificationNote) : undefined,
+          storeApproved: typeof req.body?.storeApproved === 'boolean' ? req.body.storeApproved : undefined,
+          subscriptionPlanId: req.body?.subscriptionPlanId ? String(req.body.subscriptionPlanId) : undefined,
+        },
       );
       if (!vendor) {
         res.status(404).json({ error: 'Vendor not found.' });
         return;
       }
       res.json({ vendor });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/subscription-plans/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global administrator permission is required to configure subscription plans.' });
+        return;
+      }
+      const allowedVisibility: NonNullable<SubscriptionPlan['listingVisibility']>[] = [
+        'standard',
+        'priority',
+        'featured',
+        'enterprise_spotlight',
+      ];
+      const listingVisibility = req.body?.listingVisibility
+        ? (String(req.body.listingVisibility) as NonNullable<SubscriptionPlan['listingVisibility']>)
+        : undefined;
+      if (listingVisibility && !allowedVisibility.includes(listingVisibility)) {
+        res.status(400).json({ error: 'Invalid listing visibility tier.' });
+        return;
+      }
+      const updated = await repo.updateSubscriptionPlanConfig(String(req.params.id), req.auth!.email, {
+        name: req.body?.name !== undefined ? String(req.body.name) : undefined,
+        targetAudience: req.body?.targetAudience !== undefined ? String(req.body.targetAudience) : undefined,
+        monthlyPriceRwf: req.body?.monthlyPriceRwf !== undefined ? Number(req.body.monthlyPriceRwf) : undefined,
+        maxListings: req.body?.maxListings !== undefined ? Number(req.body.maxListings) : undefined,
+        listingVisibility,
+        csvBulkImport: typeof req.body?.csvBulkImport === 'boolean' ? req.body.csvBulkImport : undefined,
+        feedIntegrationsEnabled:
+          typeof req.body?.feedIntegrationsEnabled === 'boolean' ? req.body.feedIntegrationsEnabled : undefined,
+        marketIntelAccess: typeof req.body?.marketIntelAccess === 'boolean' ? req.body.marketIntelAccess : undefined,
+        maxVariantsPerProduct:
+          req.body?.maxVariantsPerProduct !== undefined ? Number(req.body.maxVariantsPerProduct) : undefined,
+        trialDays: req.body?.trialDays !== undefined ? Number(req.body.trialDays) : undefined,
+        commissionRatePercent:
+          req.body?.commissionRatePercent !== undefined ? Number(req.body.commissionRatePercent) : undefined,
+        isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Subscription plan not found.' });
+        return;
+      }
+      res.json({ plan: updated });
     }),
   );
 

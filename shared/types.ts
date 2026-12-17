@@ -197,6 +197,21 @@ export interface PublicUser {
   createdAt: string;
 }
 
+export type VendorVerificationStatus = 'pending' | 'verified' | 'rejected' | 'suspended' | 'approved';
+
+export type ListingVisibilityTier = 'standard' | 'priority' | 'featured' | 'enterprise_spotlight';
+
+export interface VendorVerificationDocument {
+  id: string;
+  label?: string;
+  documentType: 'business_registration' | 'tax_certificate' | 'owner_id' | 'national_id' | 'trade_license' | 'other';
+  fileName: string;
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
 export interface Vendor {
   id: string;
   ownerUserId: string;
@@ -206,12 +221,22 @@ export interface Vendor {
   contactEmail: string;
   contactPhone: string;
   countryCode: CountryCode;
+  defaultCurrency?: CurrencyCode;
   supportedCountries: CountryCode[];
   crossBorderEnabled: boolean;
   city: string;
-  verificationStatus: 'pending' | 'approved' | 'rejected' | 'suspended';
+  businessAddress?: string;
+  productCategoryIds?: string[];
+  logoUrl?: string;
+  verificationDocuments?: VendorVerificationDocument[];
+  verificationStatus: VendorVerificationStatus;
+  verificationNote?: string | null;
+  verifiedAt?: string | null;
+  verifiedByEmail?: string | null;
   internalCheckoutEnabled: boolean;
   subscriptionPlanId: string;
+  subscriptionStatus?: 'trial' | 'trialing' | 'active' | 'past_due' | 'canceled';
+  trialEndsAt?: string | null;
   createdAt: string;
 }
 
@@ -222,12 +247,54 @@ export interface Store {
   slug: string;
   description: string;
   websiteUrl: string;
+  logoUrl?: string;
+  businessAddress?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  productCategoryIds?: string[];
   locationLabel: string;
   countryCode: CountryCode;
   defaultCurrency?: CurrencyCode;
   deliveryDestinations: string[];
   isActive: boolean;
+  isApproved?: boolean;
+  approvedAt?: string | null;
   createdAt: string;
+}
+
+export interface ProductVariantOption {
+  id: string;
+  sku: string;
+  label: string;
+  color?: string;
+  storage?: string;
+  ram?: string;
+  size?: string;
+  weight?: string;
+  packaging?: string;
+  price: number;
+  stockQuantity: number;
+  imageUrl?: string;
+}
+
+export type VendorIntegrationPlatform = 'woocommerce' | 'shopify' | 'authorized_json_feed' | 'json_feed';
+
+export interface VendorIntegration {
+  id: string;
+  vendorId: string;
+  storeId: string;
+  platform: VendorIntegrationPlatform;
+  label: string;
+  endpointUrl: string;
+  authHeaderEnv?: string;
+  syncFrequencyMinutes: number;
+  isEnabled: boolean;
+  lastSyncAt: string | null;
+  lastStatus: 'never_synced' | 'ok' | 'error' | 'configured' | 'synced';
+  lastError: string | null;
+  importedCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Product {
@@ -288,6 +355,9 @@ export interface ProductListing {
   isApproved: boolean;
   isReported?: boolean;
   reportReason?: string;
+  clickCount?: number;
+  searchAppearances?: number;
+  variants?: ProductVariantOption[];
   lastVerifiedAt: string;
   lastScannedAt: string;
   createdAt: string;
@@ -442,6 +512,12 @@ export interface SubscriptionPlan {
   csvBulkImport: boolean;
   marketIntelAccess: boolean;
   commissionRatePercent: number;
+  tier?: 'free_trial' | 'basic' | 'professional' | 'enterprise';
+  listingVisibility?: ListingVisibilityTier;
+  trialDays?: number;
+  feedIntegrationsEnabled?: boolean;
+  maxVariantsPerProduct?: number;
+  isActive?: boolean;
 }
 
 export interface OrderRecord {
@@ -841,5 +917,72 @@ export interface MarketIntelligenceOverview {
     limitedStockCount: number;
   };
 }
+
+// ============================================================================
+// Vendor Portal Analytics Types
+// ============================================================================
+
+export interface VendorProductPerformanceItem {
+  listingId: string;
+  productId: string;
+  title: string;
+  productName: string;
+  currencyCode: CurrencyCode;
+  currentPrice: number;
+  stockQuantity: number | null;
+  availability: AvailabilityStatus;
+  variantCount: number;
+  views: number;
+  searchAppearances: number;
+  customerClicks: number;
+  competingOfferCount: number;
+  totalCompetingOffers: number;
+  priceRank: number | null;
+  pricePositionLabel: 'cheapest' | 'competitive' | 'above_average' | 'sole_seller';
+  marketCheapestPrice: number | null;
+  marketAveragePrice: number | null;
+  priceDeltaVsCheapestPercent: number | null;
+  deltaVsCheapestPercent: number | null;
+}
+
+export interface VendorAnalyticsReport {
+  vendorId: string;
+  storeId: string | null;
+  countryCode: CountryCode;
+  currencyCode: CurrencyCode;
+  totals: {
+    productViews: number;
+    searchAppearances: number;
+    customerClicks: number;
+    activeListings: number;
+    maxListings: number;
+    listingUtilizationPercent: number;
+    cheapestPositions: number;
+    inStockCount: number;
+    lowStockCount: number;
+    outOfStockCount: number;
+  };
+  pricePositionSummary: {
+    cheapestCount: number;
+    comparedProductsCount: number;
+  };
+  inventoryStatus: {
+    inStock: number;
+    lowStock: number;
+    outOfStock: number;
+    totalUnits: number;
+  };
+  planUsage: {
+    planId: string;
+    planName: string;
+    listingVisibility: ListingVisibilityTier;
+    activeListings: number;
+    maxListings: number;
+  };
+  popularProducts: VendorProductPerformanceItem[];
+  pricePositions: VendorProductPerformanceItem[];
+  inventoryAlerts: VendorProductPerformanceItem[];
+}
+
 
 
