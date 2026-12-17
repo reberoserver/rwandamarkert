@@ -10,6 +10,8 @@
  */
 import 'dotenv/config';
 import { closePool } from '../server/db/pool.ts';
+import { getInternationalImportsStore } from '../server/imports/store.ts';
+import { runSweepMonitoringCycle } from '../server/imports/sweep-service.ts';
 import { processScanJob } from '../server/scanner.ts';
 import { getRepository } from '../server/storage.ts';
 
@@ -75,30 +77,51 @@ export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boo
   }
 
   const dueJobs = await repo.listDueScanJobs();
-  if (dueJobs.length === 0) {
-    return 0;
+  let processed = 0;
+
+  if (dueJobs.length > 0) {
+    console.log(`[Worker] Processing ${dueJobs.length} queued job(s) with concurrency=${concurrency} (storage=${repo.mode}).`);
+    let index = 0;
+
+    async function workerLoop() {
+      while (!shuttingDown && index < dueJobs.length) {
+        const current = dueJobs[index++];
+        if (!current) break;
+        const result = await processScanJob(current.id);
+        processed += 1;
+        console.log(
+          `[Worker] Job ${result.id} (${result.connectorName}) attempt ${result.attemptCount}/${result.maxAttempts} -> status="${result.status}" ` +
+            `(new=${result.productsDiscovered}, updated=${result.productsUpdated}, priceChanges=${result.priceChangesDetected}, stockChanges=${result.stockChangesDetected}, duplicatesSkipped=${result.duplicatesSkipped}).`,
+        );
+      }
+    }
+
+    const poolWorkers = Array.from({ length: Math.min(concurrency, dueJobs.length) }, () => workerLoop());
+    await Promise.all(poolWorkers);
   }
 
-  console.log(`[Worker] Processing ${dueJobs.length} queued job(s) with concurrency=${concurrency} (storage=${repo.mode}).`);
-
-  let processed = 0;
-  let index = 0;
-
-  async function workerLoop() {
-    while (!shuttingDown && index < dueJobs.length) {
-      const current = dueJobs[index++];
-      if (!current) break;
-      const result = await processScanJob(current.id);
-      processed += 1;
+  // Reuse worker cycle for Product Sweep availability, price & free-shipping-to-Rwanda monitoring
+  try {
+    const boot = await repo.getBootstrapData();
+    const importsStore = getInternationalImportsStore();
+    const sweepSummary = await runSweepMonitoringCycle({
+      store: importsStore,
+      currencies: boot.currencies,
+      force: Boolean(options.includeEnabledEvenIfRecent),
+      onAdminNotification: async (alert) => {
+        await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+      },
+    });
+    if (sweepSummary.checkedCount > 0) {
       console.log(
-        `[Worker] Job ${result.id} (${result.connectorName}) attempt ${result.attemptCount}/${result.maxAttempts} -> status="${result.status}" ` +
-          `(new=${result.productsDiscovered}, updated=${result.productsUpdated}, priceChanges=${result.priceChangesDetected}, stockChanges=${result.stockChangesDetected}, duplicatesSkipped=${result.duplicatesSkipped}).`,
+        `[Worker] Product Sweep monitor checked ${sweepSummary.checkedCount} item(s) ` +
+          `(priceUpdates=${sweepSummary.priceUpdates}, shippingWithdrawals=${sweepSummary.shippingWithdrawals}, unavailable=${sweepSummary.unavailableCount}).`,
       );
     }
+  } catch (err) {
+    console.warn('[Worker] Product Sweep monitoring pass failed:', err instanceof Error ? err.message : err);
   }
 
-  const poolWorkers = Array.from({ length: Math.min(concurrency, dueJobs.length) }, () => workerLoop());
-  await Promise.all(poolWorkers);
   return processed;
 }
 

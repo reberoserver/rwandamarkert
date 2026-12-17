@@ -140,6 +140,10 @@ export function filterAndSortInternationalCatalog(input: {
   query: InternationalCatalogQuery;
 }): InternationalCatalogItem[] {
   const { products, suppliers, countryConfig, currencies, query } = input;
+  const allSuppliersById = new Map<string, InternationalSupplier>();
+  for (const s of suppliers) {
+    allSuppliersById.set(s.id, s);
+  }
   const enabledSuppliers = new Map<string, InternationalSupplier>();
   for (const s of suppliers) {
     if (s.isEnabled) enabledSuppliers.set(s.id, s);
@@ -153,8 +157,15 @@ export function filterAndSortInternationalCatalog(input: {
   const matched: InternationalCatalogItem[] = [];
 
   for (const product of products) {
-    const supplier = enabledSuppliers.get(product.supplierId);
+    if (product.isSweepImported) {
+      if (product.isPublished === false) continue;
+      if (product.availability === 'unavailable' || product.availability === 'out_of_stock') continue;
+    }
+
+    const supplier = enabledSuppliers.get(product.supplierId) ??
+      (product.isSweepImported ? allSuppliersById.get(product.supplierId) : undefined);
     if (!supplier) continue;
+    if (supplier.status === 'paused' && !product.isSweepImported) continue;
 
     // Phase 3 strict rule: only display products that have a shipping option for the selected destination.
     // Never assume an item ships to every country.
@@ -168,7 +179,7 @@ export function filterAndSortInternationalCatalog(input: {
       continue;
     }
     if (search) {
-      const hay = `${product.title} ${product.description} ${product.categoryName} ${supplier.name}`.toLowerCase();
+      const hay = `${product.title} ${product.description} ${product.categoryName} ${supplier.name} ${product.sku ?? ''} ${product.gtin ?? ''}`.toLowerCase();
       if (!hay.includes(search)) continue;
     }
 

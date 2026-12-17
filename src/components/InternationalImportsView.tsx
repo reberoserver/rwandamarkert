@@ -595,6 +595,10 @@ export function InternationalImportsView({
                       <span className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[10px] font-bold tracking-wide bg-amber-100/95 text-amber-950 border border-amber-300 rounded">
                         DEMO
                       </span>
+                    ) : product.isSweepImported ? (
+                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[10px] font-bold tracking-wide bg-emerald-50/95 text-emerald-900 border border-emerald-200 rounded">
+                        {vc.verifiedImportBadge}
+                      </span>
                     ) : null}
                   </button>
 
@@ -603,7 +607,11 @@ export function InternationalImportsView({
                     <div className="text-xs text-slate-500 truncate">
                       <span>{product.categoryName}</span>
                       <span className="mx-1.5" aria-hidden="true">·</span>
-                      <span>{supplier.isDemo ? vc.demoReferenceLabel : supplier.name}</span>
+                      <span>
+                        {supplier.isDemo
+                          ? vc.demoReferenceLabel
+                          : product.sellerName || supplier.name}
+                      </span>
                     </div>
 
                     <button
@@ -613,6 +621,21 @@ export function InternationalImportsView({
                     >
                       {product.title}
                     </button>
+
+                    {(product.availableSizes?.length || product.availableColors?.length) ? (
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                        {product.availableSizes && product.availableSizes.length > 0 ? (
+                          <span>
+                            {vc.sizesLabel}: {product.availableSizes.slice(0, 4).join(', ')}
+                          </span>
+                        ) : null}
+                        {product.availableColors && product.availableColors.length > 0 ? (
+                          <span>
+                            {vc.colorsLabel}: {product.availableColors.slice(0, 4).join(', ')}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Shipping & Delivery Verification Line */}
                     <div className="text-xs space-y-1 pt-1">

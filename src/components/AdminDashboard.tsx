@@ -42,6 +42,7 @@ import type {
 import { formatDateShort, formatMoney } from '../utils/format.ts';
 import { ConnectorManagerPanel } from './ConnectorManagerPanel.tsx';
 import { AdminInternationalImportsPanel } from './AdminInternationalImportsPanel.tsx';
+import { AdminProductSweepPanel } from './AdminProductSweepPanel.tsx';
 import { BusinessReportsPanel } from './BusinessReportsPanel.tsx';
 
 interface AdminOverviewPayload {
@@ -79,6 +80,7 @@ type AdminSection =
   | 'overview'
   | 'marketplaces'
   | 'international_imports'
+  | 'product_sweep'
   | 'scan_history'
   | 'matching'
   | 'vendors'
@@ -831,6 +833,7 @@ export function AdminDashboard({
     { id: 'bi_subscriptions', label: 'BI Subscriptions & Exports' },
     { id: 'marketplaces', label: 'Marketplaces & Scanner' },
     { id: 'international_imports', label: 'International Imports' },
+    { id: 'product_sweep', label: 'Product Sweep' },
     { id: 'scan_history', label: 'Scan History & Logs' },
     { id: 'matching', label: 'AI Product Matching' },
     { id: 'vendors', label: 'Vendors & Approvals' },
@@ -962,6 +965,25 @@ export function AdminDashboard({
                 onError={(msg) => {
                   setFeedback(null);
                   setError(msg);
+                }}
+              />
+            ) : null}
+
+            {section === 'product_sweep' ? (
+              <AdminProductSweepPanel
+                authToken={authToken ?? ''}
+                currencies={data.currencies}
+                onFeedback={(msg) => {
+                  setError(null);
+                  setFeedback(msg);
+                }}
+                onError={(msg) => {
+                  setFeedback(null);
+                  setError(msg);
+                }}
+                onRefreshStorefront={async () => {
+                  await loadOverview();
+                  await onBootstrapRefresh();
                 }}
               />
             ) : null}

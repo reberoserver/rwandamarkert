@@ -426,12 +426,18 @@ export function buildRegionalProductComparison(input: {
     isEastAfricaImportCountry(String(destinationCountry))
   ) {
     const destImportCode = String(destinationCountry) as EastAfricaImportCountry;
+    const allSuppliersById = new Map(internationalSuppliers.map((s) => [s.id, s]));
     const enabledSuppliers = new Map(
       internationalSuppliers.filter((s) => s.isEnabled).map((s) => [s.id, s]),
     );
 
     for (const intlProd of internationalProducts) {
-      const sup = enabledSuppliers.get(intlProd.supplierId);
+      if (intlProd.isSweepImported) {
+        if (intlProd.isPublished === false) continue;
+        if (intlProd.availability === 'unavailable' || intlProd.availability === 'out_of_stock') continue;
+      }
+      const sup = enabledSuppliers.get(intlProd.supplierId) ??
+        (intlProd.isSweepImported ? allSuppliersById.get(intlProd.supplierId) : undefined);
       if (!sup) continue;
       const shipping = intlProd.shippingOptions[destImportCode];
       if (!shipping || !shipping.shipsToDestination) continue;
@@ -443,6 +449,10 @@ export function buildRegionalProductComparison(input: {
           modelNumber: product.modelCode,
           gtin: product.gtin,
           specs: product.specs,
+        },
+        metaB: {
+          gtin: intlProd.gtin ?? undefined,
+          modelNumber: intlProd.sku ?? undefined,
         },
       });
       if (!matchEval.compatible || !matchEval.shouldGroup) continue;

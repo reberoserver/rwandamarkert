@@ -15,7 +15,11 @@ import type {
   MarketplaceConnector,
   ProductCondition,
   ProductVariantOption,
+  RwandaShippingStatus,
   SubscriptionPlan,
+  SweepImportStatus,
+  SweepPublishMode,
+  SweepRoundingMode,
   UserRole,
   VendorIntegrationPlatform,
   VendorVerificationDocument,
@@ -64,7 +68,18 @@ import {
   filterAndSortInternationalCatalog,
   isEastAfricaImportCountry,
 } from './server/imports/estimator.ts';
+import { computeSweepAnalytics } from './server/imports/markup.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
+import {
+  approveSweepItem,
+  deleteSweepItem,
+  editSweepItem,
+  executeProductSweep,
+  publishSweepItem,
+  rejectSweepItem,
+  runSweepMonitoringCycle,
+  updateSweepConfiguration,
+} from './server/imports/sweep-service.ts';
 import {
   fetchAuthorizedMerchantFeed,
   parseMerchantIntegrationPayload,
@@ -2715,7 +2730,13 @@ async function startServer() {
       const importsStore = getInternationalImportsStore();
       const fxState = await repo.getFxState();
       const product = importsStore.getProductById(String(req.params.id));
-      if (!product) {
+      if (
+        !product ||
+        (product.isSweepImported &&
+          (product.isPublished === false ||
+            product.availability === 'unavailable' ||
+            product.availability === 'out_of_stock'))
+      ) {
         res.status(404).json({ error: 'International product not found.' });
         return;
       }
@@ -2733,7 +2754,7 @@ async function startServer() {
       }
 
       const supplier = importsStore.getSupplierById(product.supplierId);
-      if (!supplier || !supplier.isEnabled) {
+      if (!supplier || (!supplier.isEnabled && !product.isSweepImported) || (supplier.status === 'paused' && !product.isSweepImported)) {
         res.status(404).json({ error: 'Supplier for this product is currently disabled.' });
         return;
       }
@@ -3059,6 +3080,411 @@ async function startServer() {
         `Updated import cost assumptions for ${updated.countryName}: duty=${updated.importDutyPercent}%, VAT=${updated.vatPercent}%, other=$${updated.otherFeesUsd}.`,
       );
       res.json({ countryConfig: updated });
+    }),
+  );
+
+  // =========================================================================
+  // PRODUCT SWEEP & AUTO-PUBLISHING ADMIN ENDPOINTS
+  // =========================================================================
+
+  app.get(
+    '/api/admin/sweep/overview',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const config = importsStore.getSweepConfig();
+      const jobs = importsStore.getSweepJobs();
+      const allItems = importsStore.getSweepItems();
+      const alerts = importsStore.getSweepAlerts();
+
+      const shippingFilter = req.query.shippingStatus ? String(req.query.shippingStatus).trim() : '';
+      const importStatusFilter = req.query.importStatus ? String(req.query.importStatus).trim() : '';
+      const searchQ = req.query.q ? String(req.query.q).trim().toLowerCase() : '';
+
+      const filteredItems = allItems.filter((item) => {
+        if (shippingFilter && item.rwandaShippingStatus !== shippingFilter) return false;
+        if (importStatusFilter && item.importStatus !== importStatusFilter) return false;
+        if (searchQ) {
+          const hay = `${item.title} ${item.sellerName ?? ''} ${item.supplierProductId} ${item.sku ?? ''} ${item.categoryName}`.toLowerCase();
+          if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+      });
+
+      const analytics = computeSweepAnalytics({
+        jobs,
+        items: allItems,
+        currencies: fxState.currencies,
+      });
+
+      res.json({
+        config,
+        analytics,
+        jobs: jobs.slice(0, 40),
+        items: filteredItems,
+        alerts: alerts.slice(0, 50),
+        history: importsStore.getSweepHistory().slice(0, 80),
+        categories: importsStore.getCategories(),
+        suppliers: importsStore.getSuppliers(),
+      });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/sweep/config',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(30, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to configure Product Sweep.' });
+        return;
+      }
+
+      const validRounding: SweepRoundingMode[] = ['none', 'nearest_whole', 'nearest_10', 'nearest_100', 'psychological_99'];
+      const validPublishModes: SweepPublishMode[] = ['MANUAL_APPROVAL', 'AUTO_PUBLISH'];
+
+      const roundingMode = req.body?.roundingMode ? String(req.body.roundingMode).trim() as SweepRoundingMode : undefined;
+      if (roundingMode && !validRounding.includes(roundingMode)) {
+        res.status(400).json({ error: 'Invalid roundingMode value.' });
+        return;
+      }
+
+      const publishingMode = req.body?.publishingMode ? String(req.body.publishingMode).trim() as SweepPublishMode : undefined;
+      if (publishingMode && !validPublishModes.includes(publishingMode)) {
+        res.status(400).json({ error: 'publishingMode must be MANUAL_APPROVAL or AUTO_PUBLISH.' });
+        return;
+      }
+
+      const defaultMarkupPercent =
+        req.body?.defaultMarkupPercent !== undefined ? Number(req.body.defaultMarkupPercent) : undefined;
+      if (defaultMarkupPercent !== undefined && (!Number.isFinite(defaultMarkupPercent) || defaultMarkupPercent < 0 || defaultMarkupPercent > 500)) {
+        res.status(400).json({ error: 'defaultMarkupPercent must be between 0 and 500.' });
+        return;
+      }
+
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const result = await updateSweepConfiguration({
+        store: importsStore,
+        currencies: fxState.currencies,
+        actorEmail: req.auth!.email,
+        recalculateExisting: Boolean(req.body?.recalculateExisting),
+        patch: {
+          defaultMarkupPercent,
+          roundingMode,
+          categoryMarkupOverrides:
+            req.body?.categoryMarkupOverrides && typeof req.body.categoryMarkupOverrides === 'object'
+              ? (req.body.categoryMarkupOverrides as Record<string, number>)
+              : undefined,
+          publishingMode,
+          autoPublishRequireFreeRwanda:
+            typeof req.body?.autoPublishRequireFreeRwanda === 'boolean'
+              ? req.body.autoPublishRequireFreeRwanda
+              : undefined,
+          monitorIntervalMinutes:
+            req.body?.monitorIntervalMinutes !== undefined ? Number(req.body.monitorIntervalMinutes) : undefined,
+          maxRequestsPerMinute:
+            req.body?.maxRequestsPerMinute !== undefined ? Number(req.body.maxRequestsPerMinute) : undefined,
+        },
+      });
+
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'UPDATE_SWEEP_CONFIG',
+        'product_sweep',
+        'default',
+        `Updated Product Sweep settings: markup=${result.config.defaultMarkupPercent}%, mode=${result.config.publishingMode}, rounding=${result.config.roundingMode}, recalculated=${result.recalculatedCount}.`,
+      );
+      res.json(result);
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/run',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(20, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({ error: 'Global connector permission is required to execute product sweeps.' });
+        return;
+      }
+
+      const rawUrls: string[] = [];
+      if (typeof req.body?.url === 'string' && req.body.url.trim()) {
+        rawUrls.push(req.body.url.trim());
+      }
+      if (typeof req.body?.urlsText === 'string' && req.body.urlsText.trim()) {
+        for (const line of req.body.urlsText.split(/\r?\n/)) {
+          if (line.trim()) rawUrls.push(line.trim());
+        }
+      }
+      if (Array.isArray(req.body?.urls)) {
+        for (const entry of req.body.urls as unknown[]) {
+          const s = String(entry ?? '').trim();
+          if (s) rawUrls.push(s);
+        }
+      }
+
+      const uniqueUrls = Array.from(new Set(rawUrls)).slice(0, 25);
+      if (uniqueUrls.length === 0) {
+        res.status(400).json({ error: 'Provide at least one HTTPS product, store, category, collection, or feed URL to sweep.' });
+        return;
+      }
+
+      const overrideMarkup =
+        req.body?.overrideMarkupPercent !== undefined && req.body?.overrideMarkupPercent !== ''
+          ? Number(req.body.overrideMarkupPercent)
+          : undefined;
+      if (overrideMarkup !== undefined && (!Number.isFinite(overrideMarkup) || overrideMarkup < 0 || overrideMarkup > 500)) {
+        res.status(400).json({ error: 'overrideMarkupPercent must be between 0 and 500.' });
+        return;
+      }
+
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const sweepResult = await executeProductSweep({
+        urls: uniqueUrls,
+        store: importsStore,
+        currencies: fxState.currencies,
+        actorEmail: req.auth!.email,
+        targetCountry: 'RW',
+        categoryIdOverride: req.body?.categoryId ? String(req.body.categoryId).trim() : undefined,
+        overrideMarkupPercent: overrideMarkup,
+        quantity: req.body?.quantity !== undefined ? Number(req.body.quantity) : 1,
+      });
+
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'RUN_PRODUCT_SWEEP',
+        'product_sweep',
+        sweepResult.jobs[0]?.id ?? 'batch',
+        `Ran Product Sweep across ${uniqueUrls.length} URL(s): imported=${sweepResult.importedItems.length}, duplicates=${sweepResult.duplicatesSkipped}, failed=${sweepResult.failedCount}.`,
+      );
+
+      res.json(sweepResult);
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/items/:id/approve',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const publishNow = Boolean(req.body?.publishNow);
+      try {
+        const item = await approveSweepItem(
+          importsStore,
+          String(req.params.id),
+          fxState.currencies,
+          req.auth!.email,
+          publishNow,
+        );
+        if (!item) {
+          res.status(404).json({ error: 'Swept product not found.' });
+          return;
+        }
+        await repo.appendAuditLog(
+          req.auth!.email,
+          publishNow ? 'APPROVE_AND_PUBLISH_SWEEP_ITEM' : 'APPROVE_SWEEP_ITEM',
+          'product_sweep_item',
+          item.id,
+          `${publishNow ? 'Approved and published' : 'Approved'} swept product "${item.title}".`,
+        );
+        res.json({ item });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to approve item.' });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/items/:id/reject',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const importsStore = getInternationalImportsStore();
+      const item = await rejectSweepItem(importsStore, String(req.params.id));
+      if (!item) {
+        res.status(404).json({ error: 'Swept product not found.' });
+        return;
+      }
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'REJECT_SWEEP_ITEM',
+        'product_sweep_item',
+        item.id,
+        `Rejected swept product "${item.title}".`,
+      );
+      res.json({ item });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/sweep/items/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+
+      if (req.body?.affiliateUrl !== undefined && String(req.body.affiliateUrl).trim()) {
+        const affCheck = await resolveAndValidateExternalUrl(String(req.body.affiliateUrl).trim(), {
+          allowLocalhost: false,
+        });
+        if (!affCheck.valid) {
+          res.status(400).json({ error: `Invalid affiliateUrl: ${affCheck.reason}` });
+          return;
+        }
+      }
+
+      const item = await editSweepItem(
+        importsStore,
+        String(req.params.id),
+        {
+          title: req.body?.title !== undefined ? String(req.body.title) : undefined,
+          description: req.body?.description !== undefined ? String(req.body.description) : undefined,
+          imageUrl: req.body?.imageUrl !== undefined ? String(req.body.imageUrl) : undefined,
+          categoryId: req.body?.categoryId !== undefined ? String(req.body.categoryId) : undefined,
+          supplierPrice:
+            req.body?.supplierPrice !== undefined ? Number(req.body.supplierPrice) : undefined,
+          markupPercent:
+            req.body?.markupPercent !== undefined ? Number(req.body.markupPercent) : undefined,
+          shippingCost:
+            req.body?.shippingCost !== undefined && req.body?.shippingCost !== null
+              ? Number(req.body.shippingCost)
+              : req.body?.shippingCost === null
+                ? null
+                : undefined,
+          freeShippingEligible:
+            typeof req.body?.freeShippingEligible === 'boolean' ? req.body.freeShippingEligible : undefined,
+          shippingVerified:
+            typeof req.body?.shippingVerified === 'boolean' ? req.body.shippingVerified : undefined,
+          shipsToRwanda:
+            typeof req.body?.shipsToRwanda === 'boolean' ? req.body.shipsToRwanda : undefined,
+          shippingMethod:
+            req.body?.shippingMethod !== undefined ? String(req.body.shippingMethod) : undefined,
+          affiliateUrl:
+            req.body?.affiliateUrl !== undefined ? String(req.body.affiliateUrl) : undefined,
+        },
+        fxState.currencies,
+      );
+
+      if (!item) {
+        res.status(404).json({ error: 'Swept product not found.' });
+        return;
+      }
+
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'EDIT_SWEEP_ITEM',
+        'product_sweep_item',
+        item.id,
+        `Edited swept product "${item.title}" (displayed=${item.displayedPrice} ${item.displayedCurrency}, shipping=${item.rwandaShippingStatus}).`,
+      );
+      res.json({ item });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/items/:id/publish',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      try {
+        const item = await publishSweepItem(
+          importsStore,
+          String(req.params.id),
+          fxState.currencies,
+          req.auth!.email,
+        );
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'PUBLISH_SWEEP_ITEM',
+          'product_sweep_item',
+          item.id,
+          `Published swept product "${item.title}" to International Imports (${item.publishedProductId}).`,
+        );
+        res.json({ item });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to publish item.';
+        res.status(/not found/i.test(msg) ? 404 : 400).json({ error: msg });
+      }
+    }),
+  );
+
+  app.delete(
+    '/api/admin/sweep/items/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const importsStore = getInternationalImportsStore();
+      const removed = await deleteSweepItem(importsStore, String(req.params.id));
+      if (!removed) {
+        res.status(404).json({ error: 'Swept product not found.' });
+        return;
+      }
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'DELETE_SWEEP_ITEM',
+        'product_sweep_item',
+        removed.id,
+        `Deleted swept product "${removed.title}".`,
+      );
+      res.json({ ok: true, id: removed.id });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/alerts/:id/resolve',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req, res) => {
+      const importsStore = getInternationalImportsStore();
+      const alert = importsStore.resolveSweepAlert(String(req.params.id));
+      if (!alert) {
+        res.status(404).json({ error: 'Monitoring alert not found.' });
+        return;
+      }
+      res.json({ alert });
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/monitor/run',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(10, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({ error: 'Global connector permission is required to run sweep monitoring.' });
+        return;
+      }
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const summary = await runSweepMonitoringCycle({
+        store: importsStore,
+        currencies: fxState.currencies,
+        force: true,
+        onAdminNotification: async (alert) => {
+          await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+        },
+      });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'RUN_SWEEP_MONITOR',
+        'product_sweep',
+        'monitor',
+        `Ran sweep monitoring pass: checked=${summary.checkedCount}, priceUpdates=${summary.priceUpdates}, shippingWithdrawals=${summary.shippingWithdrawals}, unavailable=${summary.unavailableCount}.`,
+      );
+      res.json(summary);
     }),
   );
 

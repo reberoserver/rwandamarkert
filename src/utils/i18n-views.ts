@@ -372,6 +372,13 @@ export interface ViewsCopy {
   comparableImportsHeadingPrefix: string;
   paidShippingLabel: string;
   unverifiedShippingLabel: string;
+  verifiedImportBadge: string;
+  supplierBaseLabel: string;
+  marketHubMarkupLabel: string;
+  skuLabel: string;
+  sizesLabel: string;
+  colorsLabel: string;
+  sellerLabel: string;
 
   // Charts, TrendsView & BusinessReportsPanel
   dqVerified: string;
@@ -989,6 +996,13 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     comparableImportsHeadingPrefix: 'Comparable Imports Shipping to',
     paidShippingLabel: 'Paid Shipping',
     unverifiedShippingLabel: 'Unverified Shipping',
+    verifiedImportBadge: 'IMPORTED',
+    supplierBaseLabel: 'Supplier Base',
+    marketHubMarkupLabel: 'MarketHub Markup',
+    skuLabel: 'SKU',
+    sizesLabel: 'Sizes',
+    colorsLabel: 'Colors',
+    sellerLabel: 'Seller',
 
     dqVerified: 'Verified',
     dqEstimated: 'Estimated',
@@ -1603,6 +1617,13 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     comparableImportsHeadingPrefix: 'Importations comparables vers',
     paidShippingLabel: 'Expédition payante',
     unverifiedShippingLabel: 'Expédition non vérifiée',
+    verifiedImportBadge: 'IMPORTÉ',
+    supplierBaseLabel: 'Prix fournisseur',
+    marketHubMarkupLabel: 'Marge MarketHub',
+    skuLabel: 'Réf. SKU',
+    sizesLabel: 'Tailles',
+    colorsLabel: 'Couleurs',
+    sellerLabel: 'Vendeur',
 
     dqVerified: 'Vérifié',
     dqEstimated: 'Estimé',
@@ -2217,6 +2238,13 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     comparableImportsHeadingPrefix: 'Ibindi Biva Hanze Bijya muri',
     paidShippingLabel: 'Ubwikorezi Bwishyurirwa',
     unverifiedShippingLabel: 'Ubwikorezi Butagenzuwe',
+    verifiedImportBadge: 'IBYATUMIJWE',
+    supplierBaseLabel: 'Igiciro cy’Ugemura',
+    marketHubMarkupLabel: 'Inyongera ya MarketHub',
+    skuLabel: 'Nomero ya SKU',
+    sizesLabel: 'Ingano',
+    colorsLabel: 'Amabara',
+    sellerLabel: 'Ugurisha',
 
     dqVerified: 'Cyemejwe',
     dqEstimated: 'Ikigereranyo',

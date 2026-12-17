@@ -1617,6 +1617,18 @@ export class PostgresRepository implements MarketHubRepository {
     );
   }
 
+  async createAdminNotification(title: string, message: string): Promise<void> {
+    const admins = await pgQuery<{ id: number }>(
+      `SELECT id FROM users WHERE role IN ('admin', 'super_admin') AND is_active = TRUE`,
+    );
+    for (const row of admins.rows) {
+      await pgQuery(
+        `INSERT INTO notifications (external_id, user_id, title, body, notification_type) VALUES ($1, $2, $3, $4, 'system')`,
+        [`notif-swp-${Date.now()}-${row.id}`, row.id, title.slice(0, 180), message.slice(0, 600)],
+      );
+    }
+  }
+
   async createOrder(input: {
     customerUserId: string;
     items: { listingId: string; quantity: number }[];

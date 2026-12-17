@@ -7,6 +7,11 @@ import type {
   InternationalImportProduct,
   InternationalSupplier,
   InternationalSyncLog,
+  SweepConfig,
+  SweepImportedProduct,
+  SweepJob,
+  SweepMonitorAlert,
+  SweepPriceHistoryEntry,
 } from '../../shared/types.ts';
 import {
   ALIEXPRESS_OFFICIAL_GATEWAY,
@@ -18,6 +23,7 @@ import {
   syncAliExpressProductsForCountry,
 } from './aliexpress-adapter.ts';
 import { isEastAfricaImportCountry } from './estimator.ts';
+import { buildDefaultSweepConfig } from './markup.ts';
 
 interface InternationalImportsSnapshot {
   suppliers: InternationalSupplier[];
@@ -25,6 +31,11 @@ interface InternationalImportsSnapshot {
   countryConfigs: InternationalCountryImportConfig[];
   products: InternationalImportProduct[];
   syncLogs: InternationalSyncLog[];
+  sweepConfig: SweepConfig;
+  sweepJobs: SweepJob[];
+  sweepItems: SweepImportedProduct[];
+  sweepHistory: SweepPriceHistoryEntry[];
+  sweepAlerts: SweepMonitorAlert[];
 }
 
 function buildDefaultCategories(): InternationalCategory[] {
@@ -1101,6 +1112,11 @@ export class InternationalImportsStore {
           createdAt: now,
         },
       ],
+      sweepConfig: buildDefaultSweepConfig(now),
+      sweepJobs: [],
+      sweepItems: [],
+      sweepHistory: [],
+      sweepAlerts: [],
     };
   }
 
@@ -1118,6 +1134,13 @@ export class InternationalImportsStore {
               : fresh.countryConfigs,
           products: Array.isArray(parsed.products) ? parsed.products : fresh.products,
           syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : fresh.syncLogs,
+          sweepConfig: parsed.sweepConfig
+            ? { ...fresh.sweepConfig, ...parsed.sweepConfig }
+            : fresh.sweepConfig,
+          sweepJobs: Array.isArray(parsed.sweepJobs) ? parsed.sweepJobs : [],
+          sweepItems: Array.isArray(parsed.sweepItems) ? parsed.sweepItems : [],
+          sweepHistory: Array.isArray(parsed.sweepHistory) ? parsed.sweepHistory : [],
+          sweepAlerts: Array.isArray(parsed.sweepAlerts) ? parsed.sweepAlerts : [],
         };
       } catch {
         return this.createFreshState();
@@ -1574,6 +1597,171 @@ export class InternationalImportsStore {
       syncedCount: 0,
       missingEnvVars: missing,
     };
+  }
+
+  // =========================================================================
+  // Product Sweep & Auto-Publishing Persistence Methods
+  // =========================================================================
+
+  getSweepConfig(): SweepConfig {
+    return {
+      ...this.state.sweepConfig,
+      categoryMarkupOverrides: { ...this.state.sweepConfig.categoryMarkupOverrides },
+    };
+  }
+
+  updateSweepConfig(patch: Partial<SweepConfig>, actorEmail: string): SweepConfig {
+    const cur = this.state.sweepConfig;
+    const nextOverrides =
+      patch.categoryMarkupOverrides && typeof patch.categoryMarkupOverrides === 'object'
+        ? Object.fromEntries(
+            Object.entries(patch.categoryMarkupOverrides)
+              .filter(([k, v]) => Boolean(k.trim()) && Number.isFinite(Number(v)) && Number(v) >= 0)
+              .map(([k, v]) => [k.trim(), Number(Number(v).toFixed(2))]),
+          )
+        : cur.categoryMarkupOverrides;
+
+    const updated: SweepConfig = {
+      defaultMarkupPercent:
+        patch.defaultMarkupPercent !== undefined && Number.isFinite(patch.defaultMarkupPercent)
+          ? Number(Math.max(0, Math.min(500, patch.defaultMarkupPercent)).toFixed(2))
+          : cur.defaultMarkupPercent,
+      roundingMode: patch.roundingMode ?? cur.roundingMode,
+      categoryMarkupOverrides: nextOverrides,
+      publishingMode: patch.publishingMode ?? cur.publishingMode,
+      autoPublishRequireFreeRwanda:
+        typeof patch.autoPublishRequireFreeRwanda === 'boolean'
+          ? patch.autoPublishRequireFreeRwanda
+          : cur.autoPublishRequireFreeRwanda,
+      monitorIntervalMinutes:
+        patch.monitorIntervalMinutes !== undefined && Number.isFinite(patch.monitorIntervalMinutes)
+          ? Math.max(15, Math.floor(patch.monitorIntervalMinutes))
+          : cur.monitorIntervalMinutes,
+      maxRequestsPerMinute:
+        patch.maxRequestsPerMinute !== undefined && Number.isFinite(patch.maxRequestsPerMinute)
+          ? Math.max(1, Math.min(120, Math.floor(patch.maxRequestsPerMinute)))
+          : cur.maxRequestsPerMinute,
+      updatedBy: actorEmail,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.sweepConfig = updated;
+    this.persist();
+    return this.getSweepConfig();
+  }
+
+  getSweepJobs(): SweepJob[] {
+    return [...this.state.sweepJobs];
+  }
+
+  addSweepJob(job: SweepJob): SweepJob {
+    this.state.sweepJobs.unshift(job);
+    this.state.sweepJobs = this.state.sweepJobs.slice(0, 120);
+    this.persist();
+    return job;
+  }
+
+  updateSweepJob(id: string, patch: Partial<SweepJob>): SweepJob | null {
+    const idx = this.state.sweepJobs.findIndex((j) => j.id === id);
+    if (idx === -1) return null;
+    this.state.sweepJobs[idx] = { ...this.state.sweepJobs[idx], ...patch };
+    this.persist();
+    return this.state.sweepJobs[idx];
+  }
+
+  getSweepItems(): SweepImportedProduct[] {
+    return [...this.state.sweepItems];
+  }
+
+  getSweepItemById(id: string): SweepImportedProduct | undefined {
+    return this.state.sweepItems.find((item) => item.id === id);
+  }
+
+  upsertSweepItem(item: SweepImportedProduct): SweepImportedProduct {
+    const idx = this.state.sweepItems.findIndex((x) => x.id === item.id);
+    if (idx >= 0) {
+      this.state.sweepItems[idx] = item;
+    } else {
+      this.state.sweepItems.unshift(item);
+    }
+    this.persist();
+    return item;
+  }
+
+  removeSweepItem(id: string): SweepImportedProduct | null {
+    const idx = this.state.sweepItems.findIndex((x) => x.id === id);
+    if (idx === -1) return null;
+    const [removed] = this.state.sweepItems.splice(idx, 1);
+    if (removed.publishedProductId) {
+      this.removePublishedSweepProduct(removed.publishedProductId);
+    }
+    this.persist();
+    return removed;
+  }
+
+  getSweepHistory(importedProductId?: string): SweepPriceHistoryEntry[] {
+    const list = importedProductId
+      ? this.state.sweepHistory.filter((h) => h.importedProductId === importedProductId)
+      : this.state.sweepHistory;
+    return [...list];
+  }
+
+  appendSweepHistory(entry: SweepPriceHistoryEntry): void {
+    this.state.sweepHistory.unshift(entry);
+    this.state.sweepHistory = this.state.sweepHistory.slice(0, 800);
+    this.persist();
+  }
+
+  getSweepAlerts(): SweepMonitorAlert[] {
+    return [...this.state.sweepAlerts];
+  }
+
+  addSweepAlert(alert: SweepMonitorAlert): void {
+    this.state.sweepAlerts.unshift(alert);
+    this.state.sweepAlerts = this.state.sweepAlerts.slice(0, 200);
+    this.persist();
+  }
+
+  resolveSweepAlert(id: string): SweepMonitorAlert | null {
+    const idx = this.state.sweepAlerts.findIndex((a) => a.id === id);
+    if (idx === -1) return null;
+    this.state.sweepAlerts[idx] = { ...this.state.sweepAlerts[idx], resolved: true };
+    this.persist();
+    return this.state.sweepAlerts[idx];
+  }
+
+  upsertPublishedSweepProduct(product: InternationalImportProduct): InternationalImportProduct {
+    const idx = this.state.products.findIndex((p) => p.id === product.id);
+    if (idx >= 0) {
+      this.state.products[idx] = product;
+    } else {
+      this.state.products.unshift(product);
+    }
+
+    // Ensure the supplier for a published sweep product is active/visible in the storefront catalog
+    const supIdx = this.state.suppliers.findIndex((s) => s.id === product.supplierId);
+    if (supIdx >= 0 && !this.state.suppliers[supIdx].isEnabled && product.isSweepImported) {
+      this.state.suppliers[supIdx] = {
+        ...this.state.suppliers[supIdx],
+        isEnabled: true,
+        status: 'active',
+        lastSyncAt: product.lastVerifiedAt,
+        lastSuccessAt: product.lastVerifiedAt,
+        lastError: null,
+      };
+    }
+
+    this.persist();
+    return product;
+  }
+
+  removePublishedSweepProduct(productId: string): boolean {
+    const before = this.state.products.length;
+    this.state.products = this.state.products.filter((p) => p.id !== productId);
+    if (this.state.products.length !== before) {
+      this.persist();
+      return true;
+    }
+    return false;
   }
 }
 

@@ -2201,6 +2201,24 @@ export class DevPreviewRepository implements MarketHubRepository {
     this.saveDb(db);
   }
 
+  async createAdminNotification(title: string, message: string): Promise<void> {
+    const db = this.getDb();
+    const admins = db.users.filter((u) => u.role === 'admin' || u.role === 'super_admin');
+    const now = new Date().toISOString();
+    for (const admin of admins) {
+      db.notifications.unshift({
+        id: `notif-swp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId: admin.id,
+        title,
+        message,
+        type: 'system',
+        isRead: false,
+        createdAt: now,
+      });
+    }
+    this.saveDb(db);
+  }
+
   async createOrder(input: {
     customerUserId: string;
     items: { listingId: string; quantity: number }[];

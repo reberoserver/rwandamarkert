@@ -190,6 +190,10 @@ export function InternationalProductDetail({
               <span className="absolute top-3 left-3 px-2 py-1 text-[11px] font-semibold tracking-wide bg-amber-100/95 text-amber-950 border border-amber-300 rounded">
                 {vc.demoSampleBadge}
               </span>
+            ) : product.isSweepImported ? (
+              <span className="absolute top-3 left-3 px-2 py-1 text-[11px] font-semibold tracking-wide bg-emerald-50/95 text-emerald-900 border border-emerald-200 rounded">
+                {vc.verifiedImportBadge}
+              </span>
             ) : null}
           </div>
 
@@ -200,6 +204,12 @@ export function InternationalProductDetail({
               <span>{vc.categoryPrefix} {product.categoryName}</span>
               <span aria-hidden="true">·</span>
               <span>{vc.availabilityPrefix} {product.availability.replace(/_/g, ' ')}</span>
+              {product.sku ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">{vc.skuLabel}: {product.sku}</span>
+                </>
+              ) : null}
               {product.rating ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -213,6 +223,22 @@ export function InternationalProductDetail({
                 </>
               ) : null}
             </div>
+            {(product.availableSizes?.length || product.availableColors?.length) ? (
+              <div className="flex flex-wrap gap-4 pt-2 text-xs text-slate-600">
+                {product.availableSizes && product.availableSizes.length > 0 ? (
+                  <div>
+                    <span className="font-semibold text-slate-800">{vc.sizesLabel}:</span>{' '}
+                    <span>{product.availableSizes.join(', ')}</span>
+                  </div>
+                ) : null}
+                {product.availableColors && product.availableColors.length > 0 ? (
+                  <div>
+                    <span className="font-semibold text-slate-800">{vc.colorsLabel}:</span>{' '}
+                    <span>{product.availableColors.join(', ')}</span>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Supplier Disclosure */}
@@ -220,7 +246,10 @@ export function InternationalProductDetail({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs text-slate-500">{vc.officialIntlSupplierLabel}</p>
-                <p className="text-sm font-semibold text-slate-900 mt-0.5">{supplier.name}</p>
+                <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {supplier.name}
+                  {product.sellerName ? ` · ${vc.sellerLabel}: ${product.sellerName}` : ''}
+                </p>
               </div>
               {portalHref ? (
                 <a
@@ -260,7 +289,13 @@ export function InternationalProductDetail({
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span>{product.categoryName}</span>
                 <span aria-hidden="true">·</span>
-                <span>{supplier.isDemo ? vc.demoSampleSupplierLabel : supplier.name}</span>
+                <span>
+                  {supplier.isDemo
+                    ? vc.demoSampleSupplierLabel
+                    : product.sellerName
+                      ? `${supplier.name} (${product.sellerName})`
+                      : supplier.name}
+                </span>
               </div>
               <h1 className="font-display text-2xl font-bold text-slate-900 leading-snug text-balance">
                 {product.title}
@@ -277,6 +312,19 @@ export function InternationalProductDetail({
                 <p className="text-xs font-mono text-slate-500 tabular-nums mt-0.5">
                   {vc.originalSupplierPricePrefix} {formatMoney(product.originalPrice, product.originalCurrency, currencies)}
                 </p>
+                {product.isSweepImported &&
+                product.supplierPrice !== undefined &&
+                product.markupPercent !== undefined ? (
+                  <p className="text-[11px] text-slate-500 tabular-nums mt-1">
+                    {vc.supplierBaseLabel}:{' '}
+                    {formatMoney(
+                      product.supplierPrice,
+                      product.supplierCurrency || product.originalCurrency,
+                      currencies,
+                    )}{' '}
+                    · {vc.marketHubMarkupLabel}: +{product.markupPercent}%
+                  </p>
+                ) : null}
               </div>
               <div className="text-left sm:text-right">
                 <p className="text-xs text-slate-500">{vc.indicativeTotalToPrefix} {countryConfig.countryName}</p>

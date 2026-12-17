@@ -680,6 +680,12 @@ export interface InternationalCategory {
   displayOrder: number;
 }
 
+export type RwandaShippingStatus =
+  | 'FREE_TO_RWANDA'
+  | 'PAID_SHIPPING'
+  | 'SHIPPING_UNAVAILABLE'
+  | 'SHIPPING_UNVERIFIED';
+
 export interface InternationalShippingOption {
   destinationCountry: EastAfricaImportCountry;
   shipsToDestination: boolean;
@@ -689,11 +695,24 @@ export interface InternationalShippingOption {
   freeShippingEligible: boolean;
   freeShippingCondition: string | null;
   freeShippingMinOrderUsd: number | null;
+  freeShippingMinQuantity?: number | null;
+  deliveryRestrictions?: string | null;
+  rwandaShippingStatus?: RwandaShippingStatus;
   estimatedDeliveryMinDays: number | null;
   estimatedDeliveryMaxDays: number | null;
   carrierOrMethod: string;
   isFastDelivery: boolean;
   lastVerifiedAt: string;
+}
+
+export interface SweepVariantOption {
+  sku?: string;
+  color?: string;
+  size?: string;
+  supplierPrice?: number;
+  stockQuantity?: number;
+  imageUrl?: string;
+  available?: boolean;
 }
 
 export interface InternationalImportProduct {
@@ -705,11 +724,28 @@ export interface InternationalImportProduct {
   title: string;
   description: string;
   imageUrl: string;
+  images?: string[];
   categoryId: string;
   categorySlug: string;
   categoryName: string;
   originalPrice: number;
   originalCurrency: CurrencyCode;
+  supplierPrice?: number;
+  supplierCurrency?: CurrencyCode;
+  markupPercent?: number;
+  markupAmount?: number;
+  displayedPrice?: number;
+  rwandaShippingStatus?: RwandaShippingStatus;
+  sellerName?: string | null;
+  sellerRating?: number | null;
+  sku?: string | null;
+  gtin?: string | null;
+  variants?: SweepVariantOption[];
+  availableSizes?: string[];
+  availableColors?: string[];
+  stockQuantity?: number | null;
+  isSweepImported?: boolean;
+  isPublished?: boolean;
   productUrl: string;
   affiliateUrl: string;
   availability: AvailabilityStatus;
@@ -1469,6 +1505,179 @@ export interface BusinessReportsPayload {
     dataQuality: DataQualityMeta;
   };
 }
+
+// ============================================================================
+// Product Sweep & Auto-Publishing Types
+// ============================================================================
+
+export type SweepPublishMode = 'MANUAL_APPROVAL' | 'AUTO_PUBLISH';
+
+export type SweepRoundingMode =
+  | 'none'
+  | 'nearest_whole'
+  | 'nearest_10'
+  | 'nearest_100'
+  | 'psychological_99';
+
+export type SweepSourcePlatform = 'aliexpress' | 'authorized_feed' | 'unsupported';
+
+export type SweepSourceType = 'product' | 'store' | 'category' | 'collection' | 'feed' | 'monitor';
+
+export type SweepImportStatus =
+  | 'pending_review'
+  | 'approved'
+  | 'rejected'
+  | 'published'
+  | 'unavailable';
+
+export type SweepJobStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'awaiting_credentials'
+  | 'blocked';
+
+export interface SweepConfig {
+  defaultMarkupPercent: number;
+  roundingMode: SweepRoundingMode;
+  categoryMarkupOverrides: Record<string, number>;
+  publishingMode: SweepPublishMode;
+  autoPublishRequireFreeRwanda: boolean;
+  monitorIntervalMinutes: number;
+  maxRequestsPerMinute: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface SweepJobLogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface SweepJob {
+  id: string;
+  sourceUrl: string;
+  sourcePlatform: SweepSourcePlatform;
+  sourceType: SweepSourceType;
+  status: SweepJobStatus;
+  connectorKey: string;
+  publishMode: SweepPublishMode;
+  targetCountry: EastAfricaImportCountry;
+  markupPercent: number;
+  itemsFound: number;
+  itemsImported: number;
+  duplicatesDetected: number;
+  freeRwandaCount: number;
+  paidShippingCount: number;
+  failedCount: number;
+  errorMessage: string | null;
+  logs: SweepJobLogEntry[];
+  actorEmail: string;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface SweepImportedProduct {
+  id: string;
+  sweepJobId: string;
+  supplierId: string;
+  supplierPlatform: SweepSourcePlatform;
+  supplierProductId: string;
+  sku: string | null;
+  gtin: string | null;
+  canonicalUrl: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+  images: string[];
+  categoryId: string;
+  categorySlug: string;
+  categoryName: string;
+  variants: SweepVariantOption[];
+  availableSizes: string[];
+  availableColors: string[];
+  supplierPrice: number;
+  supplierCurrency: CurrencyCode;
+  markupPercent: number;
+  markupAmount: number;
+  displayedPrice: number;
+  displayedCurrency: CurrencyCode;
+  roundingRule: SweepRoundingMode;
+  sellerName: string | null;
+  sellerRating: number | null;
+  sourceUrl: string;
+  affiliateUrl: string;
+  availability: AvailabilityStatus;
+  stockQuantity: number | null;
+  rwandaShippingStatus: RwandaShippingStatus;
+  shippingCost: number | null;
+  shippingCurrency: CurrencyCode;
+  shippingDestination: EastAfricaImportCountry;
+  freeShippingEligible: boolean;
+  freeShippingCondition: string | null;
+  freeShippingMinOrderUsd: number | null;
+  freeShippingMinQuantity: number | null;
+  shippingMethod: string;
+  deliveryRestrictions: string | null;
+  estimatedDeliveryMinDays: number | null;
+  estimatedDeliveryMaxDays: number | null;
+  importStatus: SweepImportStatus;
+  isPublished: boolean;
+  isDuplicate: boolean;
+  duplicateOfId: string | null;
+  validationErrors: string[];
+  failureReason: string | null;
+  lastCheckedAt: string;
+  publishedProductId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SweepPriceHistoryEntry {
+  id: string;
+  importedProductId: string;
+  supplierPrice: number;
+  displayedPrice: number;
+  currencyCode: CurrencyCode;
+  rwandaShippingStatus: RwandaShippingStatus;
+  shippingCost: number | null;
+  availability: AvailabilityStatus;
+  note: string;
+  recordedAt: string;
+}
+
+export interface SweepMonitorAlert {
+  id: string;
+  importedProductId: string;
+  productTitle: string;
+  alertType: 'free_shipping_withdrawn' | 'price_changed' | 'became_unavailable' | 'fetch_failed';
+  previousValue: string;
+  nextValue: string;
+  message: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
+export interface SweepAnalyticsSummary {
+  totalSwept: number;
+  successfullyImported: number;
+  awaitingApproval: number;
+  published: number;
+  duplicatesDetected: number;
+  freeToRwandaCount: number;
+  paidShippingCount: number;
+  shippingUnavailableCount: number;
+  shippingUnverifiedCount: number;
+  failedImportsCount: number;
+  averageSupplierPriceUsd: number;
+  averageDisplayedPriceUsd: number;
+  totalTheoreticalMarkupUsd: number;
+  theoreticalMarkupDisclaimer: string;
+}
+
 
 
 

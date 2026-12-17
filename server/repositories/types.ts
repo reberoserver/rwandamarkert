@@ -313,6 +313,7 @@ export interface MarketHubRepository {
   ): Promise<{ alert: PriceAlertItem; priceAlerts: PriceAlertItem[] }>;
   deletePriceAlert(userId: string, alertId: string): Promise<boolean>;
   markNotificationsRead(userId: string): Promise<void>;
+  createAdminNotification(title: string, message: string): Promise<void>;
   createOrder(input: {
     customerUserId: string;
     items: { listingId: string; quantity: number }[];
