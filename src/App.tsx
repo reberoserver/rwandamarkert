@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type {
   Category,
   CountryCode,
@@ -21,18 +21,41 @@ import type {
   Vendor,
 } from '../shared/types.ts';
 import { AuthModal } from './components/AuthModal.tsx';
-import { CustomerDashboard, type CartEntry } from './components/CustomerDashboard.tsx';
-import { VendorDashboard } from './components/VendorDashboard.tsx';
-import { AdminDashboard } from './components/AdminDashboard.tsx';
-import { MarketplaceView, type CatalogItem } from './components/MarketplaceView.tsx';
-import { ProductDetailView } from './components/ProductDetailModal.tsx';
-import { TrendsView } from './components/TrendsView.tsx';
-import { InternationalImportsView } from './components/InternationalImportsView.tsx';
-import { RegionalComparisonView } from './components/RegionalComparisonView.tsx';
+import type { CartEntry } from './components/CustomerDashboard.tsx';
+import type { CatalogItem } from './components/MarketplaceView.tsx';
 import { GlobalHeader, type MainNav } from './components/GlobalHeader.tsx';
 import { HomePageView } from './components/HomePageView.tsx';
 import { SearchResultsView } from './components/SearchResultsView.tsx';
-import { getStorefrontCopy, type StorefrontLanguage } from './utils/i18n.ts';
+import { getStorefrontCopy, getViewsCopy, type StorefrontLanguage } from './utils/i18n.ts';
+
+const CustomerDashboard = lazy(() =>
+  import('./components/CustomerDashboard.tsx').then((m) => ({ default: m.CustomerDashboard })),
+);
+const VendorDashboard = lazy(() =>
+  import('./components/VendorDashboard.tsx').then((m) => ({ default: m.VendorDashboard })),
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard.tsx').then((m) => ({ default: m.AdminDashboard })),
+);
+const MarketplaceView = lazy(() =>
+  import('./components/MarketplaceView.tsx').then((m) => ({ default: m.MarketplaceView })),
+);
+const ProductDetailView = lazy(() =>
+  import('./components/ProductDetailModal.tsx').then((m) => ({ default: m.ProductDetailView })),
+);
+const TrendsView = lazy(() =>
+  import('./components/TrendsView.tsx').then((m) => ({ default: m.TrendsView })),
+);
+const InternationalImportsView = lazy(() =>
+  import('./components/InternationalImportsView.tsx').then((m) => ({
+    default: m.InternationalImportsView,
+  })),
+);
+const RegionalComparisonView = lazy(() =>
+  import('./components/RegionalComparisonView.tsx').then((m) => ({
+    default: m.RegionalComparisonView,
+  })),
+);
 
 type WorkspaceTab = 'customer' | 'vendor' | 'admin';
 
@@ -125,6 +148,7 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem('rmh_lang', language);
+    document.documentElement.lang = language;
   }, [language]);
 
   useEffect(() => {
@@ -396,7 +420,8 @@ export default function App() {
       }
       return [...prev, { listing, product, quantity: 1 }];
     });
-    setBannerNotice(`Added "${product.name}" to your internal platform checkout cart.`);
+    const currentVc = getViewsCopy(language);
+    setBannerNotice(`${currentVc.addedToCartPrefix}${product.name}${currentVc.addedToCartSuffix}`);
     setTimeout(() => setBannerNotice(null), 3500);
   }
 
@@ -419,7 +444,7 @@ export default function App() {
       body: JSON.stringify({ reason }),
     });
     if (resp.ok) {
-      setBannerNotice('Listing report submitted for administrator review.');
+      setBannerNotice(getViewsCopy(language).listingReportSubmitted);
       setTimeout(() => setBannerNotice(null), 3500);
     }
   }
@@ -458,6 +483,7 @@ export default function App() {
 
   const totalCartItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const copy = getStorefrontCopy(language);
+  const vc = getViewsCopy(language);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#eaeded] text-[#0f1111]">
@@ -493,7 +519,7 @@ export default function App() {
           <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2">
             <p className="truncate">{settings.activeAdBannerText}</p>
             <span className="text-[11px] text-slate-500">
-              {fxProviderConfig?.providerName ? `FX: ${fxProviderConfig.providerName}` : 'Multi-currency live catalog'}
+              {fxProviderConfig?.providerName ? `FX: ${fxProviderConfig.providerName}` : vc.multiCurrencyCatalog}
             </span>
           </div>
         </div>
@@ -512,6 +538,7 @@ export default function App() {
           </div>
         ) : null}
 
+        <Suspense fallback={<div className="h-64 bg-slate-200/70 rounded-xl animate-pulse" />}>
         {selectedProductId ? (
           <ProductDetailView
             productId={selectedProductId}
@@ -603,6 +630,7 @@ export default function App() {
             initialCountry={selectedCountry || 'RW'}
             displayCurrency={selectedCurrency}
             currencies={currencies}
+            language={language}
             onCurrencyChange={setSelectedCurrency}
           />
         ) : nav === 'compare' ? (
@@ -613,6 +641,7 @@ export default function App() {
             currencies={currencies}
             selectedCountry={selectedCountry}
             selectedCurrency={selectedCurrency}
+            language={language}
             onSelectProduct={openProduct}
             onToggleCompare={toggleCompare}
           />
@@ -622,6 +651,7 @@ export default function App() {
             selectedCountry={selectedCountry}
             countries={countries}
             currencies={currencies}
+            language={language}
             authToken={authToken}
             onSelectProduct={openProduct}
             onRequireAuth={() => setAuthModalOpen(true)}
@@ -637,7 +667,7 @@ export default function App() {
                     workspaceTab === 'customer' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Customer Dashboard
+                  {vc.customerDashboardTab}
                 </button>
                 <button
                   type="button"
@@ -646,7 +676,7 @@ export default function App() {
                     workspaceTab === 'vendor' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Vendor Dashboard
+                  {vc.vendorDashboardTab}
                 </button>
                 <button
                   type="button"
@@ -655,21 +685,21 @@ export default function App() {
                     workspaceTab === 'admin' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Super Admin
+                  {vc.superAdminTab}
                 </button>
               </div>
 
               {user ? (
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-slate-500">
-                    Signed in as <strong className="text-slate-900">{user.email}</strong> ({user.role.replace(/_/g, ' ')})
+                    {vc.signedInAsPrefix} <strong className="text-slate-900">{user.email}</strong> ({user.role.replace(/_/g, ' ')})
                   </span>
                   <button
                     type="button"
                     onClick={handleSignOut}
                     className="px-3 py-1.5 font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg"
                   >
-                    Sign Out
+                    {vc.signOutBtn}
                   </button>
                 </div>
               ) : (
@@ -678,7 +708,7 @@ export default function App() {
                   onClick={() => setAuthModalOpen(true)}
                   className="px-3.5 py-1.5 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded"
                 >
-                  Sign In / Switch Account
+                  {vc.signInSwitchAccountBtn}
                 </button>
               )}
             </div>
@@ -692,6 +722,7 @@ export default function App() {
                 deliveryDestinations={deliveryDestinations}
                 selectedCountry={selectedCountry}
                 selectedCurrency={selectedCurrency}
+                language={language}
                 favorites={favorites}
                 priceAlerts={priceAlerts}
                 notifications={notifications}
@@ -759,6 +790,7 @@ export default function App() {
             fxProviderConfig={fxProviderConfig}
             selectedCurrency={selectedCurrency}
             selectedCountry={selectedCountry}
+            language={language}
             localOnly={localOnly}
             searchQuery={searchQuery}
             selectedCategory={selectedCategory}
@@ -786,6 +818,7 @@ export default function App() {
             onToggleCompare={toggleCompare}
           />
         )}
+        </Suspense>
       </main>
 
       <footer className="mt-8 text-white">
@@ -898,6 +931,7 @@ export default function App() {
         initialTab={authModalTab}
         countries={countries}
         defaultCountry={selectedCountry}
+        language={language}
         onClose={() => {
           setAuthModalOpen(false);
           setAuthModalTab('login');

@@ -70,9 +70,13 @@ interface HeroCampaign {
 
 function ScrollableRail({
   ariaLabel,
+  leftPrefix,
+  rightPrefix,
   children,
 }: {
   ariaLabel: string;
+  leftPrefix: string;
+  rightPrefix: string;
   children: React.ReactNode;
 }) {
   const railRef = useRef<HTMLDivElement>(null);
@@ -86,7 +90,7 @@ function ScrollableRail({
       <button
         type="button"
         onClick={() => scrollByOffset(-520)}
-        aria-label={`Scroll ${ariaLabel} left`}
+        aria-label={`${leftPrefix} ${ariaLabel}`}
         className="hidden md:flex items-center justify-center w-9 h-16 bg-white/95 hover:bg-white border border-slate-300 shadow-md rounded text-slate-800 absolute left-1 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover/rail:opacity-100 focus:opacity-100 transition-opacity"
       >
         <ChevronLeft className="w-5 h-5" />
@@ -102,7 +106,7 @@ function ScrollableRail({
       <button
         type="button"
         onClick={() => scrollByOffset(520)}
-        aria-label={`Scroll ${ariaLabel} right`}
+        aria-label={`${rightPrefix} ${ariaLabel}`}
         className="hidden md:flex items-center justify-center w-9 h-16 bg-white/95 hover:bg-white border border-slate-300 shadow-md rounded text-slate-800 absolute right-1 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover/rail:opacity-100 focus:opacity-100 transition-opacity"
       >
         <ChevronRight className="w-5 h-5" />
@@ -142,7 +146,7 @@ export function HomePageView({
   const copy = getStorefrontCopy(language);
 
   const activeCountryName = selectedCountry
-    ? getCountryName(selectedCountry, countries)
+    ? getCountryName(selectedCountry, countries, language)
     : copy.allAfrica;
 
   useEffect(() => {
@@ -189,7 +193,7 @@ export function HomePageView({
         subtitle: `${copy.hero1Subtitle} (${selectedCurrency}).`,
         ctaLabel: copy.hero1Cta,
         imageUrl: '/src/assets/images/hero_kigali_commerce_1797525952109.jpg',
-        imageAlt: 'Rwanda MarketHub retail electronics and commerce showcase',
+        imageAlt: copy.hero1ImageAlt,
         action: () => onOpenSearch({ dealsOnly: true }),
       },
       {
@@ -199,7 +203,7 @@ export function HomePageView({
         subtitle: copy.hero2Subtitle,
         ctaLabel: copy.hero2Cta,
         imageUrl: '/src/assets/images/hero_ea_tech_deals_1797535522490.jpg',
-        imageAlt: 'Flagship smartphones, aluminum laptops, and wireless headphones on slate display',
+        imageAlt: copy.hero2ImageAlt,
         action: () => onOpenSearch({ category: 'smartphones' }),
       },
       {
@@ -209,7 +213,7 @@ export function HomePageView({
         subtitle: copy.hero3Subtitle,
         ctaLabel: copy.hero3Cta,
         imageUrl: '/src/assets/images/hero_solar_home_hub_1797535523640.jpg',
-        imageAlt: 'Hybrid solar power inverters and backup energy stations in an East African showroom',
+        imageAlt: copy.hero3ImageAlt,
         action: onNavigateImports,
       },
     ],
@@ -410,7 +414,7 @@ export function HomePageView({
     <div className="space-y-5 sm:space-y-6 pb-8">
       {/* SECTION A — Hero Promotion (Full-Width Carousel with High-Contrast Scrim) */}
       <section
-        aria-label="Featured promotions"
+        aria-label={copy.featuredPromotionsAria}
         className="relative bg-[#131921] rounded-md overflow-hidden border border-slate-300 shadow-xs"
       >
         <div className="relative min-h-[345px] sm:h-[360px] lg:h-[400px] w-full flex items-center">
@@ -459,7 +463,7 @@ export function HomePageView({
           <button
             type="button"
             onClick={() => setHeroIndex((prev) => (prev - 1 + campaigns.length) % campaigns.length)}
-            aria-label="Previous campaign"
+            aria-label={copy.previousCampaignAria}
             className="absolute left-1.5 sm:left-2 top-1/2 -translate-y-1/2 z-10 w-8 sm:w-9 h-12 sm:h-14 bg-black/45 hover:bg-black/70 text-white rounded flex items-center justify-center transition-colors"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -467,7 +471,7 @@ export function HomePageView({
           <button
             type="button"
             onClick={() => setHeroIndex((prev) => (prev + 1) % campaigns.length)}
-            aria-label="Next campaign"
+            aria-label={copy.nextCampaignAria}
             className="absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2 z-10 w-8 sm:w-9 h-12 sm:h-14 bg-black/45 hover:bg-black/70 text-white rounded flex items-center justify-center transition-colors"
           >
             <ChevronRight className="w-5 h-5" />
@@ -478,7 +482,7 @@ export function HomePageView({
               <button
                 key={c.id}
                 type="button"
-                aria-label={`View campaign ${idx + 1}: ${c.title}`}
+                aria-label={`${copy.viewCampaignAriaPrefix} ${idx + 1}: ${c.title}`}
                 onClick={() => setHeroIndex(idx)}
                 className={`h-2 rounded-sm transition-all ${
                   heroIndex === idx ? 'w-6 bg-[#febd69]' : 'w-2 bg-white/55 hover:bg-white/85'
@@ -490,7 +494,7 @@ export function HomePageView({
       </section>
 
       {/* SECTION B — Category Shopping Grid (Consistent 4-Column Department Cards) */}
-      <section aria-label="Shop by department" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section aria-label={copy.shopByDepartmentAria} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {departmentQuadCards.map((card) => (
           <div
             key={card.title}
@@ -596,7 +600,11 @@ export function HomePageView({
             </button>
           </div>
         ) : (
-          <ScrollableRail ariaLabel={copy.todaysDeals}>
+          <ScrollableRail
+            ariaLabel={copy.todaysDeals}
+            leftPrefix={copy.scrollLeftAriaPrefix}
+            rightPrefix={copy.scrollRightAriaPrefix}
+          >
             {dealsItems.map((item) => (
               <ProductCard
                 key={item.product.id}
@@ -826,7 +834,11 @@ export function HomePageView({
             </button>
           </div>
         ) : (
-          <ScrollableRail ariaLabel={copy.internationalImports}>
+          <ScrollableRail
+            ariaLabel={copy.internationalImports}
+            leftPrefix={copy.scrollLeftAriaPrefix}
+            rightPrefix={copy.scrollRightAriaPrefix}
+          >
             {intlItems.slice(0, 8).map((item) => (
               <div
                 key={item.product.id}
@@ -921,7 +933,11 @@ export function HomePageView({
         {trendingEastAfrica.length === 0 ? (
           <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
         ) : (
-          <ScrollableRail ariaLabel={copy.trendingEATitle}>
+          <ScrollableRail
+            ariaLabel={copy.trendingEATitle}
+            leftPrefix={copy.scrollLeftAriaPrefix}
+            rightPrefix={copy.scrollRightAriaPrefix}
+          >
             {trendingEastAfrica.map((item) => (
               <ProductCard
                 key={item.product.id}
@@ -954,7 +970,11 @@ export function HomePageView({
         </div>
 
         {recommendedItems.length > 0 ? (
-          <ScrollableRail ariaLabel={copy.recommendedTitle}>
+          <ScrollableRail
+            ariaLabel={copy.recommendedTitle}
+            leftPrefix={copy.scrollLeftAriaPrefix}
+            rightPrefix={copy.scrollRightAriaPrefix}
+          >
             {recommendedItems.map((item) => (
               <ProductCard
                 key={item.product.id}
@@ -1008,7 +1028,11 @@ export function HomePageView({
         {newArrivals.length === 0 ? (
           <p className="text-xs text-slate-600">{copy.noResultsTitle}</p>
         ) : (
-          <ScrollableRail ariaLabel={copy.newArrivalsTitle}>
+          <ScrollableRail
+            ariaLabel={copy.newArrivalsTitle}
+            leftPrefix={copy.scrollLeftAriaPrefix}
+            rightPrefix={copy.scrollRightAriaPrefix}
+          >
             {newArrivals.map((item) => (
               <ProductCard
                 key={item.product.id}
@@ -1054,7 +1078,7 @@ export function HomePageView({
                 </div>
                 <div>
                   <p className="text-xs font-bold text-[#0f1111] truncate">{b.brand}</p>
-                  <p className="text-[11px] text-slate-600 tabular-nums">{b.productCount} SKU</p>
+                  <p className="text-[11px] text-slate-600 tabular-nums">{b.productCount} {copy.skuWord}</p>
                   {b.minPrice !== null ? (
                     <p className="text-[11px] font-semibold text-[#007185] tabular-nums">
                       {formatMoney(b.minPrice, selectedCurrency, currencies)}

@@ -42,6 +42,22 @@ export interface StorefrontCopy {
   adminConsole: string;
   currencyLabel: string;
   clearSearchLabel: string;
+  openDepartmentMenuAria: string;
+  chooseDeliveryCurrencyAria: string;
+  closeDeliverySelectorAria: string;
+  searchDepartmentAria: string;
+  searchStorefrontAria: string;
+  searchBtnAria: string;
+  storefrontLanguageAria: string;
+  mobileCurrencyAria: string;
+  mobileLanguageAria: string;
+  mobileDestinationAria: string;
+  closeMobileDestinationAria: string;
+  mobileCountryAria: string;
+  departmentNavAria: string;
+  megaMenuAria: string;
+  mobileNavDrawerAria: string;
+  closeMobileMenuAria: string;
 
   // Homepage Sections & Merchandising
   hero1Eyebrow: string;
@@ -103,6 +119,17 @@ export interface StorefrontCopy {
   wearablesLabel: string;
   globalSupplierItemsLabel: string;
   estLandedLabel: string;
+  scrollLeftAriaPrefix: string;
+  scrollRightAriaPrefix: string;
+  featuredPromotionsAria: string;
+  previousCampaignAria: string;
+  nextCampaignAria: string;
+  viewCampaignAriaPrefix: string;
+  shopByDepartmentAria: string;
+  hero1ImageAlt: string;
+  hero2ImageAlt: string;
+  hero3ImageAlt: string;
+  skuWord: string;
 
   // Product Cards & Source Types
   localSeller: string;
@@ -173,6 +200,13 @@ export interface StorefrontCopy {
   gridViewLabel: string;
   listViewLabel: string;
   removeFilterPrefix: string;
+  filterBySellerAria: string;
+  activeSearchFiltersAria: string;
+  catalogFiltersAria: string;
+  searchPaginationAria: string;
+  mobileCatalogFiltersAria: string;
+  ratedWord: string;
+  outOfFiveWord: string;
 
   // Product Details
   backToResults: string;
@@ -229,6 +263,14 @@ export interface StorefrontCopy {
   noOffersLabel: string;
   notListedLabel: string;
   nonEquivalenceDisclosureLabel: string;
+  productBreadcrumbAria: string;
+  enlargeProductImageAria: string;
+  selectProductImageAriaPrefix: string;
+  thumbnailWord: string;
+  setPriceAlertAria: string;
+  reportListingFromAriaPrefix: string;
+  enlargedImagePreviewAria: string;
+  closeImagePreviewAria: string;
 
   // Footer
   backToTop: string;
@@ -282,6 +324,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     adminConsole: 'Admin Console',
     currencyLabel: 'Currency',
     clearSearchLabel: 'Clear search',
+    openDepartmentMenuAria: 'Open department menu',
+    chooseDeliveryCurrencyAria: 'Choose delivery destination and currency',
+    closeDeliverySelectorAria: 'Close delivery selector',
+    searchDepartmentAria: 'Search department',
+    searchStorefrontAria: 'Search Rwanda MarketHub',
+    searchBtnAria: 'Search',
+    storefrontLanguageAria: 'Storefront language',
+    mobileCurrencyAria: 'Mobile currency selector',
+    mobileLanguageAria: 'Mobile language selector',
+    mobileDestinationAria: 'Mobile destination selector',
+    closeMobileDestinationAria: 'Close mobile destination selector',
+    mobileCountryAria: 'Mobile country selector',
+    departmentNavAria: 'Department and marketplace navigation',
+    megaMenuAria: 'Shop by Department Mega-Menu',
+    mobileNavDrawerAria: 'Mobile navigation drawer',
+    closeMobileMenuAria: 'Close mobile menu',
 
     hero1Eyebrow: 'Retail Marketplace',
     hero1Title: 'Compare Verified Local & Regional Prices in One Search',
@@ -342,6 +400,17 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     wearablesLabel: 'Wearables',
     globalSupplierItemsLabel: 'global supplier items',
     estLandedLabel: 'Est. Landed:',
+    scrollLeftAriaPrefix: 'Scroll left:',
+    scrollRightAriaPrefix: 'Scroll right:',
+    featuredPromotionsAria: 'Featured promotions',
+    previousCampaignAria: 'Previous campaign',
+    nextCampaignAria: 'Next campaign',
+    viewCampaignAriaPrefix: 'View campaign',
+    shopByDepartmentAria: 'Shop by department',
+    hero1ImageAlt: 'Rwanda MarketHub retail electronics and commerce showcase',
+    hero2ImageAlt: 'Flagship smartphones, aluminum laptops, and wireless headphones on slate display',
+    hero3ImageAlt: 'Hybrid solar power inverters and backup energy stations in an East African showroom',
+    skuWord: 'SKU',
 
     localSeller: 'Local Seller',
     regionalSeller: 'Regional Seller',
@@ -410,6 +479,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     gridViewLabel: 'Grid view',
     listViewLabel: 'List view',
     removeFilterPrefix: 'Remove filter',
+    filterBySellerAria: 'Filter by seller',
+    activeSearchFiltersAria: 'Active search filters',
+    catalogFiltersAria: 'Catalog filters',
+    searchPaginationAria: 'Search results pagination',
+    mobileCatalogFiltersAria: 'Mobile catalog filters',
+    ratedWord: 'Rated',
+    outOfFiveWord: 'out of 5',
 
     backToResults: 'Back to results',
     aboutThisItem: 'About this item',
@@ -465,6 +541,14 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noOffersLabel: 'No offers',
     notListedLabel: 'Not listed',
     nonEquivalenceDisclosureLabel: 'Non-Equivalence Disclosure:',
+    productBreadcrumbAria: 'Product breadcrumb',
+    enlargeProductImageAria: 'Enlarge product image',
+    selectProductImageAriaPrefix: 'Select product image',
+    thumbnailWord: 'thumbnail',
+    setPriceAlertAria: 'Set price alert',
+    reportListingFromAriaPrefix: 'Report listing from',
+    enlargedImagePreviewAria: 'Enlarged product image preview',
+    closeImagePreviewAria: 'Close image preview',
 
     backToTop: 'Back to top',
     footerShopTitle: 'Shop Rwanda MarketHub',
@@ -515,6 +599,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     adminConsole: 'Console Admin',
     currencyLabel: 'Devise',
     clearSearchLabel: 'Effacer la recherche',
+    openDepartmentMenuAria: 'Ouvrir le menu des rayons',
+    chooseDeliveryCurrencyAria: 'Choisir le pays de livraison et la devise',
+    closeDeliverySelectorAria: 'Fermer le sélecteur de livraison',
+    searchDepartmentAria: 'Rayon de recherche',
+    searchStorefrontAria: 'Rechercher sur Rwanda MarketHub',
+    searchBtnAria: 'Rechercher',
+    storefrontLanguageAria: 'Langue de la boutique',
+    mobileCurrencyAria: 'Sélecteur de devise mobile',
+    mobileLanguageAria: 'Sélecteur de langue mobile',
+    mobileDestinationAria: 'Sélecteur de destination mobile',
+    closeMobileDestinationAria: 'Fermer le sélecteur de destination mobile',
+    mobileCountryAria: 'Sélecteur de pays mobile',
+    departmentNavAria: 'Navigation des rayons et places de marché',
+    megaMenuAria: 'Méga-menu par rayon',
+    mobileNavDrawerAria: 'Tiroir de navigation mobile',
+    closeMobileMenuAria: 'Fermer le menu mobile',
 
     hero1Eyebrow: 'Place de marché régionale',
     hero1Title: 'Comparez les prix locaux et régionaux vérifiés en une recherche',
@@ -575,6 +675,17 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     wearablesLabel: 'Montres connectées',
     globalSupplierItemsLabel: 'articles fournisseurs mondiaux',
     estLandedLabel: 'Coût livré est. :',
+    scrollLeftAriaPrefix: 'Défiler à gauche :',
+    scrollRightAriaPrefix: 'Défiler à droite :',
+    featuredPromotionsAria: 'Promotions à la une',
+    previousCampaignAria: 'Campagne précédente',
+    nextCampaignAria: 'Campagne suivante',
+    viewCampaignAriaPrefix: 'Voir la campagne',
+    shopByDepartmentAria: 'Acheter par rayon',
+    hero1ImageAlt: 'Vitrine électronique et commerce de détail Rwanda MarketHub',
+    hero2ImageAlt: 'Smartphones, ordinateurs portables en aluminium et casques sans fil',
+    hero3ImageAlt: 'Onduleurs solaires hybrides et stations d’énergie de secours en Afrique de l’Est',
+    skuWord: 'réf.',
 
     localSeller: 'Vendeur local',
     regionalSeller: 'Vendeur régional',
@@ -643,6 +754,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     gridViewLabel: 'Vue grille',
     listViewLabel: 'Vue liste',
     removeFilterPrefix: 'Retirer le filtre',
+    filterBySellerAria: 'Filtrer par vendeur',
+    activeSearchFiltersAria: 'Filtres de recherche actifs',
+    catalogFiltersAria: 'Filtres du catalogue',
+    searchPaginationAria: 'Pagination des résultats',
+    mobileCatalogFiltersAria: 'Filtres mobiles du catalogue',
+    ratedWord: 'Noté',
+    outOfFiveWord: 'sur 5',
 
     backToResults: 'Retour aux résultats',
     aboutThisItem: 'À propos de cet article',
@@ -698,6 +816,14 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noOffersLabel: 'Aucune offre',
     notListedLabel: 'Non répertorié',
     nonEquivalenceDisclosureLabel: 'Note sur l’équivalence :',
+    productBreadcrumbAria: 'Fil d’Ariane du produit',
+    enlargeProductImageAria: 'Agrandir l’image du produit',
+    selectProductImageAriaPrefix: 'Sélectionner l’image',
+    thumbnailWord: 'miniature',
+    setPriceAlertAria: 'Créer une alerte de prix',
+    reportListingFromAriaPrefix: 'Signaler l’annonce de',
+    enlargedImagePreviewAria: 'Aperçu agrandi de l’image du produit',
+    closeImagePreviewAria: 'Fermer l’aperçu de l’image',
 
     backToTop: 'Haut de page',
     footerShopTitle: 'Acheter sur MarketHub',
@@ -748,6 +874,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     adminConsole: 'Ubuyobozi',
     currencyLabel: 'Ifaranga',
     clearSearchLabel: 'Siba ibyanditswe',
+    openDepartmentMenuAria: 'Fungura urutonde rw’ibyiciro',
+    chooseDeliveryCurrencyAria: 'Hitamo igihugu byoherezwamo n’ifaranga',
+    closeDeliverySelectorAria: 'Funga aho uhitamo icyerekezo',
+    searchDepartmentAria: 'Icyiciro ushakishamo',
+    searchStorefrontAria: 'Shakisha kuri Rwanda MarketHub',
+    searchBtnAria: 'Shakisha',
+    storefrontLanguageAria: 'Ururimi rw’iguriro',
+    mobileCurrencyAria: 'Guhitamo ifaranga kuri telefone',
+    mobileLanguageAria: 'Guhitamo ururimi kuri telefone',
+    mobileDestinationAria: 'Guhitamo icyerekezo kuri telefone',
+    closeMobileDestinationAria: 'Funga guhitamo icyerekezo kuri telefone',
+    mobileCountryAria: 'Guhitamo igihugu kuri telefone',
+    departmentNavAria: 'Imirongo y’ibyiciro n’amasoko',
+    megaMenuAria: 'Urutonde runini rw’ibyiciro',
+    mobileNavDrawerAria: 'Urutonde rwo kuri telefone',
+    closeMobileMenuAria: 'Funga urutonde rwo kuri telefone',
 
     hero1Eyebrow: 'Isoko ry’Ubucuruzi',
     hero1Title: 'Gereranya Ibiciro by’Abacuruzi Bizewe mu Ishakisha Rimwe',
@@ -808,6 +950,17 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     wearablesLabel: 'Ibikoresho byambarwa',
     globalSupplierItemsLabel: 'ibicuruzwa byo mu mahanga',
     estLandedLabel: 'Ikiguzi cyose:',
+    scrollLeftAriaPrefix: 'Kwerekeza ibumoso:',
+    scrollRightAriaPrefix: 'Kwerekeza iburyo:',
+    featuredPromotionsAria: 'Ibyamamare byatoranyijwe',
+    previousCampaignAria: 'Igikorwa kibanziriza',
+    nextCampaignAria: 'Igikorwa gikurikira',
+    viewCampaignAriaPrefix: 'Reba igikorwa',
+    shopByDepartmentAria: 'Haha ukurikije icyiciro',
+    hero1ImageAlt: 'Ibicuruzwa by’ikoranabuhanga n’ubucuruzi kuri Rwanda MarketHub',
+    hero2ImageAlt: 'Telefone zigezweho, mudasobwa na ekuteri bitagira umugozi',
+    hero3ImageAlt: 'Ibikoresho by’ingufu z’izuba n’ububiko bw’amashanyarazi muri Afurika y’Iburasirazuba',
+    skuWord: 'ubwoko',
 
     localSeller: 'Umucuruzi w’Imbere',
     regionalSeller: 'Umucuruzi wo mu Karere',
@@ -876,6 +1029,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     gridViewLabel: 'Imigaragarire y’utubuto',
     listViewLabel: 'Imigaragarire y’urutonde',
     removeFilterPrefix: 'Kuraho muyunguruzi',
+    filterBySellerAria: 'Yungurura ukurikije umucuruzi',
+    activeSearchFiltersAria: 'Muyunguruzi ziriho',
+    catalogFiltersAria: 'Muyunguruzi z’urutonde',
+    searchPaginationAria: 'Impapuro z’ibyasubijwe',
+    mobileCatalogFiltersAria: 'Muyunguruzi kuri telefone',
+    ratedWord: 'Amanota',
+    outOfFiveWord: 'kuri 5',
 
     backToResults: 'Subira ku byabonetse',
     aboutThisItem: 'Ibijyanye n’iki gicuruzwa',
@@ -931,6 +1091,14 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noOffersLabel: 'Nta mahitamo',
     notListedLabel: 'Ntibiriho',
     nonEquivalenceDisclosureLabel: 'Icyitonderwa ku kigereranyo:',
+    productBreadcrumbAria: 'Inzira y’igicuruzwa',
+    enlargeProductImageAria: 'Kuza ifoto y’igicuruzwa',
+    selectProductImageAriaPrefix: 'Hitamo ifoto ya',
+    thumbnailWord: 'agafoto',
+    setPriceAlertAria: 'Shyiraho imenyesha ry’igiciro',
+    reportListingFromAriaPrefix: 'Menyesha ikibazo kuri',
+    enlargedImagePreviewAria: 'Ifoto nini y’igicuruzwa',
+    closeImagePreviewAria: 'Funga ifoto nini',
 
     backToTop: 'Subira hejuru',
     footerShopTitle: 'Haha kuri Rwanda MarketHub',
@@ -945,3 +1113,5 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
 export function getStorefrontCopy(lang: StorefrontLanguage): StorefrontCopy {
   return COPY[lang] ?? COPY.en;
 }
+
+export { getViewsCopy, type ViewsCopy } from './i18n-views.ts';

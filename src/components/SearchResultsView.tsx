@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -18,6 +18,7 @@ import type {
 import type { CatalogItem } from './MarketplaceView.tsx';
 import { convertAmount, estimateLandedCostClient, formatMoney, getCountryName } from '../utils/format.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
+import { useDialogFocus } from '../utils/useDialogFocus.ts';
 import { ProductCard } from './ProductCard.tsx';
 
 interface SearchResultsViewProps {
@@ -111,6 +112,18 @@ export function SearchResultsView({
   const [ratingFilter, setRatingFilter] = useState<'all' | '4plus'>('all');
   const [page, setPage] = useState(1);
 
+  const mobileFiltersBtnRef = useRef<HTMLButtonElement>(null);
+  const mobileFiltersRef = useRef<HTMLDivElement>(null);
+  const mobileFiltersCloseRef = useRef<HTMLButtonElement>(null);
+
+  useDialogFocus({
+    isOpen: mobileFiltersOpen,
+    onClose: () => setMobileFiltersOpen(false),
+    containerRef: mobileFiltersRef,
+    initialFocusRef: mobileFiltersCloseRef,
+    restoreFocusRef: mobileFiltersBtnRef,
+  });
+
   const copy = getStorefrontCopy(language);
 
   const uniqueBrands = useMemo(
@@ -142,15 +155,6 @@ export function SearchResultsView({
     [countries, selectedCountry],
   );
 
-  useEffect(() => {
-    if (!mobileFiltersOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMobileFiltersOpen(false);
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileFiltersOpen]);
-
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       if (dealsOnly) {
@@ -179,6 +183,7 @@ export function SearchResultsView({
               'USD',
               currencies,
               deliveryDestinations,
+              language,
             );
             return landed.shippingFeeDisplay === 0;
           });
@@ -193,6 +198,7 @@ export function SearchResultsView({
               'USD',
               currencies,
               deliveryDestinations,
+              language,
             );
             return landed.shippingFeeDisplay <= 10;
           });
@@ -211,6 +217,7 @@ export function SearchResultsView({
                 'USD',
                 currencies,
                 deliveryDestinations,
+                language,
               );
               return landed.shippingFeeDisplay <= maxShip;
             });
@@ -234,6 +241,7 @@ export function SearchResultsView({
     destCountryMeta,
     currencies,
     deliveryDestinations,
+    language,
   ]);
 
   useEffect(() => {
@@ -261,7 +269,7 @@ export function SearchResultsView({
   const safePage = Math.min(page, totalPages);
   const pageItems = filteredItems.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const activeCountryName = selectedCountry
-    ? getCountryName(selectedCountry, countries)
+    ? getCountryName(selectedCountry, countries, language)
     : copy.allAfrica;
   const activeCatObj = categories.find((c) => c.slug === selectedCategory);
 
@@ -583,7 +591,7 @@ export function SearchResultsView({
       <div className="border-b border-slate-200 pb-3.5 space-y-1.5">
         <h3 className="font-bold text-[13px] text-[#0f1111]">{copy.sellerHeading}</h3>
         <select
-          aria-label="Filter by seller"
+          aria-label={copy.filterBySellerAria}
           value={selectedSeller}
           onChange={(e) => onSellerChange(e.target.value)}
           className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs"
@@ -661,8 +669,10 @@ export function SearchResultsView({
       <div className="bg-white border border-slate-200 rounded px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
+            ref={mobileFiltersBtnRef}
             type="button"
             onClick={() => setMobileFiltersOpen(true)}
+            aria-expanded={mobileFiltersOpen}
             className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded bg-[#f7f8f8] hover:bg-slate-200 shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -733,7 +743,7 @@ export function SearchResultsView({
       {/* Removable Active Filters Bar */}
       {activeFilterChips.length > 0 ? (
         <div
-          aria-label="Active search filters"
+          aria-label={copy.activeSearchFiltersAria}
           className="bg-white border border-slate-200 rounded px-3.5 py-2 flex flex-wrap items-center gap-2 text-xs"
         >
           <span className="text-slate-500 font-medium">{copy.activeFiltersLabel}</span>
@@ -762,7 +772,7 @@ export function SearchResultsView({
       {/* Main 2-Column Layout: Left Filter Sidebar + Results Grid/List */}
       <div className="flex items-start gap-5">
         <aside
-          aria-label="Catalog filters"
+          aria-label={copy.catalogFiltersAria}
           className="hidden lg:block w-64 shrink-0 bg-white border border-slate-200 rounded p-4"
         >
           {sidebarContent}
@@ -838,7 +848,7 @@ export function SearchResultsView({
           {/* Pagination Bar */}
           {filteredItems.length > PAGE_SIZE ? (
             <nav
-              aria-label="Search results pagination"
+              aria-label={copy.searchPaginationAria}
               className="bg-white border border-slate-200 rounded px-4 py-3 flex items-center justify-between text-xs"
             >
               <button
@@ -891,14 +901,16 @@ export function SearchResultsView({
             aria-hidden="true"
           />
           <div
+            ref={mobileFiltersRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Mobile catalog filters"
+            aria-label={copy.mobileCatalogFiltersAria}
             className="relative w-80 max-w-[85vw] bg-white h-full flex flex-col shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <h2 className="text-sm font-bold text-[#0f1111]">{copy.filtersBtn}</h2>
               <button
+                ref={mobileFiltersCloseRef}
                 type="button"
                 onClick={() => setMobileFiltersOpen(false)}
                 aria-label={copy.closeMenu}

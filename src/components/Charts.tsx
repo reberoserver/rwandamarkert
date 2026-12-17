@@ -10,12 +10,14 @@ import type {
   ProductAvailabilityOverview,
 } from '../../shared/types.ts';
 import { convertAmount, formatDateShort, formatMoney } from '../utils/format.ts';
+import { getViewsCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 
 interface PriceHistoryChartProps {
   history: PriceHistoryEntry[];
   displayCurrency: CurrencyCode;
   currencies: CurrencyInfo[];
   summary?: PriceHistorySummary | null;
+  language?: StorefrontLanguage;
 }
 
 type RangeKey = 'all' | '30d' | '14d' | '7d';
@@ -23,10 +25,13 @@ type RangeKey = 'all' | '30d' | '14d' | '7d';
 export function DataQualityLabel({
   meta,
   compact = false,
+  language = 'en',
 }: {
   meta: DataQualityMeta;
   compact?: boolean;
+  language?: StorefrontLanguage;
 }) {
+  const vc = getViewsCopy(language);
   const tone =
     meta.status === 'verified'
       ? 'text-emerald-700'
@@ -38,12 +43,12 @@ export function DataQualityLabel({
 
   const shortText =
     meta.status === 'verified'
-      ? 'Verified'
+      ? vc.dqVerified
       : meta.status === 'estimated'
-        ? 'Estimated'
+        ? vc.dqEstimated
         : meta.status === 'stale'
-          ? 'Stale'
-          : 'Insufficient data';
+          ? vc.dqStale
+          : vc.dqInsufficient;
 
   return (
     <span
@@ -60,7 +65,9 @@ export function PriceHistoryChart({
   displayCurrency,
   currencies,
   summary,
+  language = 'en',
 }: PriceHistoryChartProps) {
+  const vc = getViewsCopy(language);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [range, setRange] = useState<RangeKey>('all');
@@ -92,7 +99,7 @@ export function PriceHistoryChart({
   if (history.length === 0) {
     return (
       <div className="h-44 flex items-center justify-center border border-slate-200 rounded-xl bg-slate-50 text-sm text-slate-500">
-        No historical price snapshots recorded for this product yet.
+        {vc.noPriceSnapshotsYet}
       </div>
     );
   }
@@ -111,7 +118,7 @@ export function PriceHistoryChart({
     );
     return {
       id: entry.id,
-      date: formatDateShort(entry.recordedAt),
+      date: formatDateShort(entry.recordedAt, language),
       recordedAt: entry.recordedAt,
       countryCode: entry.countryCode,
       value: convertAmount(rawNewPrice, origCurrency, displayCurrency, currencies),
@@ -168,10 +175,10 @@ export function PriceHistoryChart({
       : null;
 
   const firstSeenDisplay = summary?.firstSeenAt
-    ? formatDateShort(summary.firstSeenAt)
+    ? formatDateShort(summary.firstSeenAt, language)
     : points[0]?.date ?? '—';
   const lastCheckedDisplay = summary?.lastCheckedAt
-    ? formatDateShort(summary.lastCheckedAt)
+    ? formatDateShort(summary.lastCheckedAt, language)
     : points[points.length - 1]?.date ?? '—';
 
   const stockTransitions = points.filter((p) => p.stockChanged);
@@ -182,7 +189,8 @@ export function PriceHistoryChart({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Interactive Price & Stock History ({points.length} {points.length === 1 ? 'snapshot' : 'snapshots'})
+            {vc.interactivePriceHistoryTitle} ({points.length}{' '}
+            {points.length === 1 ? vc.snapshotSingular : vc.snapshotPlural})
           </p>
           <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
             <p className="text-xl font-bold text-slate-900 tabular-nums">
@@ -197,7 +205,7 @@ export function PriceHistoryChart({
                   pointDeltaPct < 0 ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                {pointDeltaPct > 0 ? `+${pointDeltaPct}%` : `${pointDeltaPct}%`} vs previous
+                {pointDeltaPct > 0 ? `+${pointDeltaPct}%` : `${pointDeltaPct}%`} {vc.vsPreviousLabel}
               </span>
             ) : null}
           </div>
@@ -206,7 +214,7 @@ export function PriceHistoryChart({
         <div className="flex flex-wrap items-center gap-2">
           {availableCountries.length > 1 ? (
             <select
-              aria-label="Filter price history by seller country"
+              aria-label={vc.filterPriceHistoryCountryAria}
               value={countryFilter}
               onChange={(e) => {
                 setCountryFilter(e.target.value);
@@ -215,10 +223,12 @@ export function PriceHistoryChart({
               }}
               className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-700"
             >
-              <option value="ALL">All Countries ({availableCountries.length})</option>
+              <option value="ALL">
+                {vc.allCountriesOpt} ({availableCountries.length})
+              </option>
               {availableCountries.map((c) => (
                 <option key={c} value={c}>
-                  {c} Only
+                  {c} {vc.onlySuffix}
                 </option>
               ))}
             </select>
@@ -240,7 +250,7 @@ export function PriceHistoryChart({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {key === 'all' ? 'All' : key.toUpperCase()}
+                {key === 'all' ? vc.allTimeShort : key.toUpperCase()}
               </button>
             ))}
           </div>
@@ -250,7 +260,7 @@ export function PriceHistoryChart({
       {/* Metrics Strip: Previous, Current, Window Change, First Seen, Last Checked */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 py-3 border-y border-slate-100 text-xs tabular-nums">
         <div>
-          <p className="text-slate-500">Previous Price</p>
+          <p className="text-slate-500">{vc.previousPriceLabel}</p>
           <p className="font-semibold text-slate-800 mt-0.5">
             {activePoint.prevConverted !== null
               ? formatMoney(activePoint.prevConverted, displayCurrency, currencies)
@@ -260,7 +270,7 @@ export function PriceHistoryChart({
           </p>
         </div>
         <div>
-          <p className="text-slate-500">Window Trend</p>
+          <p className="text-slate-500">{vc.windowTrendLabel}</p>
           <p
             className={`font-semibold mt-0.5 ${
               windowChangePct < 0
@@ -274,17 +284,17 @@ export function PriceHistoryChart({
           </p>
         </div>
         <div>
-          <p className="text-slate-500">Low / High</p>
+          <p className="text-slate-500">{vc.lowHighLabel}</p>
           <p className="font-semibold text-slate-800 mt-0.5 truncate">
             {formatMoney(minVal, displayCurrency, currencies)} – {formatMoney(maxVal, displayCurrency, currencies)}
           </p>
         </div>
         <div>
-          <p className="text-slate-500">First Seen</p>
+          <p className="text-slate-500">{vc.firstSeenLabel}</p>
           <p className="font-medium text-slate-800 mt-0.5">{firstSeenDisplay}</p>
         </div>
         <div>
-          <p className="text-slate-500">Last Checked</p>
+          <p className="text-slate-500">{vc.lastCheckedLabel}</p>
           <p className="font-medium text-slate-800 mt-0.5">{lastCheckedDisplay}</p>
         </div>
       </div>
@@ -295,7 +305,7 @@ export function PriceHistoryChart({
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-48 overflow-visible"
           role="img"
-          aria-label="Interactive historical price movement and stock change line chart"
+          aria-label={vc.priceHistoryChartAria}
         >
           {/* Horizontal grid lines */}
           <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#E2E8F0" strokeDasharray="3 3" />
@@ -369,23 +379,24 @@ export function PriceHistoryChart({
       {/* Selected Snapshot Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-2 border-t border-slate-100 tabular-nums">
         <span>
-          Source: <strong className="font-medium text-slate-900">{activePoint.source}</strong> ({activePoint.countryCode}) · Orig:{' '}
+          {vc.sourcePrefix} <strong className="font-medium text-slate-900">{activePoint.source}</strong> ({activePoint.countryCode}) ·{' '}
+          {vc.origShortLabel}{' '}
           {formatMoney(activePoint.rawNewPrice, activePoint.originalCurrency, currencies)}
           {activePoint.rawPrevPrice !== null && activePoint.rawPrevPrice !== undefined
-            ? ` (prev ${formatMoney(activePoint.rawPrevPrice, activePoint.originalCurrency, currencies)})`
+            ? ` (${vc.prevShort} ${formatMoney(activePoint.rawPrevPrice, activePoint.originalCurrency, currencies)})`
             : ''}
         </span>
         <span className={activePoint.stockChanged ? 'text-amber-800 font-medium' : 'text-slate-500'}>
           {activePoint.availabilityBefore || activePoint.availabilityAfter
-            ? `Stock: ${(activePoint.availabilityBefore ?? 'unknown').replace(/_/g, ' ')} → ${(activePoint.availabilityAfter ?? 'in_stock').replace(/_/g, ' ')}`
-            : 'Click any point to pin snapshot'}
+            ? `${vc.stockPrefix} ${(activePoint.availabilityBefore ?? 'unknown').replace(/_/g, ' ')} → ${(activePoint.availabilityAfter ?? 'in_stock').replace(/_/g, ' ')}`
+            : vc.clickPointToPin}
         </span>
       </div>
 
       {/* Observed Stock Transitions */}
       {stockTransitions.length > 0 ? (
         <div className="pt-2 border-t border-slate-100 space-y-1">
-          <p className="text-[11px] font-medium text-slate-500">Observed Stock Changes</p>
+          <p className="text-[11px] font-medium text-slate-500">{vc.observedStockChangesLabel}</p>
           <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-amber-800">
             {stockTransitions.map((ev) => (
               <span key={ev.id}>
@@ -407,12 +418,19 @@ interface CategoryBarItem {
   listings: number;
 }
 
-export function CategoryDistributionChart({ data }: { data: CategoryBarItem[] }) {
+export function CategoryDistributionChart({
+  data,
+  language = 'en',
+}: {
+  data: CategoryBarItem[];
+  language?: StorefrontLanguage;
+}) {
+  const vc = getViewsCopy(language);
   const maxListings = Math.max(1, ...data.map((d) => d.listings));
 
   return (
     <div className="border border-slate-200 rounded-xl bg-white p-5">
-      <h3 className="text-sm font-semibold text-slate-900 mb-4">Category Distribution (Observed Listings)</h3>
+      <h3 className="text-sm font-semibold text-slate-900 mb-4">{vc.categoryDistributionTitle}</h3>
       <div className="space-y-3">
         {data.map((item) => {
           const pct = Math.round((item.listings / maxListings) * 100);
@@ -421,8 +439,8 @@ export function CategoryDistributionChart({ data }: { data: CategoryBarItem[] })
               <div className="flex items-center justify-between text-xs mb-1">
                 <span className="font-medium text-slate-700">{item.category}</span>
                 <span className="text-slate-500 tabular-nums">
-                  {item.products} {item.products === 1 ? 'product' : 'products'} · {item.listings}{' '}
-                  {item.listings === 1 ? 'listing' : 'listings'}
+                  {item.products} {item.products === 1 ? vc.productWordSingular : vc.productWordPlural} · {item.listings}{' '}
+                  {item.listings === 1 ? vc.listingWordSingular : vc.listingWordPlural}
                 </span>
               </div>
               <div className="h-2 bg-slate-100 rounded-sm overflow-hidden">
@@ -441,9 +459,12 @@ export function CategoryDistributionChart({ data }: { data: CategoryBarItem[] })
 
 export function AvailabilityBreakdownChart({
   overview,
+  language = 'en',
 }: {
   overview: ProductAvailabilityOverview;
+  language?: StorefrontLanguage;
 }) {
+  const vc = getViewsCopy(language);
   const total = Math.max(1, overview.totalTrackedListings);
   const inPct = (overview.inStockCount / total) * 100;
   const lowPct = (overview.lowStockCount / total) * 100;
@@ -454,34 +475,34 @@ export function AvailabilityBreakdownChart({
     <div className="space-y-4">
       <div className="h-3.5 w-full bg-slate-100 rounded-sm overflow-hidden flex">
         {overview.inStockCount > 0 ? (
-          <div className="bg-emerald-600 h-full" style={{ width: `${inPct}%` }} title={`In Stock: ${overview.inStockCount}`} />
+          <div className="bg-emerald-600 h-full" style={{ width: `${inPct}%` }} title={`${vc.inStockLabel}: ${overview.inStockCount}`} />
         ) : null}
         {overview.lowStockCount > 0 ? (
-          <div className="bg-amber-500 h-full" style={{ width: `${lowPct}%` }} title={`Low Stock: ${overview.lowStockCount}`} />
+          <div className="bg-amber-500 h-full" style={{ width: `${lowPct}%` }} title={`${vc.lowStockLabel}: ${overview.lowStockCount}`} />
         ) : null}
         {overview.outOfStockCount > 0 ? (
-          <div className="bg-red-600 h-full" style={{ width: `${outPct}%` }} title={`Out of Stock: ${overview.outOfStockCount}`} />
+          <div className="bg-red-600 h-full" style={{ width: `${outPct}%` }} title={`${vc.outOfStockLabel}: ${overview.outOfStockCount}`} />
         ) : null}
         {overview.unavailableCount > 0 ? (
-          <div className="bg-slate-400 h-full" style={{ width: `${unavailPct}%` }} title={`Unavailable: ${overview.unavailableCount}`} />
+          <div className="bg-slate-400 h-full" style={{ width: `${unavailPct}%` }} title={`${vc.unavailableShortLabel}: ${overview.unavailableCount}`} />
         ) : null}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
         <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
-          <p className="text-slate-500">In Stock</p>
+          <p className="text-slate-500">{vc.inStockLabel}</p>
           <p className="text-lg font-bold text-emerald-700 mt-0.5">{overview.inStockCount}</p>
         </div>
         <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
-          <p className="text-slate-500">Low Stock</p>
+          <p className="text-slate-500">{vc.lowStockLabel}</p>
           <p className="text-lg font-bold text-amber-700 mt-0.5">{overview.lowStockCount}</p>
         </div>
         <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
-          <p className="text-slate-500">Out of Stock</p>
+          <p className="text-slate-500">{vc.outOfStockLabel}</p>
           <p className="text-lg font-bold text-red-700 mt-0.5">{overview.outOfStockCount}</p>
         </div>
         <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
-          <p className="text-slate-500">Unavailable</p>
+          <p className="text-slate-500">{vc.unavailableShortLabel}</p>
           <p className="text-lg font-bold text-slate-600 mt-0.5">{overview.unavailableCount}</p>
         </div>
       </div>
@@ -493,15 +514,18 @@ export function HorizontalMetricBarChart({
   title,
   items,
   emptyText,
+  language = 'en',
 }: {
   title?: string;
   items: Array<{ label: string; value: number; formattedValue: string; subLabel?: string }>;
   emptyText?: string;
+  language?: StorefrontLanguage;
 }) {
+  const vc = getViewsCopy(language);
   if (items.length === 0) {
     return (
       <div className="p-4 border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
-        {emptyText ?? 'No verified observations in selected filter window.'}
+        {emptyText ?? vc.noVerifiedObservationsWindow}
       </div>
     );
   }
@@ -531,11 +555,18 @@ export function HorizontalMetricBarChart({
   );
 }
 
-export function DemandTimelineChart({ series }: { series: DemandTrendPoint[] }) {
+export function DemandTimelineChart({
+  series,
+  language = 'en',
+}: {
+  series: DemandTrendPoint[];
+  language?: StorefrontLanguage;
+}) {
+  const vc = getViewsCopy(language);
   if (series.length === 0) {
     return (
       <div className="h-44 flex items-center justify-center border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
-        Insufficient timestamped demand events in selected date window.
+        {vc.insufficientDemandEvents}
       </div>
     );
   }
@@ -551,17 +582,17 @@ export function DemandTimelineChart({ series }: { series: DemandTrendPoint[] }) 
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between text-xs text-slate-500">
-        <span>Timestamped Search Events &amp; Price Snapshots by Day</span>
+        <span>{vc.demandTimelineTitle}</span>
         <div className="flex items-center gap-4">
-          <span className="text-emerald-700 font-medium">Searches</span>
-          <span className="text-slate-700 font-medium">Price Snapshots</span>
+          <span className="text-emerald-700 font-medium">{vc.searchesWord}</span>
+          <span className="text-slate-700 font-medium">{vc.priceSnapshotsWord}</span>
         </div>
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-44 bg-white border border-slate-200 rounded-lg"
         role="img"
-        aria-label="Daily demand and price snapshot timeline chart"
+        aria-label={vc.demandChartAria}
       >
         <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#CBD5E1" />
         <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#F1F5F9" strokeDasharray="3 3" />
@@ -572,7 +603,7 @@ export function DemandTimelineChart({ series }: { series: DemandTrendPoint[] }) 
           const snapH = (pt.priceSnapshotsCount / maxVal) * usableH;
           return (
             <g key={pt.bucketDate}>
-              <title>{`${pt.bucketDate}: ${pt.searchCount} search(es), ${pt.priceSnapshotsCount} price snapshot(s)`}</title>
+              <title>{`${pt.bucketDate}: ${pt.searchCount} ${vc.searchesWord.toLowerCase()}, ${pt.priceSnapshotsCount} ${vc.priceSnapshotsWord.toLowerCase()}`}</title>
               <rect
                 x={centerX - barWidth - 1}
                 y={height - padY - searchH}
@@ -612,15 +643,18 @@ export function PriceBandSeriesChart({
   series,
   currency,
   currencies,
+  language = 'en',
 }: {
   series: PriceMovementPoint[];
   currency: CurrencyCode;
   currencies: CurrencyInfo[];
+  language?: StorefrontLanguage;
 }) {
+  const vc = getViewsCopy(language);
   if (series.length < 2) {
     return (
       <div className="h-44 flex items-center justify-center border border-slate-200 rounded-lg bg-slate-50 text-xs text-slate-500">
-        Insufficient time-series points ({series.length} day observed; need 2+ days to plot price movement).
+        {vc.insufficientTimeSeriesPrefix} {series.length} {vc.insufficientTimeSeriesSuffix}
       </div>
     );
   }
@@ -658,16 +692,18 @@ export function PriceBandSeriesChart({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 tabular-nums">
-        <span>Observed Market Price Band ({series[0].date} to {series[series.length - 1].date})</span>
         <span>
-          Range: {formatMoney(minVal, currency, currencies)} – {formatMoney(maxVal, currency, currencies)}
+          {vc.observedMarketPriceBand} ({series[0].date} {vc.toConnector} {series[series.length - 1].date})
+        </span>
+        <span>
+          {vc.rangePrefix} {formatMoney(minVal, currency, currencies)} – {formatMoney(maxVal, currency, currencies)}
         </span>
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-48 bg-white border border-slate-200 rounded-lg"
         role="img"
-        aria-label="Average price movement and min-max band over time"
+        aria-label={vc.priceBandChartAria}
       >
         <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#E2E8F0" strokeDasharray="3 3" />
         <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#E2E8F0" />
@@ -678,7 +714,7 @@ export function PriceBandSeriesChart({
           return (
             <g key={pt.date}>
               <title>
-                {`${pt.date}: Avg ${formatMoney(pt.averageNormalizedPrice, currency, currencies)} (${pt.totalSnapshotCount} snapshots)`}
+                {`${pt.date}: ${vc.avgPrefixCol} ${formatMoney(pt.averageNormalizedPrice, currency, currencies)} (${pt.totalSnapshotCount} ${vc.snapshotsWord})`}
               </title>
               <circle cx={c.x} cy={c.y} r="4" fill="#FFFFFF" stroke="#047857" strokeWidth="2" />
             </g>

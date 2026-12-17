@@ -15,6 +15,7 @@ import type {
   CurrencyInfo,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney } from '../utils/format.ts';
+import { getViewsCopy, type StorefrontLanguage, type ViewsCopy } from '../utils/i18n.ts';
 import {
   DataQualityLabel,
   HorizontalMetricBarChart,
@@ -26,6 +27,7 @@ interface BusinessReportsPanelProps {
   countryFilter: CountryCode | 'ALL';
   currency: CurrencyCode;
   currencies: CurrencyInfo[];
+  language?: StorefrontLanguage;
   dateFrom: string;
   dateTo: string;
   verifiedOnly: boolean;
@@ -33,60 +35,33 @@ interface BusinessReportsPanelProps {
   onRequireAuth: () => void;
 }
 
-const REPORT_TABS: Array<{ id: BusinessReportKey; label: string; description: string }> = [
-  {
-    id: 'price_distribution',
-    label: 'Price Distribution',
-    description: 'Minimum, quartiles (P25/Median/P75), average, maximum, and standard deviation per SKU.',
-  },
-  {
-    id: 'average_selling_prices',
-    label: 'Average Selling Prices',
-    description: 'Verified seller mean vs. all-offer mean, cross-border pricing, and spread percentage.',
-  },
-  {
-    id: 'country_comparisons',
-    label: 'Country Comparisons',
-    description: 'East & Central African market depth, verified share, median price, and search demand.',
-  },
-  {
-    id: 'seller_rankings',
-    label: 'Seller Rankings',
-    description: 'Ranked merchant competitiveness, cheapest-offer wins, stock health, and buyer clicks.',
-  },
-  {
-    id: 'category_performance',
-    label: 'Category Performance',
-    description: 'Listing density, verified offer ratio, search events, average price, and shortage alerts.',
-  },
-  {
-    id: 'import_price_opportunities',
-    label: 'Import Opportunities',
-    description: 'Indicative landed import cost vs. local verified average price and estimated savings.',
-  },
-  {
-    id: 'product_shortages',
-    label: 'Product Shortages',
-    description: 'Zero-stock, low-inventory, single-seller bottlenecks, and stock status transitions.',
-  },
-  {
-    id: 'price_movement_over_time',
-    label: 'Price Movement',
-    description: 'Chronological price range band and timestamped offer changes in the selected period.',
-  },
-];
+function getReportTabs(vc: ViewsCopy): Array<{ id: BusinessReportKey; label: string; description: string }> {
+  return [
+    { id: 'price_distribution', label: vc.reportPriceDistLabel, description: vc.reportPriceDistDesc },
+    { id: 'average_selling_prices', label: vc.reportAvgSellingLabel, description: vc.reportAvgSellingDesc },
+    { id: 'country_comparisons', label: vc.reportCountryCompLabel, description: vc.reportCountryCompDesc },
+    { id: 'seller_rankings', label: vc.reportSellerRankLabel, description: vc.reportSellerRankDesc },
+    { id: 'category_performance', label: vc.reportCategoryPerfLabel, description: vc.reportCategoryPerfDesc },
+    { id: 'import_price_opportunities', label: vc.reportImportOppLabel, description: vc.reportImportOppDesc },
+    { id: 'product_shortages', label: vc.reportShortagesLabel, description: vc.reportShortagesDesc },
+    { id: 'price_movement_over_time', label: vc.reportPriceMoveLabel, description: vc.reportPriceMoveDesc },
+  ];
+}
 
 export function BusinessReportsPanel({
   authToken,
   countryFilter,
   currency,
   currencies,
+  language = 'en',
   dateFrom,
   dateTo,
   verifiedOnly,
   initialSubTab = 'reports',
   onRequireAuth,
 }: BusinessReportsPanelProps) {
+  const vc = getViewsCopy(language);
+  const reportTabs = getReportTabs(vc);
   const [activeReport, setActiveReport] = useState<BusinessReportKey>('price_distribution');
   const [plans, setPlans] = useState<BusinessIntelligencePlan[]>([]);
   const [access, setAccess] = useState<BusinessIntelAccessStatus | null>(null);
@@ -247,13 +222,13 @@ export function BusinessReportsPanel({
             <div className="space-y-1">
               <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-emerald-700">
                 <Lock className="w-3.5 h-3.5" />
-                <span>Business Intelligence Subscriptions</span>
+                <span>{vc.biSubscriptionsBadge}</span>
               </div>
               <h2 className="text-xl font-bold text-slate-900">
-                Executive East African Retail Reports &amp; CSV Data Exports
+                {vc.biGateHeadline}
               </h2>
               <p className="text-sm text-slate-600 max-w-3xl">
-                Access all 8 timestamped intelligence reports — price distributions, verified vs. catalog selling prices, cross-country benchmarks, seller rankings, category health, import arbitrage, product shortages, and chronological price movement — with downloadable CSV datasets.
+                {vc.biGateDesc}
               </p>
             </div>
             {access?.hasAccess ? (
@@ -262,7 +237,7 @@ export function BusinessReportsPanel({
                 onClick={() => setShowPlansOnly(false)}
                 className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap shrink-0"
               >
-                Open Business Reports
+                {vc.openBusinessReportsBtn}
               </button>
             ) : null}
           </div>
@@ -270,14 +245,14 @@ export function BusinessReportsPanel({
           {!authToken ? (
             <div className="p-4 border border-slate-200 bg-slate-50 rounded-lg flex flex-wrap items-center justify-between gap-4">
               <p className="text-xs text-slate-700">
-                Sign in with an administrator, researcher, or business account to activate a Business Intelligence subscription or access executive reports.
+                {vc.biSignInGateDesc}
               </p>
               <button
                 type="button"
                 onClick={onRequireAuth}
                 className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0"
               >
-                Sign In to Continue
+                {vc.signInToContinueBtn}
               </button>
             </div>
           ) : null}
@@ -298,20 +273,20 @@ export function BusinessReportsPanel({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
             <div>
               <label htmlFor="bi-org-name" className="block text-xs font-medium text-slate-700 mb-1">
-                Organization / Team Name
+                {vc.orgTeamNameLabel}
               </label>
               <input
                 id="bi-org-name"
                 type="text"
                 value={orgName}
                 onChange={(e) => setOrgName(e.target.value)}
-                placeholder="e.g. Kigali Retail Insights Ltd"
+                placeholder={vc.orgPlaceholder}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
             <div>
               <label htmlFor="bi-billing-cycle" className="block text-xs font-medium text-slate-700 mb-1">
-                Billing Cycle
+                {vc.billingCycleLabel}
               </label>
               <select
                 id="bi-billing-cycle"
@@ -319,13 +294,13 @@ export function BusinessReportsPanel({
                 onChange={(e) => setBillingCycle(e.target.value === 'annual' ? 'annual' : 'monthly')}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
               >
-                <option value="monthly">Monthly Billing</option>
-                <option value="annual">Annual Subscription (365 days)</option>
+                <option value="monthly">{vc.monthlyBillingOpt}</option>
+                <option value="annual">{vc.annualBillingOpt}</option>
               </select>
             </div>
             <div>
               <label htmlFor="bi-payment-provider" className="block text-xs font-medium text-slate-700 mb-1">
-                Settlement Channel
+                {vc.settlementChannelLabel}
               </label>
               <select
                 id="bi-payment-provider"
@@ -363,23 +338,23 @@ export function BusinessReportsPanel({
                     <h3 className="text-base font-bold text-slate-900">{plan.name}</h3>
                     {plan.id === 'bi-analyst-pro' ? (
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
-                        Most Popular
+                        {vc.mostPopularTag}
                       </span>
                     ) : null}
                   </div>
                   <p className="text-xs text-slate-600">{plan.targetAudience}</p>
                   <div className="pt-2 border-t border-slate-100 tabular-nums">
                     <span className="text-2xl font-bold text-slate-900">
-                      {plan.monthlyPriceRwf === 0 ? 'Free' : monthlyDisplay}
+                      {plan.monthlyPriceRwf === 0 ? vc.freeLabel : monthlyDisplay}
                     </span>
                     {plan.monthlyPriceRwf > 0 ? (
-                      <span className="text-xs text-slate-500"> / month (${plan.monthlyPriceUsd} USD)</span>
+                      <span className="text-xs text-slate-500"> {vc.perMonthUsdPrefix} (${plan.monthlyPriceUsd} USD)</span>
                     ) : null}
                   </div>
                   <div className="text-xs text-slate-600 tabular-nums">
-                    {plan.maxCountries} {plan.maxCountries === 1 ? 'market' : 'markets'} ·{' '}
-                    {plan.historyWindowDays}-day archive ·{' '}
-                    {plan.csvExportEnabled ? 'CSV exports included' : 'Overview only'}
+                    {plan.maxCountries} {plan.maxCountries === 1 ? vc.marketWordSingular : vc.marketWordPlural} ·{' '}
+                    {plan.historyWindowDays}{vc.dayArchiveSuffix} ·{' '}
+                    {plan.csvExportEnabled ? vc.csvExportsIncluded : vc.overviewOnlyLabel}
                   </div>
                   <ul className="space-y-2 pt-2 text-xs text-slate-700">
                     {plan.features.map((feat) => (
@@ -404,14 +379,14 @@ export function BusinessReportsPanel({
                   }`}
                 >
                   {!plan.reportsEnabled
-                    ? 'Included Public Explorer'
+                    ? vc.includedPublicExplorerBtn
                     : isCurrent
-                      ? 'Active Subscription'
+                      ? vc.activeSubscriptionBtn
                       : submittingPlanId === plan.id
-                        ? 'Activating...'
+                        ? vc.activatingBtn
                         : authToken
-                          ? `Activate ${plan.name}`
-                          : 'Sign In to Subscribe'}
+                          ? `${vc.activatePrefixBtn} ${plan.name}`
+                          : vc.signInToSubscribeBtn}
                 </button>
               </div>
             );
@@ -424,12 +399,12 @@ export function BusinessReportsPanel({
   if (!reports) {
     return (
       <div className="border border-slate-200 bg-white rounded-xl p-6 text-sm text-slate-600">
-        Unable to load executive reports. Verify your subscription permissions and retry.
+        {vc.unableLoadExecReports}
       </div>
     );
   }
 
-  const currentTabMeta = REPORT_TABS.find((t) => t.id === activeReport) ?? REPORT_TABS[0];
+  const currentTabMeta = reportTabs.find((t) => t.id === activeReport) ?? reportTabs[0];
 
   return (
     <div className="space-y-6">
@@ -438,10 +413,10 @@ export function BusinessReportsPanel({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-700 font-semibold">
             <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Authorized BI Access: {access.planName}</span>
+            <span>{vc.authorizedBiAccessPrefix} {access.planName}</span>
             {access.expiresAt ? (
               <span className="text-slate-500 font-normal">
-                · Valid until {formatDateShort(access.expiresAt)}
+                · {vc.validUntilPrefix} {formatDateShort(access.expiresAt, language)}
               </span>
             ) : null}
           </div>
@@ -455,7 +430,7 @@ export function BusinessReportsPanel({
             onClick={() => setShowPlansOnly(true)}
             className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
           >
-            Subscription Plans
+            {vc.subscriptionPlansBtn}
           </button>
           <button
             type="button"
@@ -464,7 +439,7 @@ export function BusinessReportsPanel({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            {exporting ? 'Preparing CSV...' : 'Download CSV Report'}
+            {exporting ? vc.preparingCsvBtn : vc.downloadCsvReportBtn}
           </button>
         </div>
       </div>
@@ -482,7 +457,7 @@ export function BusinessReportsPanel({
 
       {/* 8 Report Selector Bar */}
       <div className="flex flex-wrap gap-1.5 border border-slate-200 bg-white rounded-xl p-2">
-        {REPORT_TABS.map((tab) => (
+        {reportTabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -505,23 +480,23 @@ export function BusinessReportsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4 text-right">Samples</th>
-                  <th className="py-3 px-4 text-right">Min ({currency})</th>
+                  <th className="py-3 px-4">{vc.productCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.samplesCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.minColPrefix} ({currency})</th>
                   <th className="py-3 px-4 text-right">P25</th>
-                  <th className="py-3 px-4 text-right">Median</th>
-                  <th className="py-3 px-4 text-right">Average</th>
+                  <th className="py-3 px-4 text-right">{vc.medianPriceCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.averageCol}</th>
                   <th className="py-3 px-4 text-right">P75</th>
                   <th className="py-3 px-4 text-right">Max</th>
-                  <th className="py-3 px-4 text-right">Std Dev</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4 text-right">{vc.stdDevCol}</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
                 {reports.priceDistribution.length === 0 ? (
                   <tr>
                     <td colSpan={10} className="py-8 px-4 text-center text-slate-500">
-                      Insufficient active observations to compute price distribution in current filters.
+                      {vc.insufficientPriceDist}
                     </td>
                   </tr>
                 ) : (
@@ -532,7 +507,7 @@ export function BusinessReportsPanel({
                         <div className="text-[11px] text-slate-500">{r.brand} · {r.categoryName}</div>
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">
-                        {r.sampleCount} ({r.verifiedSampleCount} ver.)
+                        {r.sampleCount} ({r.verifiedSampleCount} {vc.verifiedShort.toLowerCase()})
                       </td>
                       <td className="py-3 px-4 text-right font-medium text-emerald-700">
                         {r.minPrice !== null ? formatMoney(r.minPrice, currency, currencies) : '—'}
@@ -556,8 +531,8 @@ export function BusinessReportsPanel({
                         {r.stdDev !== null ? formatMoney(r.stdDev, currency, currencies) : '—'}
                       </td>
                       <td className="py-3 px-4">
-                        <DataQualityLabel meta={r.dataQuality} compact />
-                        <div className="text-[11px] text-slate-400">{formatDateShort(r.lastObservedAt)}</div>
+                        <DataQualityLabel meta={r.dataQuality} compact language={language} />
+                        <div className="text-[11px] text-slate-400">{formatDateShort(r.lastObservedAt, language)}</div>
                       </td>
                     </tr>
                   ))
@@ -575,13 +550,13 @@ export function BusinessReportsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4 text-right">Verified Mean ({currency})</th>
-                  <th className="py-3 px-4 text-right">All-Offers Mean</th>
-                  <th className="py-3 px-4 text-right">Cross-Border Mean</th>
-                  <th className="py-3 px-4 text-right">Spread %</th>
-                  <th className="py-3 px-4 text-right">Offers</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4">{vc.productCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.verifiedMeanColPrefix} ({currency})</th>
+                  <th className="py-3 px-4 text-right">{vc.allOffersMeanCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.crossBorderMeanCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.spreadPctCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.offersCol}</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
@@ -589,10 +564,10 @@ export function BusinessReportsPanel({
                   <tr key={r.productId} className="hover:bg-slate-50">
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900">{r.productName}</div>
-                      <div className="text-[11px] text-slate-500">{r.categoryName} · Scope {r.countryScope}</div>
+                      <div className="text-[11px] text-slate-500">{r.categoryName} · {vc.scopePrefix} {r.countryScope}</div>
                     </td>
                     <td className="py-3 px-4 text-right font-semibold text-emerald-700">
-                      {r.verifiedAvgPrice !== null ? formatMoney(r.verifiedAvgPrice, currency, currencies) : 'No verified offer'}
+                      {r.verifiedAvgPrice !== null ? formatMoney(r.verifiedAvgPrice, currency, currencies) : vc.noVerifiedOffer}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-900">
                       {r.allOffersAvgPrice !== null ? formatMoney(r.allOffersAvgPrice, currency, currencies) : '—'}
@@ -604,11 +579,11 @@ export function BusinessReportsPanel({
                       {r.spreadPercent !== null ? `${r.spreadPercent}%` : '—'}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-700">
-                      {r.verifiedOfferCount}/{r.offerCount} verified
+                      {r.verifiedOfferCount}/{r.offerCount} {vc.dqVerified.toLowerCase()}
                     </td>
                     <td className="py-3 px-4">
-                      <DataQualityLabel meta={r.dataQuality} compact />
-                      <div className="text-[11px] text-slate-400">{formatDateShort(r.lastObservedAt)}</div>
+                      <DataQualityLabel meta={r.dataQuality} compact language={language} />
+                      <div className="text-[11px] text-slate-400">{formatDateShort(r.lastObservedAt, language)}</div>
                     </td>
                   </tr>
                 ))}
@@ -623,12 +598,13 @@ export function BusinessReportsPanel({
         <div className="space-y-6">
           <div className="border border-slate-200 bg-white rounded-xl p-5">
             <HorizontalMetricBarChart
-              title={`Active Listings & Market Depth by Country (${currency})`}
+              language={language}
+              title={`${vc.activeListingsChartPrefix} (${currency})`}
               items={reports.countryComparisons.map((c) => ({
                 label: `${c.countryName} (${c.countryCode})`,
                 value: c.activeListings,
-                formattedValue: `${c.activeListings} listings (${c.verifiedSharePercent}% verified)`,
-                subLabel: c.averageItemPrice !== null ? `Avg ${formatMoney(c.averageItemPrice, currency, currencies)}` : 'No offers',
+                formattedValue: `${c.activeListings} ${vc.listingsWord} (${c.verifiedSharePercent}% ${vc.dqVerified.toLowerCase()})`,
+                subLabel: c.averageItemPrice !== null ? `${vc.avgPrefixCol} ${formatMoney(c.averageItemPrice, currency, currencies)}` : vc.noOffersShort,
               }))}
             />
           </div>
@@ -638,14 +614,14 @@ export function BusinessReportsPanel({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                    <th className="py-3 px-4">Country</th>
-                    <th className="py-3 px-4 text-right">Products</th>
-                    <th className="py-3 px-4 text-right">Verified / Total</th>
-                    <th className="py-3 px-4 text-right">Avg Price ({currency})</th>
-                    <th className="py-3 px-4 text-right">Median Price</th>
-                    <th className="py-3 px-4 text-right">In-Stock %</th>
-                    <th className="py-3 px-4 text-right">Searches</th>
-                    <th className="py-3 px-4">Data Quality</th>
+                    <th className="py-3 px-4">{vc.countryLabel}</th>
+                    <th className="py-3 px-4 text-right">{vc.productsCol}</th>
+                    <th className="py-3 px-4 text-right">{vc.verifiedTotalCol}</th>
+                    <th className="py-3 px-4 text-right">{vc.avgPriceColPrefix} ({currency})</th>
+                    <th className="py-3 px-4 text-right">{vc.medianPriceCol}</th>
+                    <th className="py-3 px-4 text-right">{vc.inStockPctCol}</th>
+                    <th className="py-3 px-4 text-right">{vc.searchesCol}</th>
+                    <th className="py-3 px-4">{vc.dataQualityCol}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
@@ -653,7 +629,7 @@ export function BusinessReportsPanel({
                     <tr key={r.countryCode} className="hover:bg-slate-50">
                       <td className="py-3 px-4 font-medium text-slate-900">
                         {r.countryName} ({r.countryCode})
-                        <div className="text-[11px] text-slate-500">Local currency: {r.defaultCurrency}</div>
+                        <div className="text-[11px] text-slate-500">{vc.localCurrencyPrefix} {r.defaultCurrency}</div>
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">{r.trackedProducts}</td>
                       <td className="py-3 px-4 text-right text-slate-700">
@@ -668,7 +644,7 @@ export function BusinessReportsPanel({
                       <td className="py-3 px-4 text-right text-emerald-700 font-medium">{r.inStockRatePercent}%</td>
                       <td className="py-3 px-4 text-right text-slate-700">{r.searchesInWindow}</td>
                       <td className="py-3 px-4">
-                        <DataQualityLabel meta={r.dataQuality} compact />
+                        <DataQualityLabel meta={r.dataQuality} compact language={language} />
                       </td>
                     </tr>
                   ))}
@@ -686,14 +662,14 @@ export function BusinessReportsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Rank</th>
-                  <th className="py-3 px-4">Seller</th>
-                  <th className="py-3 px-4 text-right">Verified / Active</th>
-                  <th className="py-3 px-4 text-right">Cheapest Wins</th>
-                  <th className="py-3 px-4 text-right">Avg vs Market</th>
-                  <th className="py-3 px-4 text-right">In-Stock %</th>
-                  <th className="py-3 px-4 text-right">Clicks</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4">{vc.rankCol}</th>
+                  <th className="py-3 px-4">{vc.sellerCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.verifiedActiveCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.cheapestWinsCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.avgVsMarketCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.inStockPctCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.clicksCol}</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
@@ -724,7 +700,7 @@ export function BusinessReportsPanel({
                     <td className="py-3 px-4 text-right text-slate-700">{r.inStockRatePercent}%</td>
                     <td className="py-3 px-4 text-right text-slate-700">{r.totalClicks}</td>
                     <td className="py-3 px-4">
-                      <DataQualityLabel meta={r.dataQuality} compact />
+                      <DataQualityLabel meta={r.dataQuality} compact language={language} />
                     </td>
                   </tr>
                 ))}
@@ -741,14 +717,14 @@ export function BusinessReportsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4 text-right">Products</th>
-                  <th className="py-3 px-4 text-right">Active Listings</th>
-                  <th className="py-3 px-4 text-right">Verified Share</th>
-                  <th className="py-3 px-4 text-right">Window Searches</th>
-                  <th className="py-3 px-4 text-right">Avg Price ({currency})</th>
-                  <th className="py-3 px-4 text-right">Shortage Offers</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4">{vc.categoryCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.productsCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.activeListingsCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.verifiedShareCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.windowSearchesCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.avgPriceColPrefix} ({currency})</th>
+                  <th className="py-3 px-4 text-right">{vc.shortageOffersCol}</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
@@ -764,7 +740,7 @@ export function BusinessReportsPanel({
                     </td>
                     <td className="py-3 px-4 text-right text-amber-700">{r.lowOrOutStockCount}</td>
                     <td className="py-3 px-4">
-                      <DataQualityLabel meta={r.dataQuality} compact />
+                      <DataQualityLabel meta={r.dataQuality} compact language={language} />
                     </td>
                   </tr>
                 ))}
@@ -778,27 +754,27 @@ export function BusinessReportsPanel({
       {activeReport === 'import_price_opportunities' ? (
         <div className="border border-slate-200 bg-white rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 bg-amber-50/60 text-xs text-amber-900">
-            All import landed-cost figures are indicative estimates incorporating origin price, freight, and estimated destination customs duty/VAT. Verified-only filter excludes catalog import opportunities.
+            {vc.importAssumptionsBanner}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Import Product</th>
-                  <th className="py-3 px-4 text-right">Origin ({currency})</th>
-                  <th className="py-3 px-4 text-right">Shipping</th>
-                  <th className="py-3 px-4 text-right">Est. Duty &amp; VAT</th>
-                  <th className="py-3 px-4 text-right">Total Landed</th>
-                  <th className="py-3 px-4 text-right">Local Verified Avg</th>
-                  <th className="py-3 px-4 text-right">Est. Gap %</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4">{vc.importProductCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.originColPrefix} ({currency})</th>
+                  <th className="py-3 px-4 text-right">{vc.shippingCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.estDutyVatCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.totalLandedCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.localVerifiedAvgCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.estGapCol} %</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
                 {reports.importPriceOpportunities.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-8 px-4 text-center text-slate-500">
-                      No import price opportunities under active filter settings.
+                      {vc.noImportOppFilter}
                     </td>
                   </tr>
                 ) : (
@@ -814,7 +790,7 @@ export function BusinessReportsPanel({
                         {formatMoney(r.productPriceConverted, currency, currencies)}
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">
-                        {r.shippingCostConverted !== null ? formatMoney(r.shippingCostConverted, currency, currencies) : 'Unverified'}
+                        {r.shippingCostConverted !== null ? formatMoney(r.shippingCostConverted, currency, currencies) : vc.unverifiedLabel}
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">
                         {r.estimatedDutyAndTaxConverted !== null ? formatMoney(r.estimatedDutyAndTaxConverted, currency, currencies) : '—'}
@@ -823,19 +799,19 @@ export function BusinessReportsPanel({
                         {r.totalLandedCostConverted !== null ? formatMoney(r.totalLandedCostConverted, currency, currencies) : '—'}
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">
-                        {r.localVerifiedAvgPrice !== null ? formatMoney(r.localVerifiedAvgPrice, currency, currencies) : 'No local match'}
+                        {r.localVerifiedAvgPrice !== null ? formatMoney(r.localVerifiedAvgPrice, currency, currencies) : vc.noLocalMatch}
                       </td>
                       <td className="py-3 px-4 text-right font-semibold">
                         {r.estimatedSavingsPercent === null ? (
                           '—'
                         ) : (
                           <span className={r.estimatedSavingsPercent > 0 ? 'text-emerald-700' : 'text-red-700'}>
-                            {r.estimatedSavingsPercent > 0 ? `Save ${r.estimatedSavingsPercent}%` : `${r.estimatedSavingsPercent}%`}
+                            {r.estimatedSavingsPercent > 0 ? `${vc.saveWord} ${r.estimatedSavingsPercent}%` : `${r.estimatedSavingsPercent}%`}
                           </span>
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <DataQualityLabel meta={r.dataQuality} compact />
+                        <DataQualityLabel meta={r.dataQuality} compact language={language} />
                       </td>
                     </tr>
                   ))
@@ -853,19 +829,19 @@ export function BusinessReportsPanel({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4 text-right">In / Low / Out</th>
-                  <th className="py-3 px-4 text-right">Known Units</th>
-                  <th className="py-3 px-4">Shortage Driver</th>
-                  <th className="py-3 px-4">Last Stock Event</th>
-                  <th className="py-3 px-4">Data Quality</th>
+                  <th className="py-3 px-4">{vc.productCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.inLowOutCol}</th>
+                  <th className="py-3 px-4 text-right">{vc.knownUnitsCol}</th>
+                  <th className="py-3 px-4">{vc.shortageDriverCol}</th>
+                  <th className="py-3 px-4">{vc.lastStockEventCol}</th>
+                  <th className="py-3 px-4">{vc.dataQualityCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
                 {reports.productShortages.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
-                      No product shortages or single-seller supply risks detected under current filters.
+                      {vc.noShortagesDetected}
                     </td>
                   </tr>
                 ) : (
@@ -881,14 +857,14 @@ export function BusinessReportsPanel({
                         <span className="text-red-700">{r.outOfStockOffers}</span>
                       </td>
                       <td className="py-3 px-4 text-right text-slate-700">
-                        {r.totalKnownUnits !== null ? r.totalKnownUnits : 'Unknown'}
+                        {r.totalKnownUnits !== null ? r.totalKnownUnits : vc.unknownWord}
                       </td>
                       <td className="py-3 px-4 text-amber-800 font-medium">{r.shortageReason}</td>
                       <td className="py-3 px-4 text-slate-500">
-                        {r.lastStockTransitionAt ? formatDateShort(r.lastStockTransitionAt) : 'No change event'}
+                        {r.lastStockTransitionAt ? formatDateShort(r.lastStockTransitionAt, language) : vc.noChangeEvent}
                       </td>
                       <td className="py-3 px-4">
-                        <DataQualityLabel meta={r.dataQuality} compact />
+                        <DataQualityLabel meta={r.dataQuality} compact language={language} />
                       </td>
                     </tr>
                   ))
@@ -905,14 +881,15 @@ export function BusinessReportsPanel({
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
-                Chronological Price Band ({currency})
+                {vc.chronologicalPriceBandPrefix} ({currency})
               </h3>
-              <DataQualityLabel meta={reports.priceMovementOverTime.dataQuality} />
+              <DataQualityLabel meta={reports.priceMovementOverTime.dataQuality} language={language} />
             </div>
             <PriceBandSeriesChart
               series={reports.priceMovementOverTime.series}
               currency={currency}
               currencies={currencies}
+              language={language}
             />
           </div>
 
@@ -921,27 +898,27 @@ export function BusinessReportsPanel({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                    <th className="py-3 px-4">Recorded At</th>
-                    <th className="py-3 px-4">Product</th>
-                    <th className="py-3 px-4">Seller / Country</th>
-                    <th className="py-3 px-4 text-right">Previous ({currency})</th>
-                    <th className="py-3 px-4 text-right">Observed ({currency})</th>
-                    <th className="py-3 px-4 text-right">Delta</th>
-                    <th className="py-3 px-4">Data Quality</th>
+                    <th className="py-3 px-4">{vc.recordedAtCol}</th>
+                    <th className="py-3 px-4">{vc.productCol}</th>
+                    <th className="py-3 px-4">{vc.sellerCountrySubCol}</th>
+                    <th className="py-3 px-4 text-right">{vc.previousColPrefix} ({currency})</th>
+                    <th className="py-3 px-4 text-right">{vc.observedColPrefix} ({currency})</th>
+                    <th className="py-3 px-4 text-right">{vc.deltaCol}</th>
+                    <th className="py-3 px-4">{vc.dataQualityCol}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-xs tabular-nums">
                   {reports.priceMovementOverTime.events.map((ev) => (
                     <tr key={ev.id} className="hover:bg-slate-50">
                       <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
-                        {formatDateShort(ev.recordedAt)}
+                        {formatDateShort(ev.recordedAt, language)}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900">{ev.productName}</td>
                       <td className="py-3 px-4 text-slate-600">
                         {ev.sellerName} ({ev.countryCode})
                       </td>
                       <td className="py-3 px-4 text-right text-slate-500">
-                        {ev.previousPriceDisplay !== null ? formatMoney(ev.previousPriceDisplay, currency, currencies) : 'Baseline'}
+                        {ev.previousPriceDisplay !== null ? formatMoney(ev.previousPriceDisplay, currency, currencies) : vc.baselineWord}
                       </td>
                       <td className="py-3 px-4 text-right font-semibold text-slate-900">
                         {formatMoney(ev.newPriceDisplay, currency, currencies)}
@@ -956,7 +933,7 @@ export function BusinessReportsPanel({
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <DataQualityLabel meta={ev.dataQuality} compact />
+                        <DataQualityLabel meta={ev.dataQuality} compact language={language} />
                       </td>
                     </tr>
                   ))}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -41,6 +41,7 @@ import {
   safeExternalHref,
 } from '../utils/format.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
+import { useDialogFocus } from '../utils/useDialogFocus.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 import { PriceHistoryChart } from './Charts.tsx';
 
@@ -108,6 +109,18 @@ export function ProductDetailView({
   const [reportingListingId, setReportingListingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
 
+  const zoomTriggerRef = useRef<HTMLButtonElement>(null);
+  const zoomModalRef = useRef<HTMLDivElement>(null);
+  const zoomCloseRef = useRef<HTMLButtonElement>(null);
+
+  useDialogFocus({
+    isOpen: galleryZoomOpen,
+    onClose: () => setGalleryZoomOpen(false),
+    containerRef: zoomModalRef,
+    initialFocusRef: zoomCloseRef,
+    restoreFocusRef: zoomTriggerRef,
+  });
+
   const copy = getStorefrontCopy(language);
 
   useEffect(() => {
@@ -149,15 +162,6 @@ export function ProductDetailView({
     };
   }, [productId, selectedCurrency, selectedCountry]);
 
-  useEffect(() => {
-    if (!galleryZoomOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setGalleryZoomOpen(false);
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [galleryZoomOpen]);
-
   if (loading) {
     return (
       <div className="space-y-4 animate-pulse" aria-busy="true">
@@ -198,7 +202,7 @@ export function ProductDetailView({
       : deliveryDestinations.filter(
           (d) => d.countryCode === (selectedCountry || activeCountry?.code || 'RW') && d.isActive,
         );
-  const activeCountryName = getCountryName(selectedCountry || activeCountry?.code, countries);
+  const activeCountryName = getCountryName(selectedCountry || activeCountry?.code, countries, language);
   const sortedListings = [...listings].sort(
     (a, b) =>
       convertAmount(a.currentPrice, a.currencyCode, selectedCurrency, currencies) -
@@ -230,7 +234,7 @@ export function ProductDetailView({
       : null;
 
   const activeOfferLanded = activeOffer
-    ? estimateLandedCostClient(activeOffer, activeCountry, selectedCurrency, currencies, activeZones)
+    ? estimateLandedCostClient(activeOffer, activeCountry, selectedCurrency, currencies, activeZones, language)
     : null;
 
   const galleryImages = product.images.length > 0 ? product.images : [undefined];
@@ -269,7 +273,7 @@ export function ProductDetailView({
   return (
     <div className="space-y-5 pb-8">
       {/* Breadcrumb & Model Code Bar */}
-      <nav aria-label="Product breadcrumb" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+      <nav aria-label={copy.productBreadcrumbAria} className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <button
             type="button"
@@ -307,9 +311,10 @@ export function ProductDetailView({
               />
               {galleryImages[activeImageIdx] ? (
                 <button
+                  ref={zoomTriggerRef}
                   type="button"
                   onClick={() => setGalleryZoomOpen(true)}
-                  aria-label="Enlarge product image"
+                  aria-label={copy.enlargeProductImageAria}
                   className="absolute bottom-2.5 right-2.5 p-1.5 rounded bg-white/90 hover:bg-white border border-slate-300 text-slate-700 shadow-xs transition-opacity"
                 >
                   <Maximize2 className="w-4 h-4" />
@@ -324,14 +329,14 @@ export function ProductDetailView({
                     key={`${imgUrl ?? 'fallback'}-${idx}`}
                     type="button"
                     onClick={() => setActiveImageIdx(idx)}
-                    aria-label={`Select product image ${idx + 1}`}
+                    aria-label={`${copy.selectProductImageAriaPrefix} ${idx + 1}`}
                     className={`w-16 h-12 rounded border overflow-hidden shrink-0 ${
                       activeImageIdx === idx ? 'border-[#e77600] ring-2 ring-[#e77600]/30' : 'border-slate-200'
                     }`}
                   >
                     <ProductVisual
                       src={imgUrl}
-                      alt={`${product.name} thumbnail ${idx + 1}`}
+                      alt={`${product.name} ${copy.thumbnailWord} ${idx + 1}`}
                       brand={product.brand}
                       className="w-full h-full"
                     />
@@ -457,8 +462,8 @@ export function ProductDetailView({
                   </span>
                 </div>
                 <p className="text-slate-600">
-                  {activeOffer.sellerLocation} · {formatListingTypeLabel(activeOffer.listingType)} ·{' '}
-                  {formatProvenance(activeOffer.dataProvenance)} · {formatDateShort(activeOffer.lastVerifiedAt || activeOffer.lastScannedAt)}
+                  {activeOffer.sellerLocation} · {formatListingTypeLabel(activeOffer.listingType, language)} ·{' '}
+                  {formatProvenance(activeOffer.dataProvenance, language)} · {formatDateShort(activeOffer.lastVerifiedAt || activeOffer.lastScannedAt, language)}
                 </p>
               </div>
             ) : null}
@@ -638,7 +643,7 @@ export function ProductDetailView({
                 />
                 <button
                   type="submit"
-                  aria-label="Set price alert"
+                  aria-label={copy.setPriceAlertAria}
                   className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#232f3e] hover:bg-[#131921] rounded whitespace-nowrap inline-flex items-center gap-1"
                 >
                   <Bell className="w-3.5 h-3.5" />
@@ -725,6 +730,7 @@ export function ProductDetailView({
                   selectedCurrency,
                   currencies,
                   activeZones,
+                  language,
                 );
                 const isCheapest = listing.id === analytics.cheapestListingId;
                 const isSelected = activeOffer?.id === listing.id;
@@ -761,13 +767,13 @@ export function ProductDetailView({
                         ) : null}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {listing.sellerLocation} · {formatProvenance(listing.dataProvenance)} · {copy.verifiedLabel}{' '}
-                        {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
+                        {listing.sellerLocation} · {formatProvenance(listing.dataProvenance, language)} · {copy.verifiedLabel}{' '}
+                        {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt, language)}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-slate-600">
                       <div className="font-medium text-[#0f1111]">
-                        {formatListingTypeLabel(listing.listingType)} ·{' '}
+                        {formatListingTypeLabel(listing.listingType, language)} ·{' '}
                         <span className="capitalize">
                           {listing.condition === 'new'
                             ? copy.conditionNew
@@ -872,7 +878,7 @@ export function ProductDetailView({
                         <button
                           type="button"
                           onClick={() => setReportingListingId(listing.id)}
-                          aria-label={`Report listing from ${listing.sellerName}`}
+                          aria-label={`${copy.reportListingFromAriaPrefix} ${listing.sellerName}`}
                           className="p-1 text-slate-400 hover:text-red-600 rounded"
                         >
                           <Flag className="w-3.5 h-3.5" />
@@ -971,6 +977,7 @@ export function ProductDetailView({
             summary={data.historySummary}
             displayCurrency={selectedCurrency}
             currencies={currencies}
+            language={language}
           />
         </div>
       </div>
@@ -978,20 +985,23 @@ export function ProductDetailView({
       {/* Lightbox Image Zoom Dialog */}
       {galleryZoomOpen && galleryImages[activeImageIdx] ? (
         <div
+          ref={zoomModalRef}
           role="dialog"
           aria-modal="true"
-          aria-label="Enlarged product image preview"
+          aria-label={copy.enlargedImagePreviewAria}
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-          onClick={() => setGalleryZoomOpen(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGalleryZoomOpen(false);
+          }}
         >
           <div
             className="relative max-w-3xl w-full bg-white rounded overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
           >
             <button
+              ref={zoomCloseRef}
               type="button"
               onClick={() => setGalleryZoomOpen(false)}
-              aria-label="Close image preview"
+              aria-label={copy.closeImagePreviewAria}
               className="absolute top-3 right-3 z-10 p-2 rounded-full bg-black/60 text-white hover:bg-black/80"
             >
               <X className="w-5 h-5" />

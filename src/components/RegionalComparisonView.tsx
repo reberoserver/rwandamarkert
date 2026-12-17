@@ -25,8 +25,10 @@ import {
   formatListingTypeLabel,
   formatMoney,
   formatProvenance,
+  getCountryName,
   safeExternalHref,
 } from '../utils/format.ts';
+import { getStorefrontCopy, getViewsCopy, type StorefrontLanguage, type ViewsCopy } from '../utils/i18n.ts';
 import { PriceHistoryChart } from './Charts.tsx';
 import { ProductVisual } from './ProductVisual.tsx';
 
@@ -37,6 +39,7 @@ interface RegionalComparisonViewProps {
   currencies: CurrencyInfo[];
   selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
+  language?: StorefrontLanguage;
   onSelectProduct: (productId: string) => void;
   onToggleCompare: (productId: string) => void;
 }
@@ -86,68 +89,63 @@ interface MatchEvalResponse {
   };
 }
 
-const DESTINATION_OPTIONS: { code: CountryCode; label: string }[] = [
-  { code: 'RW', label: 'Rwanda' },
-  { code: 'KE', label: 'Kenya' },
-  { code: 'UG', label: 'Uganda' },
-  { code: 'TZ', label: 'Tanzania' },
-  { code: 'BI', label: 'Burundi' },
-  { code: 'CD', label: 'DR Congo' },
+const DESTINATION_CODES: CountryCode[] = ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'];
+
+const BUCKET_FILTER_KEYS: Array<RegionalComparisonMarketKey | 'ALL'> = [
+  'ALL',
+  'RW',
+  'KE',
+  'UG',
+  'TZ',
+  'INTL',
 ];
 
-const BUCKET_FILTER_TABS: { key: RegionalComparisonMarketKey | 'ALL'; label: string }[] = [
-  { key: 'ALL', label: 'All Markets' },
-  { key: 'RW', label: 'Rwanda' },
-  { key: 'KE', label: 'Kenya' },
-  { key: 'UG', label: 'Uganda' },
-  { key: 'TZ', label: 'Tanzania' },
-  { key: 'INTL', label: 'International Imports' },
-];
+function getMatchTestPresets(vc: ViewsCopy) {
+  return [
+    {
+      label: vc.presetS24Storage,
+      titleA: 'Samsung Galaxy S24 Ultra 256GB Titanium Gray SM-S928B',
+      titleB: 'Samsung Galaxy S24 Ultra 512GB Titanium Gray SM-S928B',
+      gtinA: '8806095308432',
+      gtinB: '8806095308449',
+    },
+    {
+      label: vc.presetIdenticalGtin,
+      titleA: 'Samsung Galaxy S24 Ultra 256GB 12GB RAM Titanium Gray (SM-S928B)',
+      titleB: 'Galaxy S24 Ultra SM-S928B 256GB 12GB RAM Titanium Grey',
+      gtinA: '8806095308432',
+      gtinB: '8806095308432',
+    },
+    {
+      label: vc.presetColorMismatch,
+      titleA: 'Sony WH-1000XM5 Wireless Headphones Black',
+      titleB: 'Sony WH-1000XM5 Wireless Headphones Silver',
+      gtinA: '',
+      gtinB: '',
+    },
+    {
+      label: vc.presetPackagingMismatch,
+      titleA: 'Rwanda Bourbon Specialty Coffee Beans 500g Pouch',
+      titleB: 'Rwanda Bourbon Specialty Coffee Beans 1kg Tin',
+      gtinA: '',
+      gtinB: '',
+    },
+    {
+      label: vc.presetConditionMismatch,
+      titleA: 'Apple MacBook Pro 14 M3 16GB 512GB Space Black',
+      titleB: 'Apple MacBook Pro 14 M3 16GB 512GB Space Black Refurbished',
+      gtinA: '',
+      gtinB: '',
+    },
+  ];
+}
 
-const MATCH_TEST_PRESETS = [
-  {
-    label: 'S24 Ultra 256GB vs 512GB',
-    titleA: 'Samsung Galaxy S24 Ultra 256GB Titanium Gray SM-S928B',
-    titleB: 'Samsung Galaxy S24 Ultra 512GB Titanium Gray SM-S928B',
-    gtinA: '8806095308432',
-    gtinB: '8806095308449',
-  },
-  {
-    label: 'Identical GTIN & Specs',
-    titleA: 'Samsung Galaxy S24 Ultra 256GB 12GB RAM Titanium Gray (SM-S928B)',
-    titleB: 'Galaxy S24 Ultra SM-S928B 256GB 12GB RAM Titanium Grey',
-    gtinA: '8806095308432',
-    gtinB: '8806095308432',
-  },
-  {
-    label: 'Colour Mismatch',
-    titleA: 'Sony WH-1000XM5 Wireless Headphones Black',
-    titleB: 'Sony WH-1000XM5 Wireless Headphones Silver',
-    gtinA: '',
-    gtinB: '',
-  },
-  {
-    label: 'Packaging & Weight Mismatch',
-    titleA: 'Rwanda Bourbon Specialty Coffee Beans 500g Pouch',
-    titleB: 'Rwanda Bourbon Specialty Coffee Beans 1kg Tin',
-    gtinA: '',
-    gtinB: '',
-  },
-  {
-    label: 'New vs Refurbished',
-    titleA: 'Apple MacBook Pro 14 M3 16GB 512GB Space Black',
-    titleB: 'Apple MacBook Pro 14 M3 16GB 512GB Space Black Refurbished',
-    gtinA: '',
-    gtinB: '',
-  },
-];
-
-function renderComparabilityLabel(offer: RegionalComparisonOffer) {
+function renderComparabilityLabel(offer: RegionalComparisonOffer, vc: ViewsCopy) {
   if (offer.comparability.equivalenceTier === 'direct_match') {
     return (
       <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
         <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-        Direct Local Match
+        {vc.directLocalMatchBadge}
       </span>
     );
   }
@@ -155,14 +153,14 @@ function renderComparabilityLabel(offer: RegionalComparisonOffer) {
     return (
       <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-800">
         <Globe className="w-3.5 h-3.5 shrink-0" />
-        Compare via Landed Cost
+        {vc.compareViaLandedBadge}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700">
       <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-      Not Directly Equivalent
+      {vc.notDirectlyEquivalentBadge}
     </span>
   );
 }
@@ -174,9 +172,14 @@ export function RegionalComparisonView({
   currencies,
   selectedCountry,
   selectedCurrency,
+  language = 'en',
   onSelectProduct,
   onToggleCompare,
 }: RegionalComparisonViewProps) {
+  const copy = getStorefrontCopy(language);
+  const vc = getViewsCopy(language);
+  const matchTestPresets = useMemo(() => getMatchTestPresets(vc), [vc]);
+
   const defaultProductId = useMemo(() => {
     if (compareIds.length > 0 && catalog.some((c) => c.product.id === compareIds[0])) {
       return compareIds[0];
@@ -198,10 +201,10 @@ export function RegionalComparisonView({
 
   // Variant matching evaluator state
   const [showMatcher, setShowMatcher] = useState(false);
-  const [titleA, setTitleA] = useState(MATCH_TEST_PRESETS[0].titleA);
-  const [titleB, setTitleB] = useState(MATCH_TEST_PRESETS[0].titleB);
-  const [gtinA, setGtinA] = useState(MATCH_TEST_PRESETS[0].gtinA);
-  const [gtinB, setGtinB] = useState(MATCH_TEST_PRESETS[0].gtinB);
+  const [titleA, setTitleA] = useState(matchTestPresets[0].titleA);
+  const [titleB, setTitleB] = useState(matchTestPresets[0].titleB);
+  const [gtinA, setGtinA] = useState(matchTestPresets[0].gtinA);
+  const [gtinB, setGtinB] = useState(matchTestPresets[0].gtinB);
   const [matchResult, setMatchResult] = useState<MatchEvalResponse | null>(null);
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchError, setMatchError] = useState<string | null>(null);
@@ -314,17 +317,17 @@ export function RegionalComparisonView({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Regional Price Comparison & Variant Matching
+            {vc.regionalCompHeader}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-3xl">
-            Compare verified offers across Rwanda, Kenya, Uganda, Tanzania, and International Imports with strict variant separation, original seller currencies, delivery fees, and indicative landed cost.
+            {vc.regionalCompDesc}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex flex-col gap-1">
             <label htmlFor="compare-product-select" className="text-[11px] font-medium text-slate-500">
-              Tracked Product
+              {vc.trackedProductLabel}
             </label>
             <select
               id="compare-product-select"
@@ -345,7 +348,7 @@ export function RegionalComparisonView({
 
           <div className="flex flex-col gap-1">
             <label htmlFor="compare-dest-select" className="text-[11px] font-medium text-slate-500">
-              Delivery Destination
+              {vc.deliveryDestLabel}
             </label>
             <select
               id="compare-dest-select"
@@ -353,14 +356,11 @@ export function RegionalComparisonView({
               onChange={(e) => setDestinationCountry(e.target.value as CountryCode)}
               className="px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-900"
             >
-              {DESTINATION_OPTIONS.map((opt) => {
-                const match = countries.find((c) => c.code === opt.code);
-                return (
-                  <option key={opt.code} value={opt.code}>
-                    {match?.name ?? opt.label} ({opt.code})
-                  </option>
-                );
-              })}
+              {DESTINATION_CODES.map((code) => (
+                <option key={code} value={code}>
+                  {getCountryName(code, countries, language)} ({code})
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -372,7 +372,7 @@ export function RegionalComparisonView({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5 mr-1">
               <Scale className="w-3.5 h-3.5 text-emerald-700" />
-              Shortlist ({pinnedCatalogItems.length}):
+              {vc.shortlistLabel} ({pinnedCatalogItems.length}):
             </span>
             {pinnedCatalogItems.map((item) => {
               const active = item.product.id === activeProductId;
@@ -398,7 +398,7 @@ export function RegionalComparisonView({
               onClick={() => onToggleCompare(activeProductId)}
               className="text-xs font-medium text-slate-500 hover:text-red-700"
             >
-              Remove from shortlist
+              {vc.removeFromShortlistBtn}
             </button>
           ) : null}
         </div>
@@ -436,7 +436,7 @@ export function RegionalComparisonView({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs text-slate-500">
-                    {comparison.product.manufacturer || comparison.product.brand} · Model{' '}
+                    {comparison.product.manufacturer || comparison.product.brand} · {copy.modelLabel}{' '}
                     <span className="font-mono text-slate-700">{comparison.product.modelCode}</span>
                     {comparison.product.gtin ? (
                       <>
@@ -461,24 +461,24 @@ export function RegionalComparisonView({
                 onClick={() => onSelectProduct(comparison.product.id)}
                 className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
               >
-                Open Full Product Page
+                {vc.openFullProductPageBtn}
               </button>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-slate-200">
               <div>
-                <p className="text-xs text-slate-500">Cheapest Verified Seller</p>
+                <p className="text-xs text-slate-500">{vc.cheapestVerifiedSellerLabel}</p>
                 <p className="text-xl font-bold text-emerald-700 tabular-nums mt-0.5">
                   {comparison.cheapestVerifiedPrice !== null
                     ? formatMoney(comparison.cheapestVerifiedPrice, selectedCurrency, currencies)
-                    : 'No active offers'}
+                    : vc.noActiveOffersLabel}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                   {comparison.offers.find((o) => o.id === comparison.cheapestVerifiedOfferId)?.sellerName ?? '—'}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Highest Verified Seller</p>
+                <p className="text-xs text-slate-500">{vc.highestVerifiedSellerLabel}</p>
                 <p className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5">
                   {comparison.highestVerifiedPrice !== null
                     ? formatMoney(comparison.highestVerifiedPrice, selectedCurrency, currencies)
@@ -489,23 +489,23 @@ export function RegionalComparisonView({
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Average Market Price</p>
+                <p className="text-xs text-slate-500">{vc.averageMarketPriceLabel}</p>
                 <p className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5">
                   {comparison.averageMarketPrice !== null
                     ? formatMoney(comparison.averageMarketPrice, selectedCurrency, currencies)
                     : '—'}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Across brand-new in-stock offers
+                  {vc.acrossNewInStockOffers}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Comparability Split ({comparison.destinationCountry})</p>
+                <p className="text-xs text-slate-500">{vc.comparabilitySplitLabel} ({comparison.destinationCountry})</p>
                 <p className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5">
-                  {comparison.directEquivalentCount} Direct · {comparison.nonEquivalentCount} Adjusted
+                  {comparison.directEquivalentCount} {vc.directWord} · {comparison.nonEquivalentCount} {vc.adjustedWord}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Strict delivery, tax &amp; condition guard
+                  {vc.strictGuardNote}
                 </p>
               </div>
             </div>
@@ -515,16 +515,20 @@ export function RegionalComparisonView({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900">
-                Cross-Border Regional Snapshot (Delivered to {comparison.destinationCountryName})
+                {vc.crossBorderSnapshotPrefix} {getCountryName(comparison.destinationCountry, countries, language)})
               </h2>
               <span className="text-xs text-slate-500">
-                Click any market card to filter offers below
+                {vc.clickMarketCardHint}
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               {coreFiveBuckets.map((bucket) => {
                 const isActive = bucketFilter === bucket.bucket;
+                const bucketLabel =
+                  bucket.bucket === 'INTL'
+                    ? copy.internationalImports
+                    : getCountryName(bucket.bucket as CountryCode, countries, language);
                 return (
                   <button
                     key={bucket.bucket}
@@ -539,20 +543,23 @@ export function RegionalComparisonView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900">{bucket.label}</span>
+                      <span className="text-xs font-semibold text-slate-900">{bucketLabel}</span>
                       <span className="text-[11px] text-slate-500 tabular-nums">
-                        {bucket.offerCount} {bucket.offerCount === 1 ? 'offer' : 'offers'}
+                        {bucket.offerCount}{' '}
+                        {bucket.offerCount === 1
+                          ? vc.offerSingular.toLowerCase()
+                          : vc.offerPlural.toLowerCase()}
                       </span>
                     </div>
                     <p className="text-base font-bold text-slate-900 tabular-nums mt-2">
                       {bucket.cheapestItemPriceConverted !== null
                         ? formatMoney(bucket.cheapestItemPriceConverted, selectedCurrency, currencies)
-                        : 'No listing'}
+                        : vc.noListingLabel}
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums mt-1">
                       {bucket.cheapestLandedPriceConverted !== null
-                        ? `Est. landed: ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
-                        : 'Awaiting verified supply'}
+                        ? `${vc.estLandedPrefix} ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
+                        : vc.awaitingVerifiedSupply}
                     </p>
                   </button>
                 );
@@ -564,7 +571,7 @@ export function RegionalComparisonView({
           <div className="border border-amber-200 bg-amber-50/70 rounded-xl px-4 py-3 flex items-start gap-3 text-xs text-amber-950">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              <strong className="font-semibold">Price Equivalence Policy:</strong>{' '}
+              <strong className="font-semibold">{vc.priceEquivalencePolicyLabel}</strong>{' '}
               {comparison.equivalencePolicyNote}
             </p>
           </div>
@@ -573,25 +580,33 @@ export function RegionalComparisonView({
           <section className="border border-slate-200 bg-white rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                {BUCKET_FILTER_TABS.map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setBucketFilter(tab.key)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                      bucketFilter === tab.key
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                {BUCKET_FILTER_KEYS.map((key) => {
+                  const tabLabel =
+                    key === 'ALL'
+                      ? vc.allMarketsTab
+                      : key === 'INTL'
+                        ? copy.internationalImports
+                        : getCountryName(key as CountryCode, countries, language);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setBucketFilter(key)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                        bucketFilter === key
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {tabLabel}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="flex items-center gap-2 text-xs">
                 <label htmlFor="equivalence-filter" className="text-slate-500">
-                  Comparability:
+                  {vc.comparabilityLabel}
                 </label>
                 <select
                   id="equivalence-filter"
@@ -599,29 +614,29 @@ export function RegionalComparisonView({
                   onChange={(e) => setEquivalenceFilter(e.target.value as 'all' | 'direct' | 'landed')}
                   className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-700 font-medium"
                 >
-                  <option value="all">All Offers ({comparison.offers.length})</option>
-                  <option value="direct">Direct Local Matches ({comparison.directEquivalentCount})</option>
-                  <option value="landed">Cross-Border / Landed Cost</option>
+                  <option value="all">{vc.allOffersOpt} ({comparison.offers.length})</option>
+                  <option value="direct">{vc.directLocalMatchesOpt} ({comparison.directEquivalentCount})</option>
+                  <option value="landed">{vc.crossBorderLandedOpt}</option>
                 </select>
               </div>
             </div>
 
             {filteredOffers.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                No offers match the selected market and comparability filters for this product.
+                {vc.noOffersMatchFilters}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                      <th className="py-3 px-4">Seller &amp; Country</th>
-                      <th className="py-3 px-4 text-right">Original Price</th>
-                      <th className="py-3 px-4 text-right">Converted ({selectedCurrency})</th>
-                      <th className="py-3 px-4 text-right">Delivery &amp; Est. Landed</th>
-                      <th className="py-3 px-4">Stock &amp; Verified</th>
-                      <th className="py-3 px-4">Comparability</th>
-                      <th className="py-3 px-4 text-right">Link</th>
+                      <th className="py-3 px-4">{vc.sellerCountryCol}</th>
+                      <th className="py-3 px-4 text-right">{vc.originalPriceCol}</th>
+                      <th className="py-3 px-4 text-right">{vc.convertedCol} ({selectedCurrency})</th>
+                      <th className="py-3 px-4 text-right">{vc.deliveryEstLandedCol}</th>
+                      <th className="py-3 px-4">{vc.stockVerifiedCol}</th>
+                      <th className="py-3 px-4">{vc.comparabilityCol}</th>
+                      <th className="py-3 px-4 text-right">{vc.linkCol}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
@@ -643,12 +658,12 @@ export function RegionalComparisonView({
                               ) : null}
                             </div>
                             <div className="text-xs text-slate-500 mt-0.5">
-                              {offer.sellerCountryName} ({offer.sellerCountryCode}) · {offer.sellerLocation}
+                              {getCountryName(offer.sellerCountryCode, countries, language)} ({offer.sellerCountryCode}) · {offer.sellerLocation}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              {formatListingTypeLabel(offer.listingType)} ·{' '}
+                              {formatListingTypeLabel(offer.listingType, language)} ·{' '}
                               <span className="capitalize">{offer.condition}</span> ·{' '}
-                              {formatProvenance(offer.dataProvenance)}
+                              {formatProvenance(offer.dataProvenance, language)}
                             </div>
                           </td>
 
@@ -667,30 +682,30 @@ export function RegionalComparisonView({
                             </div>
                             {isCheapestVerified ? (
                               <div className="text-[11px] font-medium text-emerald-700">
-                                Cheapest Verified
+                                {vc.cheapestVerifiedTag}
                               </div>
                             ) : isHighestVerified ? (
-                              <div className="text-[11px] text-slate-500">Highest Verified</div>
+                              <div className="text-[11px] text-slate-500">{vc.highestVerifiedTag}</div>
                             ) : null}
                           </td>
 
                           <td className="py-3.5 px-4 text-right text-xs tabular-nums">
                             <div className="text-slate-700">
-                              Delivery:{' '}
+                              {vc.deliveryColon}{' '}
                               {offer.deliveryCostKnown && offer.deliveryCostConverted !== null
                                 ? formatMoney(offer.deliveryCostConverted, selectedCurrency, currencies)
-                                : 'Confirm at checkout'}
+                                : vc.confirmAtCheckout}
                             </div>
                             <div className="text-[11px] text-slate-500">{offer.deliveryEtaLabel}</div>
                             <div className="font-semibold text-slate-900 mt-1">
-                              Landed:{' '}
+                              {vc.landedColon}{' '}
                               {offer.estimatedLandedCostConverted !== null
                                 ? formatMoney(offer.estimatedLandedCostConverted, selectedCurrency, currencies)
-                                : 'Indicative unavailable'}
+                                : vc.indicativeUnavailable}
                             </div>
                             {offer.estimatedDutyConverted > 0 || offer.estimatedTaxConverted > 0 ? (
                               <div className="text-[11px] text-slate-500">
-                                Duty {formatMoney(offer.estimatedDutyConverted, selectedCurrency, currencies)} + Tax{' '}
+                                {vc.dutyWord} {formatMoney(offer.estimatedDutyConverted, selectedCurrency, currencies)} + {vc.taxWord}{' '}
                                 {formatMoney(offer.estimatedTaxConverted, selectedCurrency, currencies)}
                               </div>
                             ) : null}
@@ -706,20 +721,26 @@ export function RegionalComparisonView({
                                     : 'font-medium text-red-700'
                               }
                             >
-                              {offer.availability.replace(/_/g, ' ')}
+                              {offer.availability === 'in_stock'
+                                ? copy.inStock
+                                : offer.availability === 'low_stock'
+                                  ? copy.lowStock
+                                  : offer.availability === 'out_of_stock'
+                                    ? copy.outOfStock
+                                    : offer.availability.replace(/_/g, ' ')}
                               {offer.stockQuantity !== null ? (
                                 <span className="text-slate-500 font-normal ml-1 tabular-nums">
-                                  ({offer.stockQuantity} left)
+                                  ({offer.stockQuantity} {vc.leftShort})
                                 </span>
                               ) : null}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                              Verified {formatDateShort(offer.lastVerifiedAt)}
+                              {vc.verifiedShort} {formatDateShort(offer.lastVerifiedAt, language)}
                             </div>
                           </td>
 
                           <td className="py-3.5 px-4 max-w-[260px]">
-                            {renderComparabilityLabel(offer)}
+                            {renderComparabilityLabel(offer, vc)}
                             {offer.comparability.differences.length > 0 ? (
                               <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                                 {offer.comparability.differences.join(' · ')}
@@ -746,7 +767,7 @@ export function RegionalComparisonView({
                               }}
                               className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
                             >
-                              {offer.sourceKind === 'international_import' ? 'Supplier' : 'Visit'}
+                              {offer.sourceKind === 'international_import' ? vc.supplierShort : vc.visitShort}
                               <ExternalLink className="w-3 h-3" />
                             </a>
                           </td>
@@ -765,6 +786,7 @@ export function RegionalComparisonView({
             summary={comparison.historySummary}
             displayCurrency={selectedCurrency}
             currencies={currencies}
+            language={language}
           />
         </>
       )}
@@ -776,10 +798,10 @@ export function RegionalComparisonView({
             <SlidersHorizontal className="w-4 h-4 text-emerald-700" />
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                Product Matching &amp; Variant Compatibility Guard
+                {vc.matcherTitle}
               </h2>
               <p className="text-xs text-slate-500">
-                Inspect how manufacturer, brand, model number, GTIN/EAN/UPC, storage, RAM, colour, size, weight, packaging, and condition prevent false matches.
+                {vc.matcherSubtitle}
               </p>
             </div>
           </div>
@@ -794,15 +816,15 @@ export function RegionalComparisonView({
             }}
             className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
           >
-            {showMatcher ? 'Hide Inspector' : 'Test Product Matching'}
+            {showMatcher ? vc.hideInspectorBtn : vc.testMatchingBtn}
           </button>
         </div>
 
         {showMatcher ? (
           <div className="p-5 space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-500">Presets:</span>
-              {MATCH_TEST_PRESETS.map((preset) => (
+              <span className="text-xs text-slate-500">{vc.presetsLabel}</span>
+              {matchTestPresets.map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
@@ -823,7 +845,7 @@ export function RegionalComparisonView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label htmlFor="match-title-a" className="block text-xs font-medium text-slate-700">
-                  Listing A Title
+                  {vc.listingATitleLabel}
                 </label>
                 <input
                   id="match-title-a"
@@ -834,16 +856,17 @@ export function RegionalComparisonView({
                 />
                 <input
                   type="text"
+                  aria-label="Listing A GTIN"
                   value={gtinA}
                   onChange={(e) => setGtinA(e.target.value)}
-                  placeholder="Optional GTIN / EAN / UPC (e.g. 8806095308432)"
+                  placeholder={vc.optionalGtinPlaceholderA}
                   className="w-full px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50"
                 />
               </div>
 
               <div className="space-y-2">
                 <label htmlFor="match-title-b" className="block text-xs font-medium text-slate-700">
-                  Listing B Title
+                  {vc.listingBTitleLabel}
                 </label>
                 <input
                   id="match-title-b"
@@ -854,9 +877,10 @@ export function RegionalComparisonView({
                 />
                 <input
                   type="text"
+                  aria-label="Listing B GTIN"
                   value={gtinB}
                   onChange={(e) => setGtinB(e.target.value)}
-                  placeholder="Optional GTIN / EAN / UPC (e.g. 8806095308449)"
+                  placeholder={vc.optionalGtinPlaceholderB}
                   className="w-full px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50"
                 />
               </div>
@@ -869,7 +893,7 @@ export function RegionalComparisonView({
                 onClick={() => evaluateMatch()}
                 className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg"
               >
-                {matchLoading ? 'Evaluating...' : 'Evaluate Compatibility'}
+                {matchLoading ? vc.evaluatingBtn : vc.evaluateCompatBtn}
               </button>
               {matchError ? <span className="text-xs text-red-700">{matchError}</span> : null}
             </div>
@@ -887,32 +911,32 @@ export function RegionalComparisonView({
                     {matchResult.evaluation.compatible && matchResult.evaluation.shouldGroup ? (
                       <>
                         <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                        Compatible — Safe to Group as Identical Product
+                        {vc.compatibleGroupMsg}
                       </>
                     ) : (
                       <>
                         <ShieldAlert className="w-4 h-4 text-red-700" />
-                        Rejected — Kept Separate to Prevent Variant Confusion
+                        {vc.rejectedSeparateMsg}
                       </>
                     )}
                   </span>
                   <span className="font-mono tabular-nums">
-                    Confidence {(matchResult.evaluation.confidence * 100).toFixed(0)}%
-                    {matchResult.evaluation.gtinMatched ? ' · GTIN Verified' : ''}
+                    {vc.confidenceLabel} {(matchResult.evaluation.confidence * 100).toFixed(0)}%
+                    {matchResult.evaluation.gtinMatched ? ` · ${vc.gtinVerifiedTag}` : ''}
                   </span>
                 </div>
 
                 {matchResult.evaluation.mismatchReason ? (
-                  <p className="font-medium">Reason: {matchResult.evaluation.mismatchReason}</p>
+                  <p className="font-medium">{vc.reasonLabel} {matchResult.evaluation.mismatchReason}</p>
                 ) : null}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 text-[11px] text-slate-700">
                   <div>
-                    <span className="font-semibold text-slate-900">Extracted A:</span>{' '}
+                    <span className="font-semibold text-slate-900">{vc.extractedALabel}</span>{' '}
                     {matchResult.extractedA.variantFingerprint}
                   </div>
                   <div>
-                    <span className="font-semibold text-slate-900">Extracted B:</span>{' '}
+                    <span className="font-semibold text-slate-900">{vc.extractedBLabel}</span>{' '}
                     {matchResult.extractedB.variantFingerprint}
                   </div>
                 </div>

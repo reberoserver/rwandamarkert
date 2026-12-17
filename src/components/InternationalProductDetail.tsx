@@ -20,6 +20,7 @@ import type {
   InternationalShippingOption,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney, safeExternalHref } from '../utils/format.ts';
+import { getViewsCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 
 interface ProductDetailResponse {
   product: InternationalImportProduct;
@@ -45,6 +46,7 @@ interface InternationalProductDetailProps {
   destinationCountry: EastAfricaImportCountry;
   displayCurrency: CurrencyCode;
   currencies: CurrencyInfo[];
+  language?: StorefrontLanguage;
   isCompared: boolean;
   onBack: () => void;
   onToggleCompare: (productId: string) => void;
@@ -56,11 +58,13 @@ export function InternationalProductDetail({
   destinationCountry,
   displayCurrency,
   currencies,
+  language = 'en',
   isCompared,
   onBack,
   onToggleCompare,
   onSelectProduct,
 }: InternationalProductDetailProps) {
+  const vc = getViewsCopy(language);
   const [detail, setDetail] = useState<ProductDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +108,7 @@ export function InternationalProductDetail({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to International Imports
+          {vc.backToIntlImportsBtn}
         </button>
         <div className="h-96 bg-slate-200/70 rounded-xl animate-pulse" />
       </div>
@@ -120,11 +124,13 @@ export function InternationalProductDetail({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to International Imports
+          {vc.backToIntlImportsBtn}
         </button>
         <div className="border border-amber-200 bg-amber-50 text-amber-900 rounded-xl p-6 text-sm space-y-2">
-          <p className="font-semibold">Unavailable for {destinationCountry}</p>
-          <p>{error || 'This international product is not currently available for your selected country.'}</p>
+          <p className="font-semibold">
+            {vc.unavailableForPrefix} {destinationCountry}
+          </p>
+          <p>{error || vc.unavailableProductFallback}</p>
         </div>
       </div>
     );
@@ -137,8 +143,8 @@ export function InternationalProductDetail({
 
   const deliveryWindowText =
     shipping.estimatedDeliveryMinDays !== null && shipping.estimatedDeliveryMaxDays !== null
-      ? `${shipping.estimatedDeliveryMinDays}–${shipping.estimatedDeliveryMaxDays} days`
-      : 'Unverified transit window';
+      ? `${shipping.estimatedDeliveryMinDays}–${shipping.estimatedDeliveryMaxDays} ${language === 'fr' ? 'jours' : language === 'rw' ? 'iminsi' : 'days'}`
+      : vc.unverifiedTransitWindow;
 
   return (
     <div className="space-y-10">
@@ -149,12 +155,15 @@ export function InternationalProductDetail({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to International Imports
+          {vc.backToIntlImportsBtn}
         </button>
         <div className="text-xs text-slate-500">
-          Delivering to <strong className="text-slate-900">{countryConfig.countryName} ({countryConfig.countryCode})</strong>
+          {vc.deliveringToLabel}{' '}
+          <strong className="text-slate-900">
+            {countryConfig.countryName} ({countryConfig.countryCode})
+          </strong>
           <span className="mx-2" aria-hidden="true">·</span>
-          Last verified {formatDateShort(shipping.lastVerifiedAt || product.lastVerifiedAt)}
+          {vc.lastVerifiedLabel} {formatDateShort(shipping.lastVerifiedAt || product.lastVerifiedAt, language)}
         </div>
       </div>
 
@@ -179,28 +188,28 @@ export function InternationalProductDetail({
             )}
             {product.isDemo ? (
               <span className="absolute top-3 left-3 px-2 py-1 text-[11px] font-semibold tracking-wide bg-amber-100/95 text-amber-950 border border-amber-300 rounded">
-                DEMO SAMPLE
+                {vc.demoSampleBadge}
               </span>
             ) : null}
           </div>
 
           <div className="border-t border-slate-200 pt-6 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">Product Overview</h2>
+            <h2 className="text-sm font-semibold text-slate-900">{vc.productOverviewHeading}</h2>
             <p className="text-sm text-slate-600 leading-relaxed">{product.description}</p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-2">
-              <span>Category: {product.categoryName}</span>
+              <span>{vc.categoryPrefix} {product.categoryName}</span>
               <span aria-hidden="true">·</span>
-              <span>Availability: {product.availability.replace(/_/g, ' ')}</span>
+              <span>{vc.availabilityPrefix} {product.availability.replace(/_/g, ' ')}</span>
               {product.rating ? (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">Supplier rating: {product.rating.toFixed(1)} / 5</span>
+                  <span className="tabular-nums">{vc.supplierRatingPrefix} {product.rating.toFixed(1)} / 5</span>
                 </>
               ) : null}
               {product.orderVolume ? (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{product.orderVolume.toLocaleString()} orders recorded</span>
+                  <span className="tabular-nums">{product.orderVolume.toLocaleString()} {vc.ordersRecordedSuffix}</span>
                 </>
               ) : null}
             </div>
@@ -210,7 +219,7 @@ export function InternationalProductDetail({
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-xs text-slate-500">Official International Supplier</p>
+                <p className="text-xs text-slate-500">{vc.officialIntlSupplierLabel}</p>
                 <p className="text-sm font-semibold text-slate-900 mt-0.5">{supplier.name}</p>
               </div>
               {portalHref ? (
@@ -220,18 +229,17 @@ export function InternationalProductDetail({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
                 >
-                  Supplier Portal
+                  {vc.supplierPortalLink}
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               ) : null}
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Affiliate discovery listing: clicking purchase redirects you to the supplier&apos;s official checkout.
-              Rwanda MarketHub does not hold inventory, process international supplier payments, or act as customs broker in this phase.
+              {vc.affiliateDisclosureText}
             </p>
             {productHref ? (
               <p className="text-xs text-slate-500 truncate">
-                Source URL:{' '}
+                {vc.sourceUrlLabel}{' '}
                 <a
                   href={productHref}
                   target="_blank"
@@ -252,7 +260,7 @@ export function InternationalProductDetail({
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span>{product.categoryName}</span>
                 <span aria-hidden="true">·</span>
-                <span>{supplier.isDemo ? 'DEMO Sample Supplier' : supplier.name}</span>
+                <span>{supplier.isDemo ? vc.demoSampleSupplierLabel : supplier.name}</span>
               </div>
               <h1 className="font-display text-2xl font-bold text-slate-900 leading-snug text-balance">
                 {product.title}
@@ -262,22 +270,22 @@ export function InternationalProductDetail({
             {/* Price Summary */}
             <div className="border-t border-b border-slate-200 py-4 flex flex-wrap items-baseline justify-between gap-4">
               <div>
-                <p className="text-xs text-slate-500">Indicative Item Price</p>
+                <p className="text-xs text-slate-500">{vc.indicativeItemPriceLabel}</p>
                 <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
                   {formatMoney(landedCost.productPriceConverted, landedCost.currencyCode, currencies)}
                 </p>
                 <p className="text-xs font-mono text-slate-500 tabular-nums mt-0.5">
-                  Original supplier price: {formatMoney(product.originalPrice, product.originalCurrency, currencies)}
+                  {vc.originalSupplierPricePrefix} {formatMoney(product.originalPrice, product.originalCurrency, currencies)}
                 </p>
               </div>
               <div className="text-left sm:text-right">
-                <p className="text-xs text-slate-500">Indicative Total to {countryConfig.countryName}</p>
+                <p className="text-xs text-slate-500">{vc.indicativeTotalToPrefix} {countryConfig.countryName}</p>
                 <p className="text-xl font-bold text-emerald-800 tabular-nums mt-0.5">
                   {formatMoney(landedCost.totalIndicativeCostConverted, landedCost.currencyCode, currencies)}
                 </p>
                 {!landedCost.shippingCostKnown ? (
                   <p className="text-[11px] font-medium text-amber-800 mt-0.5">
-                    Excludes unverified shipping charge
+                    {vc.excludesUnverifiedShipping}
                   </p>
                 ) : null}
               </div>
@@ -288,43 +296,43 @@ export function InternationalProductDetail({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                   <Truck className="w-4 h-4 text-slate-600" />
-                  Shipping to {countryConfig.countryName}
+                  {vc.shippingToPrefix} {countryConfig.countryName}
                 </span>
                 {shipping.shippingVerified ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    {shipping.freeShippingEligible ? 'Verified Free Shipping' : 'Verified Shipping Option'}
+                    {shipping.freeShippingEligible ? vc.freeShippingLabel : vc.verifiedShippingOptionLabel}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-800">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    Unverified Delivery Info
+                    {vc.unverifiedDeliveryInfoLabel}
                   </span>
                 )}
               </div>
 
               <dl className="grid grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3.5">
                 <div>
-                  <dt className="text-slate-500">Shipping Cost</dt>
+                  <dt className="text-slate-500">{vc.shippingCostLabel}</dt>
                   <dd className="font-semibold text-slate-900 tabular-nums mt-0.5">
                     {shipping.shippingVerified
                       ? shipping.freeShippingEligible
-                        ? 'Free (0.00)'
+                        ? vc.freeZeroLabel
                         : formatMoney(landedCost.shippingCostConverted, landedCost.currencyCode, currencies)
-                      : 'Unverified — confirm at checkout'}
+                      : vc.unverifiedConfirmCheckout}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">Estimated Delivery</dt>
+                  <dt className="text-slate-500">{vc.estDeliveryCol}</dt>
                   <dd className="font-semibold text-slate-900 tabular-nums mt-0.5">{deliveryWindowText}</dd>
                 </div>
                 <div className="col-span-2">
-                  <dt className="text-slate-500">Carrier / Method</dt>
+                  <dt className="text-slate-500">{vc.carrierMethodLabel}</dt>
                   <dd className="font-medium text-slate-800 mt-0.5">{shipping.carrierOrMethod}</dd>
                 </div>
                 {shipping.freeShippingCondition ? (
                   <div className="col-span-2">
-                    <dt className="text-slate-500">Free-Shipping Condition</dt>
+                    <dt className="text-slate-500">{vc.freeShippingConditionLabel}</dt>
                     <dd className="font-medium text-emerald-800 mt-0.5">{shipping.freeShippingCondition}</dd>
                   </div>
                 ) : null}
@@ -336,30 +344,30 @@ export function InternationalProductDetail({
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                   <Globe className="w-4 h-4 text-slate-600" />
-                  Indicative Landed Cost Estimator ({countryConfig.taxAuthorityLabel})
+                  {vc.indicativeEstimatorPrefix} ({countryConfig.taxAuthorityLabel})
                 </h2>
               </div>
 
               <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
                 <div className="px-3.5 py-2.5 flex justify-between gap-4">
-                  <span className="text-slate-600">Product price (indicative conversion)</span>
+                  <span className="text-slate-600">{vc.productPriceConvertedLabel}</span>
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
                     {formatMoney(landedCost.productPriceConverted, landedCost.currencyCode, currencies)}
                   </span>
                 </div>
                 <div className="px-3.5 py-2.5 flex justify-between gap-4">
-                  <span className="text-slate-600">International shipping</span>
+                  <span className="text-slate-600">{vc.intlShippingLabel}</span>
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
                     {!landedCost.shippingCostKnown
-                      ? 'Unverified'
+                      ? vc.unverifiedLabel
                       : landedCost.shippingCostConverted === 0
-                        ? 'Free'
+                        ? vc.freeWord
                         : formatMoney(landedCost.shippingCostConverted, landedCost.currencyCode, currencies)}
                   </span>
                 </div>
                 <div className="px-3.5 py-2.5 flex justify-between gap-4">
                   <span className="text-slate-600">
-                    Estimated import duty ({landedCost.dutyRatePercent}%)
+                    {vc.estImportDutyLabel} ({landedCost.dutyRatePercent}%)
                   </span>
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
                     {formatMoney(landedCost.estimatedDutyConverted, landedCost.currencyCode, currencies)}
@@ -367,7 +375,7 @@ export function InternationalProductDetail({
                 </div>
                 <div className="px-3.5 py-2.5 flex justify-between gap-4">
                   <span className="text-slate-600">
-                    Estimated VAT / import tax ({landedCost.taxRatePercent}%)
+                    {vc.estVatImportTaxLabel} ({landedCost.taxRatePercent}%)
                   </span>
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
                     {formatMoney(landedCost.estimatedTaxConverted, landedCost.currencyCode, currencies)}
@@ -380,7 +388,7 @@ export function InternationalProductDetail({
                   </span>
                 </div>
                 <div className="px-3.5 py-3 flex justify-between gap-4 bg-slate-50 font-semibold text-slate-900">
-                  <span>Indicative Total Landed Cost</span>
+                  <span>{vc.indicativeTotalLandedCostLabel}</span>
                   <span className="font-mono tabular-nums text-emerald-800">
                     {formatMoney(landedCost.totalIndicativeCostConverted, landedCost.currencyCode, currencies)}
                   </span>
@@ -388,7 +396,7 @@ export function InternationalProductDetail({
               </div>
 
               <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg text-[11px] text-amber-950 leading-relaxed">
-                <strong>Important notice:</strong> {landedCost.disclaimer}
+                <strong>{vc.importantNoticeLabel}</strong> {landedCost.disclaimer}
                 {countryConfig.customsNotes ? ` ${countryConfig.customsNotes}` : ''}
               </div>
             </div>
@@ -402,7 +410,7 @@ export function InternationalProductDetail({
                   rel="noopener noreferrer sponsored"
                   className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  {product.isDemo ? 'Visit Official Supplier Portal (DEMO)' : 'Buy on Official Supplier Checkout'}
+                  {product.isDemo ? vc.visitSupplierPortalDemoBtn : vc.buyOfficialCheckoutBtn}
                   <ExternalLink className="w-4 h-4" />
                 </a>
               ) : (
@@ -411,7 +419,7 @@ export function InternationalProductDetail({
                   disabled
                   className="flex-1 px-5 py-3 text-sm font-semibold text-slate-500 bg-slate-100 rounded-lg cursor-not-allowed"
                 >
-                  Supplier Checkout Link Unavailable
+                  {vc.supplierCheckoutUnavailableBtn}
                 </button>
               )}
               <button
@@ -424,7 +432,7 @@ export function InternationalProductDetail({
                 }`}
               >
                 <Scale className="w-4 h-4" />
-                {isCompared ? 'In Comparison' : 'Compare'}
+                {isCompared ? vc.inComparisonBtn : vc.compareBtn}
               </button>
             </div>
           </div>
@@ -435,7 +443,7 @@ export function InternationalProductDetail({
       {comparable.length > 0 ? (
         <section className="space-y-4 border-t border-slate-200 pt-8">
           <h2 className="font-display text-lg font-bold text-slate-900">
-            Comparable Imports Shipping to {countryConfig.countryName}
+            {vc.comparableImportsHeadingPrefix} {countryConfig.countryName}
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {comparable.map((alt) => (
@@ -446,11 +454,11 @@ export function InternationalProductDetail({
                 className="text-left border border-slate-200 bg-white rounded-xl p-4 hover:border-slate-300 transition-colors space-y-2"
               >
                 <p className="text-xs text-slate-500">
-                  {alt.product.categoryName} · {alt.shipping.freeShippingEligible ? 'Free Shipping' : alt.shipping.shippingVerified ? 'Paid Shipping' : 'Unverified Shipping'}
+                  {alt.product.categoryName} · {alt.shipping.freeShippingEligible ? vc.freeShippingLabel : alt.shipping.shippingVerified ? vc.paidShippingLabel : vc.unverifiedShippingLabel}
                 </p>
                 <p className="text-sm font-semibold text-slate-900 line-clamp-2">{alt.product.title}</p>
                 <p className="text-sm font-mono font-bold text-emerald-800 tabular-nums">
-                  Est. {formatMoney(alt.landedCost.totalIndicativeCostConverted, alt.displayCurrency, currencies)}
+                  {formatMoney(alt.landedCost.totalIndicativeCostConverted, alt.displayCurrency, currencies)}
                 </p>
               </button>
             ))}

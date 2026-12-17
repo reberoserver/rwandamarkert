@@ -15,6 +15,7 @@ import type {
   PublicUser,
 } from '../../shared/types.ts';
 import { convertAmount, formatDateShort, formatMoney, getCountryName } from '../utils/format.ts';
+import { getViewsCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
 
 export interface CartEntry {
@@ -31,6 +32,7 @@ interface CustomerDashboardProps {
   deliveryDestinations: DeliveryDestination[];
   selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
+  language?: StorefrontLanguage;
   favorites: FavoriteItem[];
   priceAlerts: PriceAlertItem[];
   notifications: NotificationItem[];
@@ -60,6 +62,7 @@ export function CustomerDashboard({
   deliveryDestinations,
   selectedCountry,
   selectedCurrency,
+  language = 'en',
   favorites,
   priceAlerts,
   notifications,
@@ -78,9 +81,10 @@ export function CustomerDashboard({
   onMarkNotificationsRead,
   onOrderCreated,
 }: CustomerDashboardProps) {
+  const vc = getViewsCopy(language);
   const [tab, setTab] = useState<CustomerTab>('overview');
   const activeCountryCode = selectedCountry || user?.countryCode || 'RW';
-  const activeCountryName = getCountryName(activeCountryCode, countries);
+  const activeCountryName = getCountryName(activeCountryCode, countries, language);
   const countryZones = deliveryDestinations.filter(
     (d) => d.countryCode === activeCountryCode && d.isActive,
   );
@@ -95,16 +99,16 @@ export function CustomerDashboard({
   if (!user || !authToken) {
     return (
       <div className="border border-slate-200 bg-white rounded-xl p-10 text-center space-y-4">
-        <h1 className="text-xl font-bold text-slate-900">Customer Watchlist & Account Portal</h1>
+        <h1 className="text-xl font-bold text-slate-900">{vc.customerPortalTitle}</h1>
         <p className="text-sm text-slate-600 max-w-md mx-auto">
-          Sign in or start a Demo Customer session to manage saved products, price drop alerts, side-by-side comparisons, and platform orders.
+          {vc.customerPortalGateDesc}
         </p>
         <button
           type="button"
           onClick={onRequireAuth}
           className="px-5 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
         >
-          Sign In or Try Demo Customer
+          {vc.customerPortalGateCta}
         </button>
       </div>
     );
@@ -146,7 +150,7 @@ export function CustomerDashboard({
       onClearCart();
       await onOrderCreated();
       setOrderMessage(
-        `Order ${json.order.orderNumber} recorded (${Number(json.order.totalAmount).toLocaleString()} ${json.order.currencyCode}).`,
+        `${vc.orderRecordedPrefix} ${json.order.orderNumber} (${Number(json.order.totalAmount).toLocaleString()} ${json.order.currencyCode}).`,
       );
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'Checkout failed.');
@@ -156,13 +160,13 @@ export function CustomerDashboard({
   }
 
   const navItems: { id: CustomerTab; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'favorites', label: `Favorites (${favoriteProducts.length})` },
-    { id: 'alerts', label: `Price Alerts (${priceAlerts.length})` },
-    { id: 'comparisons', label: `Comparisons (${comparedProducts.length})` },
-    { id: 'recent', label: `Recently Viewed (${recentProducts.length})` },
-    { id: 'cart', label: `Cart & Orders (${cart.reduce((a, c) => a + c.quantity, 0)})` },
-    { id: 'settings', label: 'Settings' },
+    { id: 'overview', label: vc.tabOverview },
+    { id: 'favorites', label: `${vc.tabFavorites} (${favoriteProducts.length})` },
+    { id: 'alerts', label: `${vc.tabAlerts} (${priceAlerts.length})` },
+    { id: 'comparisons', label: `${vc.tabComparisons} (${comparedProducts.length})` },
+    { id: 'recent', label: `${vc.tabRecent} (${recentProducts.length})` },
+    { id: 'cart', label: `${vc.tabCartOrders} (${cart.reduce((a, c) => a + c.quantity, 0)})` },
+    { id: 'settings', label: vc.tabSettings },
   ];
 
   return (
@@ -193,38 +197,38 @@ export function CustomerDashboard({
           <div className="space-y-6">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div className="border border-slate-200 bg-white rounded-xl p-4">
-                <p className="text-xs text-slate-500">Saved Products</p>
+                <p className="text-xs text-slate-500">{vc.savedProductsMetric}</p>
                 <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{favoriteProducts.length}</p>
               </div>
               <div className="border border-slate-200 bg-white rounded-xl p-4">
-                <p className="text-xs text-slate-500">Active Price Alerts</p>
+                <p className="text-xs text-slate-500">{vc.activePriceAlertsMetric}</p>
                 <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{priceAlerts.length}</p>
               </div>
               <div className="border border-slate-200 bg-white rounded-xl p-4">
-                <p className="text-xs text-slate-500">Compare Queue</p>
+                <p className="text-xs text-slate-500">{vc.compareQueueMetric}</p>
                 <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{comparedProducts.length}</p>
               </div>
               <div className="border border-slate-200 bg-white rounded-xl p-4">
-                <p className="text-xs text-slate-500">Platform Orders</p>
+                <p className="text-xs text-slate-500">{vc.platformOrdersMetric}</p>
                 <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{orders.length}</p>
               </div>
             </div>
 
             <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">Notifications & Price Drops</h2>
+                <h2 className="text-sm font-semibold text-slate-900">{vc.notificationsTitle}</h2>
                 {notifications.some((n) => !n.isRead) ? (
                   <button
                     type="button"
                     onClick={onMarkNotificationsRead}
                     className="text-xs font-medium text-emerald-700 hover:text-emerald-800"
                   >
-                    Mark all read
+                    {vc.markAllReadBtn}
                   </button>
                 ) : null}
               </div>
               {notifications.length === 0 ? (
-                <p className="text-sm text-slate-500">No notifications yet.</p>
+                <p className="text-sm text-slate-500">{vc.noNotificationsYet}</p>
               ) : (
                 <div className="divide-y divide-slate-100">
                   {notifications.map((n) => (
@@ -236,7 +240,7 @@ export function CustomerDashboard({
                         <p className="text-xs text-slate-600 mt-0.5">{n.body}</p>
                       </div>
                       <span className="text-[11px] text-slate-400 whitespace-nowrap">
-                        {formatDateShort(n.createdAt)}
+                        {formatDateShort(n.createdAt, language)}
                       </span>
                     </div>
                   ))}
@@ -250,10 +254,10 @@ export function CustomerDashboard({
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Heart className="w-4 h-4 text-emerald-700" />
-              My Saved Products
+              {vc.mySavedProductsTitle}
             </h2>
             {favoriteProducts.length === 0 ? (
-              <p className="text-sm text-slate-500">Save products from the marketplace to monitor price shifts here.</p>
+              <p className="text-sm text-slate-500">{vc.savedProductsEmpty}</p>
             ) : (
               <div className="divide-y divide-slate-100">
                 {favoriteProducts.map(({ product, analytics }) => (
@@ -267,10 +271,10 @@ export function CustomerDashboard({
                         {product.name}
                       </button>
                       <p className="text-xs text-slate-500">
-                        Lowest available:{' '}
+                        {vc.lowestAvailableLabel}{' '}
                         {analytics.cheapestPrice !== null
                           ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
-                          : 'Unavailable'}
+                          : vc.unavailableShortLabel}
                       </p>
                     </div>
                     <button
@@ -278,7 +282,7 @@ export function CustomerDashboard({
                       onClick={() => onToggleFavorite(product.id)}
                       className="text-xs font-medium text-red-600 hover:text-red-700"
                     >
-                      Remove
+                      {vc.removeBtn}
                     </button>
                   </div>
                 ))}
@@ -291,10 +295,10 @@ export function CustomerDashboard({
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Bell className="w-4 h-4 text-emerald-700" />
-              Target Price Alerts
+              {vc.targetPriceAlertsTitle}
             </h2>
             {priceAlerts.length === 0 ? (
-              <p className="text-sm text-slate-500">Open any product comparison page to create a price drop alert.</p>
+              <p className="text-sm text-slate-500">{vc.priceAlertsEmpty}</p>
             ) : (
               <div className="divide-y divide-slate-100">
                 {priceAlerts.map((alert) => {
@@ -310,16 +314,16 @@ export function CustomerDashboard({
                           {prod?.name ?? alert.productId}
                         </button>
                         <p className="text-xs text-slate-500 tabular-nums">
-                          Target: {formatMoney(alert.targetPrice, alert.currencyCode, currencies)} ·{' '}
+                          {vc.targetLabel} {formatMoney(alert.targetPrice, alert.currencyCode, currencies)} ·{' '}
                           {alert.lastTriggeredAt
-                            ? `Triggered ${formatDateShort(alert.lastTriggeredAt)}`
-                            : 'Monitoring active listings'}
+                            ? `${vc.triggeredLabel} ${formatDateShort(alert.lastTriggeredAt, language)}`
+                            : vc.monitoringActiveListings}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => onDeleteAlert(alert.id)}
-                        aria-label={`Delete alert for ${prod?.name ?? 'product'}`}
+                        aria-label={`${vc.deleteAlertAriaPrefix} ${prod?.name ?? vc.productCol}`}
                         className="p-2 text-slate-400 hover:text-red-600"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -336,20 +340,20 @@ export function CustomerDashboard({
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Scale className="w-4 h-4 text-slate-700" />
-              Side-by-Side Product Comparison
+              {vc.sideBySideComparisonTitle}
             </h2>
             {comparedProducts.length === 0 ? (
-              <p className="text-sm text-slate-500">Click the scale icon on any marketplace cards to compare them side by side.</p>
+              <p className="text-sm text-slate-500">{vc.comparisonsEmpty}</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs text-slate-500">
-                      <th className="py-2 pr-4">Product</th>
-                      <th className="py-2 px-4">Brand</th>
-                      <th className="py-2 px-4 text-right">Sellers</th>
-                      <th className="py-2 px-4 text-right">Lowest ({selectedCurrency})</th>
-                      <th className="py-2 pl-4 text-right">Action</th>
+                      <th className="py-2 pr-4">{vc.productCol}</th>
+                      <th className="py-2 px-4">{vc.brandCol}</th>
+                      <th className="py-2 px-4 text-right">{vc.sellersCol}</th>
+                      <th className="py-2 px-4 text-right">{vc.lowestCol} ({selectedCurrency})</th>
+                      <th className="py-2 pl-4 text-right">{vc.actionCol}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -369,7 +373,7 @@ export function CustomerDashboard({
                             onClick={() => onToggleCompare(product.id)}
                             className="text-xs text-red-600 hover:underline"
                           >
-                            Remove
+                            {vc.removeBtn}
                           </button>
                         </td>
                       </tr>
@@ -383,9 +387,9 @@ export function CustomerDashboard({
 
         {tab === 'recent' ? (
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-            <h2 className="text-base font-semibold text-slate-900">Recently Viewed Products</h2>
+            <h2 className="text-base font-semibold text-slate-900">{vc.recentlyViewedTitle}</h2>
             {recentProducts.length === 0 ? (
-              <p className="text-sm text-slate-500">Products you inspect in the marketplace will appear here.</p>
+              <p className="text-sm text-slate-500">{vc.recentlyViewedEmpty}</p>
             ) : (
               <div className="divide-y divide-slate-100">
                 {recentProducts.map(({ product, analytics }) => (
@@ -415,7 +419,7 @@ export function CustomerDashboard({
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                   <ShoppingBag className="w-4 h-4 text-emerald-700" />
-                  Platform Checkout Cart (Internal Verified Vendors Only)
+                  {vc.platformCartTitle}
                 </h2>
               </div>
 
@@ -433,7 +437,7 @@ export function CustomerDashboard({
 
               {cart.length === 0 ? (
                 <p className="text-sm text-slate-500">
-                  Your internal checkout cart is empty. External store listings open directly on the merchant website.
+                  {vc.platformCartEmpty}
                 </p>
               ) : (
                 <form onSubmit={handleCheckout} className="space-y-4">
@@ -444,7 +448,7 @@ export function CustomerDashboard({
                           <p className="text-sm font-medium text-slate-900">{entry.product.name}</p>
                           <p className="text-xs text-slate-500">
                             {entry.listing.sellerName} ·{' '}
-                            {formatMoney(entry.listing.currentPrice, entry.listing.currencyCode, currencies)} each
+                            {formatMoney(entry.listing.currentPrice, entry.listing.currencyCode, currencies)} {vc.eachLabel}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -452,7 +456,7 @@ export function CustomerDashboard({
                             type="number"
                             min={0}
                             max={50}
-                            aria-label={`Quantity for ${entry.product.name}`}
+                            aria-label={`${vc.quantityForAriaPrefix} ${entry.product.name}`}
                             value={entry.quantity}
                             onChange={(e) => onUpdateCartQty(entry.listing.id, Number(e.target.value))}
                             className="w-16 px-2 py-1 text-xs border border-slate-300 rounded tabular-nums"
@@ -465,7 +469,7 @@ export function CustomerDashboard({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-200">
                     <div>
                       <label htmlFor="ship-addr" className="block text-xs font-medium text-slate-700 mb-1">
-                        {activeCountryName} Delivery Address
+                        {activeCountryName} · {vc.deliveryAddressLabel}
                       </label>
                       <input
                         id="ship-addr"
@@ -478,13 +482,13 @@ export function CustomerDashboard({
                       />
                       {countryZones.length > 0 ? (
                         <p className="text-[11px] text-slate-500 mt-1">
-                          Active zones: {countryZones.map((z) => z.cityOrZone).join(' · ')}
+                          {vc.activeZonesLabel} {countryZones.map((z) => z.cityOrZone).join(' · ')}
                         </p>
                       ) : null}
                     </div>
                     <div>
                       <label htmlFor="pay-prov" className="block text-xs font-medium text-slate-700 mb-1">
-                        Payment Method Foundation
+                        {vc.paymentMethodFoundationLabel}
                       </label>
                       <select
                         id="pay-prov"
@@ -502,14 +506,14 @@ export function CustomerDashboard({
 
                   <div className="flex items-center justify-between pt-3 border-t border-slate-200">
                     <span className="text-sm font-semibold text-slate-900 tabular-nums">
-                      Subtotal: {formatMoney(cartSubtotalDisplay, selectedCurrency, currencies)}
+                      {vc.subtotalLabel} {formatMoney(cartSubtotalDisplay, selectedCurrency, currencies)}
                     </span>
                     <button
                       type="submit"
                       disabled={placingOrder}
                       className="px-5 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
                     >
-                      {placingOrder ? 'Recording Order...' : 'Place Platform Order'}
+                      {placingOrder ? vc.recordingOrderBtn : vc.placePlatformOrderBtn}
                     </button>
                   </div>
                 </form>
@@ -517,9 +521,11 @@ export function CustomerDashboard({
             </div>
 
             <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">Order History ({orders.length})</h3>
+              <h3 className="text-sm font-semibold text-slate-900">
+                {vc.orderHistoryTitle} ({orders.length})
+              </h3>
               {orders.length === 0 ? (
-                <p className="text-sm text-slate-500">No orders placed yet.</p>
+                <p className="text-sm text-slate-500">{vc.noOrdersPlacedYet}</p>
               ) : (
                 <div className="divide-y divide-slate-100">
                   {orders.map((o) => (
@@ -546,22 +552,22 @@ export function CustomerDashboard({
 
         {tab === 'settings' ? (
           <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
-            <h2 className="text-base font-semibold text-slate-900">Customer Account Settings</h2>
+            <h2 className="text-base font-semibold text-slate-900">{vc.customerAccountSettingsTitle}</h2>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm pt-2">
               <div className="border border-slate-200 rounded-lg p-3">
-                <dt className="text-xs text-slate-500">Account Name</dt>
+                <dt className="text-xs text-slate-500">{vc.accountNameLabel}</dt>
                 <dd className="font-medium text-slate-900 mt-0.5">{user.fullName}</dd>
               </div>
               <div className="border border-slate-200 rounded-lg p-3">
-                <dt className="text-xs text-slate-500">Role</dt>
+                <dt className="text-xs text-slate-500">{vc.roleLabel}</dt>
                 <dd className="font-medium text-slate-900 mt-0.5 capitalize">{user.role.replace(/_/g, ' ')}</dd>
               </div>
               <div className="border border-slate-200 rounded-lg p-3">
-                <dt className="text-xs text-slate-500">Default Country</dt>
+                <dt className="text-xs text-slate-500">{vc.defaultCountryLabel}</dt>
                 <dd className="font-medium text-slate-900 mt-0.5">{user.countryCode}</dd>
               </div>
               <div className="border border-slate-200 rounded-lg p-3">
-                <dt className="text-xs text-slate-500">Preferred Display Currency</dt>
+                <dt className="text-xs text-slate-500">{vc.preferredDisplayCurrencyLabel}</dt>
                 <dd className="font-medium text-slate-900 mt-0.5">{selectedCurrency}</dd>
               </div>
             </dl>

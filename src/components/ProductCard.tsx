@@ -248,7 +248,7 @@ export const ProductCard = memo(function ProductCard({
           {/* Genuine Rating ONLY when genuine reviews exist */}
           {genuineRating !== null && genuineRating > 0 ? (
             <div className="flex items-center gap-1 text-xs text-slate-700 tabular-nums">
-              <div className="flex items-center text-[#de7921]" aria-label={`Rated ${genuineRating} out of 5`}>
+              <div className="flex items-center text-[#de7921]" aria-label={`${copy.ratedWord} ${genuineRating} ${copy.outOfFiveWord}`}>
                 {[1, 2, 3, 4, 5].map((star) => (
                   <Star
                     key={star}

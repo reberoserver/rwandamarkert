@@ -21,6 +21,7 @@ import type {
   PublicUser,
 } from '../../shared/types.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
+import { useDialogFocus } from '../utils/useDialogFocus.ts';
 
 export type MainNav = 'home' | 'search' | 'imports' | 'compare' | 'trends' | 'stores' | 'workspace';
 
@@ -96,9 +97,42 @@ export function GlobalHeader({
 }: GlobalHeaderProps) {
   const [megaMenuOpen, setMegaMenuOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [deliveryPopoverOpen, setDeliveryPopoverOpen] = useState(false);
+  const [deliveryPopoverMode, setDeliveryPopoverMode] = useState<'desktop' | 'mobile' | null>(null);
   const headerRef = useRef<HTMLElement>(null);
+  const desktopDeliveryBtnRef = useRef<HTMLButtonElement>(null);
+  const desktopDeliveryPopoverRef = useRef<HTMLDivElement>(null);
+  const desktopDeliveryCloseRef = useRef<HTMLButtonElement>(null);
+  const mobileDeliveryBtnRef = useRef<HTMLButtonElement>(null);
+  const mobileDeliveryPopoverRef = useRef<HTMLDivElement>(null);
+  const mobileDeliveryCloseRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement>(null);
+  const mobileDrawerCloseRef = useRef<HTMLButtonElement>(null);
   const copy = getStorefrontCopy(language);
+
+  useDialogFocus({
+    isOpen: deliveryPopoverMode === 'desktop',
+    onClose: () => setDeliveryPopoverMode(null),
+    containerRef: desktopDeliveryPopoverRef,
+    initialFocusRef: desktopDeliveryCloseRef,
+    restoreFocusRef: desktopDeliveryBtnRef,
+  });
+
+  useDialogFocus({
+    isOpen: deliveryPopoverMode === 'mobile',
+    onClose: () => setDeliveryPopoverMode(null),
+    containerRef: mobileDeliveryPopoverRef,
+    initialFocusRef: mobileDeliveryCloseRef,
+    restoreFocusRef: mobileDeliveryBtnRef,
+  });
+
+  useDialogFocus({
+    isOpen: mobileDrawerOpen,
+    onClose: () => setMobileDrawerOpen(false),
+    containerRef: mobileDrawerRef,
+    initialFocusRef: mobileDrawerCloseRef,
+    restoreFocusRef: mobileMenuBtnRef,
+  });
 
   const enabledCountries = countries.filter((c) => c.isEnabled);
   const activeCountryName = selectedCountry
@@ -109,14 +143,12 @@ export function GlobalHeader({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setMegaMenuOpen(false);
-        setMobileDrawerOpen(false);
-        setDeliveryPopoverOpen(false);
       }
     }
     function onPointerDown(e: MouseEvent) {
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
         setMegaMenuOpen(false);
-        setDeliveryPopoverOpen(false);
+        setDeliveryPopoverMode(null);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -130,7 +162,7 @@ export function GlobalHeader({
   function handleSearchFormSubmit(e: React.FormEvent) {
     e.preventDefault();
     setMegaMenuOpen(false);
-    setDeliveryPopoverOpen(false);
+    setDeliveryPopoverMode(null);
     if (searchDepartmentSlug === '__imports__') {
       onNavigate('imports');
       return;
@@ -149,9 +181,11 @@ export function GlobalHeader({
           {/* Mobile Menu Trigger + Original MarketHub Brand */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              ref={mobileMenuBtnRef}
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              aria-label="Open department menu"
+              aria-label={copy.openDepartmentMenuAria}
+              aria-expanded={mobileDrawerOpen}
               className="lg:hidden p-1.5 -ml-1 rounded hover:bg-white/10 text-white"
             >
               <Menu className="w-5 h-5" />
@@ -161,7 +195,7 @@ export function GlobalHeader({
               type="button"
               onClick={() => {
                 setMegaMenuOpen(false);
-                setDeliveryPopoverOpen(false);
+                setDeliveryPopoverMode(null);
                 onNavigate('home');
               }}
               className="flex items-center gap-2 px-1.5 py-1 rounded hover:outline hover:outline-1 hover:outline-white/70 text-left shrink-0"
@@ -178,12 +212,13 @@ export function GlobalHeader({
           {/* Delivery Destination & Currency Selector (Desktop / Tablet) */}
           <div className="relative hidden md:block shrink-0">
             <button
+              ref={desktopDeliveryBtnRef}
               type="button"
               onClick={() => {
                 setMegaMenuOpen(false);
-                setDeliveryPopoverOpen((v) => !v);
+                setDeliveryPopoverMode((v) => (v === 'desktop' ? null : 'desktop'));
               }}
-              aria-expanded={deliveryPopoverOpen}
+              aria-expanded={deliveryPopoverMode === 'desktop'}
               className="flex items-center gap-1.5 px-2 py-1 rounded hover:outline hover:outline-1 hover:outline-white/70 text-left"
             >
               <MapPin className="w-4 h-4 text-[#febd69] shrink-0 mt-1" />
@@ -195,19 +230,22 @@ export function GlobalHeader({
               </div>
             </button>
 
-            {deliveryPopoverOpen ? (
+            {deliveryPopoverMode === 'desktop' ? (
               <div
+                ref={desktopDeliveryPopoverRef}
                 role="dialog"
-                aria-label="Choose delivery destination and currency"
+                aria-modal="true"
+                aria-label={copy.chooseDeliveryCurrencyAria}
                 className="absolute left-0 top-full mt-1.5 w-72 bg-white text-[#0f1111] rounded shadow-xl border border-slate-200 p-4 z-50 space-y-3"
               >
                 <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                   <p className="text-xs font-bold text-[#0f1111]">{copy.destinationCountryLabel}</p>
                   <button
+                    ref={desktopDeliveryCloseRef}
                     type="button"
-                    onClick={() => setDeliveryPopoverOpen(false)}
+                    onClick={() => setDeliveryPopoverMode(null)}
                     className="text-slate-400 hover:text-slate-700"
-                    aria-label="Close delivery selector"
+                    aria-label={copy.closeDeliverySelectorAria}
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -221,7 +259,7 @@ export function GlobalHeader({
                     value={selectedCountry}
                     onChange={(e) => {
                       onCountryChange(e.target.value as CountryCode | '');
-                      setDeliveryPopoverOpen(false);
+                      setDeliveryPopoverMode(null);
                     }}
                     className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded bg-white text-[#0f1111]"
                   >
@@ -260,7 +298,7 @@ export function GlobalHeader({
             className="order-last lg:order-none w-full lg:flex-1 lg:min-w-[280px] flex items-stretch h-10 rounded overflow-hidden bg-white shadow-xs focus-within:ring-2 focus-within:ring-[#f90]"
           >
             <select
-              aria-label="Search department"
+              aria-label={copy.searchDepartmentAria}
               value={searchDepartmentSlug}
               onChange={(e) => onSearchDepartmentChange(e.target.value)}
               className="hidden sm:block max-w-[148px] px-2.5 text-xs font-medium bg-[#e6e6e6] hover:bg-[#d5d9d9] text-[#0f1111] border-r border-slate-300 focus:outline-none truncate"
@@ -276,7 +314,7 @@ export function GlobalHeader({
 
             <input
               type="search"
-              aria-label="Search Rwanda MarketHub"
+              aria-label={copy.searchStorefrontAria}
               value={searchQuery}
               onChange={(e) => onSearchInputChange(e.target.value)}
               placeholder={copy.searchPlaceholder}
@@ -296,7 +334,7 @@ export function GlobalHeader({
 
             <button
               type="submit"
-              aria-label="Search"
+              aria-label={copy.searchBtnAria}
               className="px-3.5 sm:px-4 bg-[#febd69] hover:bg-[#f3a847] text-[#131921] flex items-center justify-center transition-colors shrink-0"
             >
               <Search className="w-5 h-5" strokeWidth={2.25} />
@@ -309,7 +347,7 @@ export function GlobalHeader({
             <div className="hidden lg:flex items-center gap-1 px-1.5 py-1 rounded hover:outline hover:outline-1 hover:outline-white/70">
               <Globe className="w-3.5 h-3.5 text-slate-300" />
               <select
-                aria-label="Storefront language"
+                aria-label={copy.storefrontLanguageAria}
                 value={language}
                 onChange={(e) => onLanguageChange(e.target.value as StorefrontLanguage)}
                 className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
@@ -393,8 +431,10 @@ export function GlobalHeader({
         {/* Mobile Compact Destination, Currency & Language Strip */}
         <div className="md:hidden relative bg-[#1b2430] px-3 py-1.5 flex items-center justify-between gap-2 text-xs border-t border-white/10">
           <button
+            ref={mobileDeliveryBtnRef}
             type="button"
-            onClick={() => setDeliveryPopoverOpen((v) => !v)}
+            onClick={() => setDeliveryPopoverMode((v) => (v === 'mobile' ? null : 'mobile'))}
+            aria-expanded={deliveryPopoverMode === 'mobile'}
             className="flex items-center gap-1 text-slate-200 truncate min-w-0"
           >
             <MapPin className="w-3.5 h-3.5 text-[#febd69] shrink-0" />
@@ -406,7 +446,7 @@ export function GlobalHeader({
 
           <div className="flex items-center gap-1.5 shrink-0">
             <select
-              aria-label="Mobile currency selector"
+              aria-label={copy.mobileCurrencyAria}
               value={selectedCurrency}
               onChange={(e) => onCurrencyChange(e.target.value as CurrencyCode)}
               className="bg-[#232f3e] text-white text-[11px] font-semibold px-1.5 py-0.5 rounded border border-white/20"
@@ -418,7 +458,7 @@ export function GlobalHeader({
               ))}
             </select>
             <select
-              aria-label="Mobile language selector"
+              aria-label={copy.mobileLanguageAria}
               value={language}
               onChange={(e) => onLanguageChange(e.target.value as StorefrontLanguage)}
               className="bg-[#232f3e] text-white text-[11px] font-semibold px-1.5 py-0.5 rounded border border-white/20"
@@ -429,29 +469,32 @@ export function GlobalHeader({
             </select>
           </div>
 
-          {deliveryPopoverOpen ? (
+          {deliveryPopoverMode === 'mobile' ? (
             <div
+              ref={mobileDeliveryPopoverRef}
               role="dialog"
-              aria-label="Mobile destination selector"
+              aria-modal="true"
+              aria-label={copy.mobileDestinationAria}
               className="absolute left-3 right-3 top-full mt-1 bg-white text-[#0f1111] rounded shadow-xl border border-slate-200 p-3 z-50 space-y-2"
             >
               <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
                 <p className="text-xs font-bold">{copy.destinationCountryLabel}</p>
                 <button
+                  ref={mobileDeliveryCloseRef}
                   type="button"
-                  onClick={() => setDeliveryPopoverOpen(false)}
+                  onClick={() => setDeliveryPopoverMode(null)}
                   className="text-slate-400 hover:text-slate-700"
-                  aria-label="Close mobile destination selector"
+                  aria-label={copy.closeMobileDestinationAria}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <select
-                aria-label="Mobile country selector"
+                aria-label={copy.mobileCountryAria}
                 value={selectedCountry}
                 onChange={(e) => {
                   onCountryChange(e.target.value as CountryCode | '');
-                  setDeliveryPopoverOpen(false);
+                  setDeliveryPopoverMode(null);
                 }}
                 className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded bg-white text-[#0f1111]"
               >
@@ -469,14 +512,14 @@ export function GlobalHeader({
 
       {/* Row 2: Secondary Department Navigation Bar (#232f3e) */}
       <nav
-        aria-label="Department and marketplace navigation"
+        aria-label={copy.departmentNavAria}
         className="bg-[#232f3e] border-b border-black/20 text-[11.5px]"
       >
         <div className="max-w-[1440px] mx-auto px-3 sm:px-5 flex items-center justify-between gap-0.5 overflow-x-auto rmh-rail-scroll py-1.5">
           <button
             type="button"
             onClick={() => {
-              setDeliveryPopoverOpen(false);
+              setDeliveryPopoverMode(null);
               setMegaMenuOpen((v) => !v);
             }}
             aria-expanded={megaMenuOpen}
@@ -568,7 +611,7 @@ export function GlobalHeader({
       {megaMenuOpen ? (
         <div
           role="region"
-          aria-label="Shop by Department Mega-Menu"
+          aria-label={copy.megaMenuAria}
           className="absolute left-0 right-0 top-full bg-white text-[#0f1111] shadow-2xl border-b border-slate-300 z-50"
         >
           <div className="max-w-[1440px] mx-auto px-5 py-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-xs">
@@ -745,9 +788,10 @@ export function GlobalHeader({
             aria-hidden="true"
           />
           <div
+            ref={mobileDrawerRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Mobile navigation drawer"
+            aria-label={copy.mobileNavDrawerAria}
             className="relative w-80 max-w-[85vw] bg-white text-[#0f1111] h-full overflow-y-auto shadow-2xl flex flex-col"
           >
             <div className="bg-[#232f3e] text-white px-4 py-3.5 flex items-center justify-between">
@@ -764,9 +808,10 @@ export function GlobalHeader({
                 {user ? `${copy.helloPrefix} ${user.fullName || user.email}` : copy.helloSignIn}
               </button>
               <button
+                ref={mobileDrawerCloseRef}
                 type="button"
                 onClick={() => setMobileDrawerOpen(false)}
-                aria-label="Close mobile menu"
+                aria-label={copy.closeMobileMenuAria}
                 className="p-1 text-slate-300 hover:text-white"
               >
                 <X className="w-5 h-5" />
