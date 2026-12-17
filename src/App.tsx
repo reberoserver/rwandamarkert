@@ -424,7 +424,7 @@ export default function App() {
     }
   }
 
-  function handleCountryChange(nextCode: CountryCode | '') {
+  const handleCountryChange = useCallback((nextCode: CountryCode | '') => {
     setSelectedCountry(nextCode);
     if (!nextCode) {
       setLocalOnly(false);
@@ -435,7 +435,7 @@ export default function App() {
     if (countryMeta?.defaultCurrency) {
       setSelectedCurrency(countryMeta.defaultCurrency);
     }
-  }
+  }, [countries]);
 
   function resetFilters() {
     setSearchQuery('');
@@ -889,7 +889,7 @@ export default function App() {
         </div>
 
         <div className="bg-[#131921] py-4 px-4 text-center text-[11px] text-slate-400">
-          Rwanda MarketHub — East African Multi-Country Commerce &amp; Retail Intelligence
+          {copy.footerTagline}
         </div>
       </footer>
 

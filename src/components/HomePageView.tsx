@@ -340,7 +340,7 @@ export function HomePageView({
             action: () => onOpenSearch({ category: 'laptops' }),
           },
           {
-            label: 'Audio',
+            label: copy.audioLabel,
             img: findImageForCategory('audio', '/src/assets/images/prod_sony_headphones_1797525950526.jpg'),
             action: () => onOpenSearch({ category: 'audio' }),
           },
@@ -358,22 +358,22 @@ export function HomePageView({
         subtitle: copy.quadEnergySub,
         cards: [
           {
-            label: 'Solar Backup',
+            label: copy.solarBackupLabel,
             img: findImageForCategory('solar-energy', '/src/assets/images/prod_solar_inverter_1797525950401.jpg'),
             action: () => onOpenSearch({ category: 'solar-energy' }),
           },
           {
-            label: 'Rwanda Coffee',
+            label: copy.rwandaCoffeeLabel,
             img: findImageForCategory('rwanda-origin', '/src/assets/images/prod_rwanda_coffee_1797525950069.jpg'),
             action: () => onOpenSearch({ category: 'rwanda-origin' }),
           },
           {
-            label: 'GaN Chargers',
+            label: copy.ganChargersLabel,
             img: '/src/assets/images/import_gan_charger_1797531194633.jpg',
             action: onNavigateImports,
           },
           {
-            label: 'Wearables',
+            label: copy.wearablesLabel,
             img: '/src/assets/images/import_smartwatch_pro_1797531193868.jpg',
             action: onNavigateImports,
           },
@@ -399,7 +399,7 @@ export function HomePageView({
         title: copy.quadImportsTitle,
         subtitle: `${copy.quadImportsSub} ${activeCountryName}`,
         singleHero: '/src/assets/images/imports_hero_logistics_1797531193716.jpg',
-        singleCaption: `${intlItems.length} global supplier items`,
+        singleCaption: `${intlItems.length} ${copy.globalSupplierItemsLabel}`,
         ctaLabel: copy.quadImportsCta,
         onCta: onNavigateImports,
       },
@@ -874,7 +874,7 @@ export function HomePageView({
                         {formatMoney(item.convertedPrice, item.displayCurrency, currencies)}
                       </p>
                       <p className="text-[11px] text-slate-600">
-                        Est. Landed: {formatMoney(item.landedCost.totalIndicativeCostConverted, item.displayCurrency, currencies)}
+                        {copy.estLandedLabel} {formatMoney(item.landedCost.totalIndicativeCostConverted, item.displayCurrency, currencies)}
                       </p>
                       {item.shipping.shippingVerified && item.shipping.freeShippingEligible ? (
                         <p className="text-[11px] font-semibold text-[#007600]">{copy.verifiedFreeShipping}</p>

@@ -149,6 +149,15 @@ export function ProductDetailView({
     };
   }, [productId, selectedCurrency, selectedCountry]);
 
+  useEffect(() => {
+    if (!galleryZoomOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setGalleryZoomOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [galleryZoomOpen]);
+
   if (loading) {
     return (
       <div className="space-y-4 animate-pulse" aria-busy="true">
@@ -165,8 +174,8 @@ export function ProductDetailView({
   if (error || !data) {
     return (
       <div className="border border-red-200 bg-white text-red-800 rounded p-6">
-        <p className="font-bold">Unable to display product details</p>
-        <p className="text-sm mt-1">{error ?? 'Product unavailable.'}</p>
+        <p className="font-bold">{copy.unableDisplayProduct}</p>
+        <p className="text-sm mt-1">{error ?? copy.productUnavailable}</p>
         <button
           type="button"
           onClick={onBack}
@@ -234,14 +243,14 @@ export function ProductDetailView({
     }
     const target = Number(alertPrice);
     if (!Number.isFinite(target) || target <= 0) {
-      setAlertFeedback('Enter a valid target price above zero.');
+      setAlertFeedback(copy.enterValidAlertPrice);
       return;
     }
     try {
       await onCreateAlert(product.id, target, selectedCurrency);
-      setAlertFeedback(`Alert saved for ${formatMoney(target, selectedCurrency, currencies)} or below.`);
+      setAlertFeedback(`${copy.alertSavedFor} ${formatMoney(target, selectedCurrency, currencies)}`);
     } catch (err) {
-      setAlertFeedback(err instanceof Error ? err.message : 'Unable to save alert.');
+      setAlertFeedback(err instanceof Error ? err.message : copy.unableSaveAlert);
     }
   }
 
@@ -271,14 +280,14 @@ export function ProductDetailView({
             {copy.backToResults}
           </button>
           <span aria-hidden="true">/</span>
-          <span>{category?.name ?? 'Catalog'}</span>
+          <span>{category?.name ?? copy.catalogLabel}</span>
           <span aria-hidden="true">/</span>
           <span>{product.brand}</span>
           <span aria-hidden="true">/</span>
           <span className="text-[#0f1111] font-medium truncate max-w-xs sm:max-w-md">{product.name}</span>
         </div>
         <span className="font-mono text-[11px] text-slate-500">
-          Model: {product.modelCode}
+          {copy.modelLabel}: {product.modelCode}
           {product.gtin ? ` · GTIN ${product.gtin}` : ''}
         </span>
       </nav>
@@ -332,7 +341,7 @@ export function ProductDetailView({
             ) : null}
 
             <p className="text-[11px] text-slate-500 text-center">
-              Canonical SKU · {listings.length} {copy.offersLabel}
+              {copy.canonicalSkuLabel} · {listings.length} {copy.offersLabel}
             </p>
           </div>
 
@@ -387,7 +396,7 @@ export function ProductDetailView({
                   <strong className="text-sm text-[#007600]">
                     {analytics.cheapestPrice !== null
                       ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
-                      : 'Unavailable'}
+                      : copy.unavailableLabel}
                   </strong>
                 </div>
                 <div>
@@ -422,7 +431,7 @@ export function ProductDetailView({
                   </div>
                 ))}
                 <div className="grid grid-cols-2 px-3 py-2 bg-white">
-                  <dt className="font-medium text-slate-600">Model</dt>
+                  <dt className="font-medium text-slate-600">{copy.modelLabel}</dt>
                   <dd className="font-mono text-[#0f1111]">{product.modelCode}</dd>
                 </div>
               </dl>
@@ -500,16 +509,16 @@ export function ProductDetailView({
                   <p className="flex items-start gap-1.5 text-slate-700 tabular-nums">
                     <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
                     <span>
-                      ETA: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> ·{' '}
+                      {copy.etaLabel}: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> ·{' '}
                       {formatMoney(activeOfferLanded.shippingFeeDisplay, selectedCurrency, currencies)}
                     </span>
                   </p>
                   <p className="text-[11px] text-slate-600 tabular-nums">
-                    Est. Landed:{' '}
+                    {copy.estLandedLabel}{' '}
                     <strong className="text-[#0f1111]">
                       {formatMoney(activeOfferLanded.totalLandedDisplay, selectedCurrency, currencies)}
                     </strong>{' '}
-                    {activeOfferLanded.isCrossBorder ? '(incl. duty/VAT)' : '(local courier)'}
+                    {activeOfferLanded.isCrossBorder ? copy.inclDutyVat : copy.localCourierLabel}
                   </p>
                 </div>
 
@@ -526,7 +535,7 @@ export function ProductDetailView({
                   {activeOffer.availability === 'in_stock'
                     ? copy.inStock
                     : activeOffer.availability === 'low_stock'
-                      ? `${copy.lowStock} (${activeOffer.stockQuantity ?? 'few'})`
+                      ? `${copy.lowStock} (${activeOffer.stockQuantity ?? copy.fewLeftLabel})`
                       : copy.outOfStock}
                 </p>
 
@@ -569,7 +578,14 @@ export function ProductDetailView({
                   <p>
                     {copy.sellerLabel}: <strong className="text-[#0f1111]">{activeOffer.sellerName}</strong>
                   </p>
-                  <p className="capitalize">Condition: {activeOffer.condition}</p>
+                  <p className="capitalize">
+                    {copy.conditionLabel}:{' '}
+                    {activeOffer.condition === 'new'
+                      ? copy.conditionNew
+                      : activeOffer.condition === 'refurbished'
+                        ? copy.conditionRefurbished
+                        : copy.conditionUsed}
+                  </p>
                 </div>
               </>
             ) : (
@@ -688,11 +704,11 @@ export function ProductDetailView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <th className="py-2.5 px-4">{copy.sellerLabel}</th>
-                <th className="py-2.5 px-4">Type &amp; Delivery</th>
-                <th className="py-2.5 px-4">Availability</th>
-                <th className="py-2.5 px-4 text-right">Original Price</th>
-                <th className="py-2.5 px-4 text-right">Est. Landed ({selectedCurrency})</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
+                <th className="py-2.5 px-4">{copy.typeAndDeliveryCol}</th>
+                <th className="py-2.5 px-4">{copy.availabilityCol}</th>
+                <th className="py-2.5 px-4 text-right">{copy.originalPriceCol}</th>
+                <th className="py-2.5 px-4 text-right">{copy.estLandedLabel} ({selectedCurrency})</th>
+                <th className="py-2.5 px-4 text-right">{copy.actionCol}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
@@ -734,7 +750,9 @@ export function ProductDetailView({
                               : 'bg-amber-50 text-amber-900 border-amber-200'
                           }`}
                         >
-                          {listing.purchaseChannel === 'internal_checkout' ? 'Local Cart' : 'External Partner'}
+                          {listing.purchaseChannel === 'internal_checkout'
+                            ? copy.localCartShort
+                            : copy.externalPartnerShort}
                         </span>
                         {listing.dataProvenance === 'demo_catalog' ? (
                           <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-amber-100 text-amber-900 rounded-sm">
@@ -743,18 +761,25 @@ export function ProductDetailView({
                         ) : null}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {listing.sellerLocation} · {formatProvenance(listing.dataProvenance)} · Verified{' '}
+                        {listing.sellerLocation} · {formatProvenance(listing.dataProvenance)} · {copy.verifiedLabel}{' '}
                         {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-slate-600">
                       <div className="font-medium text-[#0f1111]">
-                        {formatListingTypeLabel(listing.listingType)} · <span className="capitalize">{listing.condition}</span>
+                        {formatListingTypeLabel(listing.listingType)} ·{' '}
+                        <span className="capitalize">
+                          {listing.condition === 'new'
+                            ? copy.conditionNew
+                            : listing.condition === 'refurbished'
+                              ? copy.conditionRefurbished
+                              : copy.conditionUsed}
+                        </span>
                       </div>
                       <div className="text-[11px] text-slate-500">
                         {listing.deliveryDestinations?.length
                           ? `${copy.deliversToPrefix}: ${listing.deliveryDestinations.join(', ')}`
-                          : `ETA ${landed.estimatedDaysLabel}`}
+                          : `${copy.etaLabel} ${landed.estimatedDaysLabel}`}
                       </div>
                     </td>
                     <td className="py-3 px-4">
@@ -790,7 +815,7 @@ export function ProductDetailView({
                         {formatMoney(converted, selectedCurrency, currencies)}
                       </span>
                       <div className="text-[11px] text-slate-500">
-                        Landed: {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
+                        {copy.estLandedLabel} {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
                       </div>
                       {isCheapest ? (
                         <span className="text-[11px] font-semibold text-[#007600] block">{copy.lowestOffer}</span>
@@ -798,7 +823,7 @@ export function ProductDetailView({
                       {isOutlier ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B12704]">
                           <AlertTriangle className="w-3 h-3" />
-                          Above Avg
+                          {copy.aboveAvgLabel}
                         </span>
                       ) : null}
                     </td>
@@ -809,7 +834,7 @@ export function ProductDetailView({
                           onClick={() => setSelectedListingId(listing.id)}
                           className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-white hover:bg-slate-100"
                         >
-                          {isSelected ? 'Selected' : 'Select'}
+                          {isSelected ? copy.selectedLabel : copy.selectLabel}
                         </button>
                         {listing.purchaseChannel === 'internal_checkout' ? (
                           <button
@@ -825,7 +850,7 @@ export function ProductDetailView({
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] disabled:opacity-40 rounded whitespace-nowrap"
                           >
                             <ShoppingCart className="w-3 h-3" />
-                            Add
+                            {copy.addShortBtn}
                           </button>
                         ) : (
                           <a
@@ -840,7 +865,7 @@ export function ProductDetailView({
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0f1111] bg-[#ffa41c] hover:bg-[#fa8900] border border-[#ff8f00] rounded whitespace-nowrap"
                           >
-                            Visit
+                            {copy.visitShortBtn}
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
@@ -865,7 +890,7 @@ export function ProductDetailView({
           <form onSubmit={submitReport} className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row gap-3 items-end">
             <div className="flex-1 w-full">
               <label htmlFor="report-reason" className="block text-xs font-medium text-slate-700 mb-1">
-                Report inaccurate price, counterfeit concern, or unavailable listing
+                {copy.reportListingLabel}
               </label>
               <input
                 id="report-reason"
@@ -874,7 +899,7 @@ export function ProductDetailView({
                 minLength={4}
                 value={reportReason}
                 onChange={(e) => setReportReason(e.target.value)}
-                placeholder="Describe the issue..."
+                placeholder={copy.reportPlaceholder}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded bg-white"
               />
             </div>
@@ -884,13 +909,13 @@ export function ProductDetailView({
                 onClick={() => setReportingListingId(null)}
                 className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
               >
-                Cancel
+                {copy.cancelBtn}
               </button>
               <button
                 type="submit"
                 className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded whitespace-nowrap"
               >
-                Submit Report
+                {copy.submitReportBtn}
               </button>
             </div>
           </form>
@@ -903,11 +928,11 @@ export function ProductDetailView({
           <section className="lg:col-span-6 border border-slate-200 bg-white rounded p-4 sm:p-5 space-y-3">
             <div>
               <h2 className="text-sm font-bold text-[#0f1111]">
-                East African Regional Price Comparison ({data.regionalComparison.destinationCountryName})
+                {copy.regionalComparisonTitle} ({data.regionalComparison.destinationCountryName})
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                {data.regionalComparison.directEquivalentCount} direct matches ·{' '}
-                {data.regionalComparison.nonEquivalentCount} cross-border or non-equivalent offers
+                {data.regionalComparison.directEquivalentCount} {copy.directMatchesLabel} ·{' '}
+                {data.regionalComparison.nonEquivalentCount} {copy.nonEquivalentOffersLabel}
               </p>
             </div>
 
@@ -923,19 +948,19 @@ export function ProductDetailView({
                     <p className="text-sm font-bold text-[#0f1111] tabular-nums mt-1">
                       {bucket.cheapestItemPriceConverted !== null
                         ? formatMoney(bucket.cheapestItemPriceConverted, selectedCurrency, currencies)
-                        : 'No offers'}
+                        : copy.noOffersLabel}
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums">
                       {bucket.cheapestLandedPriceConverted !== null
-                        ? `Landed: ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
-                        : 'Not listed'}
+                        ? `${copy.estLandedLabel} ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
+                        : copy.notListedLabel}
                     </p>
                   </div>
                 ))}
             </div>
 
             <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2 leading-relaxed">
-              <strong>Non-Equivalence Disclosure:</strong> {data.regionalComparison.equivalencePolicyNote}
+              <strong>{copy.nonEquivalenceDisclosureLabel}</strong> {data.regionalComparison.equivalencePolicyNote}
             </p>
           </section>
         ) : null}
@@ -954,6 +979,7 @@ export function ProductDetailView({
       {galleryZoomOpen && galleryImages[activeImageIdx] ? (
         <div
           role="dialog"
+          aria-modal="true"
           aria-label="Enlarged product image preview"
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
           onClick={() => setGalleryZoomOpen(false)}

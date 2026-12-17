@@ -176,10 +176,10 @@ export const ProductCard = memo(function ProductCard({
     (cheapestListing?.deliveryDestinations?.length
       ? `${copy.deliversToPrefix} ${cheapestListing.deliveryDestinations.slice(0, 2).join(', ')}`
       : cheapestListing?.listingType === 'cross_border'
-        ? 'Cross-border courier'
+        ? copy.crossBorderCourier
         : selectedCountry
           ? `${copy.deliversToPrefix} ${selectedCountry}`
-          : 'East Africa delivery');
+          : copy.eastAfricaDelivery);
 
   const isList = layout === 'list';
   const isRail = layout === 'rail';
@@ -271,7 +271,7 @@ export const ProductCard = memo(function ProductCard({
               <span className="text-lg font-bold tracking-tight text-[#0f1111]">
                 {currentConverted !== null
                   ? formatMoney(currentConverted, selectedCurrency, currencies)
-                  : 'Unavailable'}
+                  : copy.unavailableLabel}
               </span>
               {originalConverted !== null && currentConverted !== null && originalConverted > currentConverted ? (
                 <span className="text-xs text-slate-500 line-through">

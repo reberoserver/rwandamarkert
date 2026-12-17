@@ -235,7 +235,7 @@ export function GlobalHeader({
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="header-currency-select" className="block text-[11px] font-semibold text-slate-700">
-                    Currency
+                    {copy.currencyLabel}
                   </label>
                   <select
                     id="header-currency-select"
@@ -282,6 +282,17 @@ export function GlobalHeader({
               placeholder={copy.searchPlaceholder}
               className="flex-1 px-3 text-sm text-[#0f1111] placeholder:text-slate-500 focus:outline-none min-w-0"
             />
+
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => onSearchInputChange('')}
+                aria-label={copy.clearSearchLabel}
+                className="px-2 text-slate-500 hover:text-[#0f1111] flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : null}
 
             <button
               type="submit"
@@ -331,7 +342,7 @@ export function GlobalHeader({
               <span className="flex items-center gap-1 text-xs font-bold text-white whitespace-nowrap">
                 <User className="w-3.5 h-3.5 sm:hidden" />
                 <span className="hidden sm:inline">{copy.accountAndLists}</span>
-                <span className="sm:hidden">{user ? copy.accountAndLists.split(' ')[0] : 'Sign in'}</span>
+                <span className="sm:hidden">{user ? copy.accountAndLists.split(' ')[0] : copy.signInShort}</span>
               </span>
             </button>
 
@@ -735,6 +746,7 @@ export function GlobalHeader({
           />
           <div
             role="dialog"
+            aria-modal="true"
             aria-label="Mobile navigation drawer"
             className="relative w-80 max-w-[85vw] bg-white text-[#0f1111] h-full overflow-y-auto shadow-2xl flex flex-col"
           >
@@ -868,7 +880,7 @@ export function GlobalHeader({
                     }}
                     className="w-full text-left py-2 px-2 rounded hover:bg-slate-100 text-slate-700"
                   >
-                    Admin Console
+                    {copy.adminConsole}
                   </button>
                 </div>
               </div>

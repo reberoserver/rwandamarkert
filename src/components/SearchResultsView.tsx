@@ -16,7 +16,7 @@ import type {
   DeliveryDestination,
 } from '../../shared/types.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
-import { convertAmount, formatMoney, getCountryName } from '../utils/format.ts';
+import { convertAmount, estimateLandedCostClient, formatMoney, getCountryName } from '../utils/format.ts';
 import { getStorefrontCopy, type StorefrontLanguage } from '../utils/i18n.ts';
 import { ProductCard } from './ProductCard.tsx';
 
@@ -134,6 +134,23 @@ export function SearchResultsView({
     [deliveryDestinations, selectedCountry],
   );
 
+  const destCountryMeta = useMemo(
+    () =>
+      selectedCountry
+        ? countries.find((c) => c.code === selectedCountry)
+        : countries.find((c) => c.code === 'RW') ?? countries[0],
+    [countries, selectedCountry],
+  );
+
+  useEffect(() => {
+    if (!mobileFiltersOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMobileFiltersOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileFiltersOpen]);
+
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       if (dealsOnly) {
@@ -153,19 +170,50 @@ export function SearchResultsView({
       }
 
       if (shippingFilter === 'free_verified') {
-        const hasVerifiedFree = activeZones.some((z) => z.baseShippingFee === 0);
+        const hasVerifiedFree =
+          item.listings.length > 0 &&
+          item.listings.some((l) => {
+            const landed = estimateLandedCostClient(
+              l,
+              destCountryMeta,
+              'USD',
+              currencies,
+              deliveryDestinations,
+            );
+            return landed.shippingFeeDisplay === 0;
+          });
         if (!hasVerifiedFree) return false;
       } else if (shippingFilter === 'low_cost') {
-        const hasLowFeeZone = activeZones.some((z) => z.baseShippingFee <= 10);
+        const hasLowFeeZone =
+          item.listings.length > 0 &&
+          item.listings.some((l) => {
+            const landed = estimateLandedCostClient(
+              l,
+              destCountryMeta,
+              'USD',
+              currencies,
+              deliveryDestinations,
+            );
+            return landed.shippingFeeDisplay <= 10;
+          });
         if (!hasLowFeeZone) return false;
       }
 
-      if (maxShippingUsd) {
+      if (maxShippingUsd.trim()) {
         const maxShip = Number(maxShippingUsd);
         if (Number.isFinite(maxShip) && maxShip >= 0) {
-          const affordable = activeZones.some(
-            (z) => convertAmount(z.baseShippingFee, z.currencyCode, 'USD', currencies) <= maxShip,
-          );
+          const affordable =
+            item.listings.length > 0 &&
+            item.listings.some((l) => {
+              const landed = estimateLandedCostClient(
+                l,
+                destCountryMeta,
+                'USD',
+                currencies,
+                deliveryDestinations,
+              );
+              return landed.shippingFeeDisplay <= maxShip;
+            });
           if (!affordable) return false;
         }
       }
@@ -176,7 +224,17 @@ export function SearchResultsView({
 
       return true;
     });
-  }, [items, dealsOnly, deliveryZoneFilter, shippingFilter, maxShippingUsd, ratingFilter, activeZones, currencies]);
+  }, [
+    items,
+    dealsOnly,
+    deliveryZoneFilter,
+    shippingFilter,
+    maxShippingUsd,
+    ratingFilter,
+    destCountryMeta,
+    currencies,
+    deliveryDestinations,
+  ]);
 
   useEffect(() => {
     setPage(1);
@@ -188,10 +246,12 @@ export function SearchResultsView({
     selectedCondition,
     selectedAvailability,
     selectedCountry,
+    localOnly,
     dealsOnly,
     deliveryZoneFilter,
     shippingFilter,
     maxShippingUsd,
+    ratingFilter,
     sortBy,
     minPrice,
     maxPrice,
@@ -253,28 +313,28 @@ export function SearchResultsView({
   if (shippingFilter !== 'all') {
     activeFilterChips.push({
       key: 'ship',
-      label: shippingFilter === 'free_verified' ? copy.verifiedFreeShipping : 'Shipping <= $10 USD',
+      label: shippingFilter === 'free_verified' ? copy.verifiedFreeShipping : copy.shippingLowCostChip,
       onRemove: () => setShippingFilter('all'),
     });
   }
   if (maxShippingUsd) {
     activeFilterChips.push({
       key: 'maxship',
-      label: `Max Shipping <= $${maxShippingUsd}`,
+      label: `${copy.maxShippingChipPrefix}${maxShippingUsd}`,
       onRemove: () => setMaxShippingUsd(''),
     });
   }
   if (minPrice) {
     activeFilterChips.push({
       key: 'minp',
-      label: `Min: ${minPrice} ${selectedCurrency}`,
+      label: `${copy.minLabel}: ${minPrice} ${selectedCurrency}`,
       onRemove: () => onMinPriceChange(''),
     });
   }
   if (maxPrice) {
     activeFilterChips.push({
       key: 'maxp',
-      label: `Max: ${maxPrice} ${selectedCurrency}`,
+      label: `${copy.maxLabel}: ${maxPrice} ${selectedCurrency}`,
       onRemove: () => onMaxPriceChange(''),
     });
   }
@@ -295,21 +355,26 @@ export function SearchResultsView({
   if (selectedCondition) {
     activeFilterChips.push({
       key: 'cond',
-      label: selectedCondition,
+      label:
+        selectedCondition === 'new'
+          ? copy.conditionNew
+          : selectedCondition === 'refurbished'
+            ? copy.conditionRefurbished
+            : copy.conditionUsed,
       onRemove: () => onConditionChange(''),
     });
   }
   if (selectedAvailability) {
     activeFilterChips.push({
       key: 'avail',
-      label: selectedAvailability.replace(/_/g, ' '),
+      label: selectedAvailability === 'in_stock' ? copy.inStock : copy.lowStock,
       onRemove: () => onAvailabilityChange(''),
     });
   }
   if (ratingFilter === '4plus') {
     activeFilterChips.push({
       key: 'rating',
-      label: '4★ & Up',
+      label: copy.fourStarsUp,
       onRemove: () => setRatingFilter('all'),
     });
   }
@@ -410,8 +475,8 @@ export function SearchResultsView({
 
         <div className="space-y-1 pt-1">
           {[
-            { id: 'all', label: 'All shipping options' },
-            { id: 'low_cost', label: 'Courier <= $10 USD' },
+            { id: 'all', label: copy.allShippingOptions },
+            { id: 'low_cost', label: copy.courierLowCost },
             { id: 'free_verified', label: copy.verifiedFreeShipping },
           ].map((opt) => (
             <label key={opt.id} className="flex items-center gap-2 cursor-pointer text-slate-700">
@@ -428,7 +493,7 @@ export function SearchResultsView({
 
         <div className="pt-1">
           <label htmlFor="sb-max-ship" className="block text-[11px] font-medium text-slate-600 mb-1">
-            Max Delivery Fee (USD)
+            {copy.maxDeliveryFeeUsd}
           </label>
           <input
             id="sb-max-ship"
@@ -436,7 +501,7 @@ export function SearchResultsView({
             min={0}
             value={maxShippingUsd}
             onChange={(e) => setMaxShippingUsd(e.target.value)}
-            placeholder="e.g. 15"
+            placeholder={copy.exampleFeePlaceholder}
             className="w-full px-2.5 py-1.5 border border-slate-300 rounded tabular-nums"
           />
         </div>
@@ -444,22 +509,22 @@ export function SearchResultsView({
 
       {/* Price Range */}
       <div className="border-b border-slate-200 pb-3.5 space-y-2">
-        <h3 className="font-bold text-[13px] text-[#0f1111]">Price ({selectedCurrency})</h3>
+        <h3 className="font-bold text-[13px] text-[#0f1111]">{copy.priceHeading} ({selectedCurrency})</h3>
         <div className="grid grid-cols-2 gap-2">
           <input
             type="number"
-            aria-label="Minimum price"
+            aria-label={copy.minLabel}
             value={minPrice}
             onChange={(e) => onMinPriceChange(e.target.value)}
-            placeholder="Min"
+            placeholder={copy.minLabel}
             className="px-2 py-1.5 border border-slate-300 rounded tabular-nums"
           />
           <input
             type="number"
-            aria-label="Maximum price"
+            aria-label={copy.maxLabel}
             value={maxPrice}
             onChange={(e) => onMaxPriceChange(e.target.value)}
-            placeholder="Max"
+            placeholder={copy.maxLabel}
             className="px-2 py-1.5 border border-slate-300 rounded tabular-nums"
           />
         </div>
@@ -534,18 +599,18 @@ export function SearchResultsView({
       <div className="border-b border-slate-200 pb-3.5 space-y-2">
         <h3 className="font-bold text-[13px] text-[#0f1111]">{copy.conditionAvailHeading}</h3>
         <select
-          aria-label="Product condition"
+          aria-label={copy.conditionAvailHeading}
           value={selectedCondition}
           onChange={(e) => onConditionChange(e.target.value)}
           className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs"
         >
           <option value="">{copy.anyCondition}</option>
-          <option value="new">New</option>
-          <option value="refurbished">Refurbished</option>
-          <option value="used">Used</option>
+          <option value="new">{copy.conditionNew}</option>
+          <option value="refurbished">{copy.conditionRefurbished}</option>
+          <option value="used">{copy.conditionUsed}</option>
         </select>
         <select
-          aria-label="Stock availability"
+          aria-label={copy.availabilityCol}
           value={selectedAvailability}
           onChange={(e) => onAvailabilityChange(e.target.value)}
           className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs"
@@ -575,7 +640,7 @@ export function SearchResultsView({
             checked={ratingFilter === '4plus'}
             onChange={() => setRatingFilter('4plus')}
           />
-          <span>4★ &amp; Up</span>
+          <span>{copy.fourStarsUp}</span>
         </label>
         <p className="text-[11px] text-slate-500 leading-relaxed">{copy.reviewsHonestyNote}</p>
       </div>
@@ -630,7 +695,7 @@ export function SearchResultsView({
           <div className="flex items-center border border-slate-300 rounded overflow-hidden">
             <button
               type="button"
-              aria-label="Grid view"
+              aria-label={copy.gridViewLabel}
               onClick={() => setViewMode('grid')}
               className={`p-1.5 ${viewMode === 'grid' ? 'bg-[#232f3e] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}
             >
@@ -638,7 +703,7 @@ export function SearchResultsView({
             </button>
             <button
               type="button"
-              aria-label="List view"
+              aria-label={copy.listViewLabel}
               onClick={() => setViewMode('list')}
               className={`p-1.5 ${viewMode === 'list' ? 'bg-[#232f3e] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}
             >
@@ -677,7 +742,7 @@ export function SearchResultsView({
               key={chip.key}
               type="button"
               onClick={chip.onRemove}
-              aria-label={`Remove filter ${chip.label}`}
+              aria-label={`${copy.removeFilterPrefix} ${chip.label}`}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-300 bg-[#f7f8f8] hover:bg-slate-200 text-[#0f1111] font-medium transition-colors"
             >
               <span>{chip.label}</span>
@@ -827,6 +892,7 @@ export function SearchResultsView({
           />
           <div
             role="dialog"
+            aria-modal="true"
             aria-label="Mobile catalog filters"
             className="relative w-80 max-w-[85vw] bg-white h-full flex flex-col shadow-2xl"
           >
@@ -835,7 +901,7 @@ export function SearchResultsView({
               <button
                 type="button"
                 onClick={() => setMobileFiltersOpen(false)}
-                aria-label="Close filters"
+                aria-label={copy.closeMenu}
                 className="p-1 text-slate-500 hover:text-slate-900"
               >
                 <X className="w-5 h-5" />

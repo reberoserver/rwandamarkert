@@ -38,6 +38,10 @@ export interface StorefrontCopy {
   allProducts: string;
   programsAndIntel: string;
   portalsAndAccount: string;
+  signInShort: string;
+  adminConsole: string;
+  currencyLabel: string;
+  clearSearchLabel: string;
 
   // Homepage Sections & Merchandising
   hero1Eyebrow: string;
@@ -92,6 +96,13 @@ export interface StorefrontCopy {
   viewRegistry: string;
   shopStoreListings: string;
   storeDetails: string;
+  audioLabel: string;
+  solarBackupLabel: string;
+  rwandaCoffeeLabel: string;
+  ganChargersLabel: string;
+  wearablesLabel: string;
+  globalSupplierItemsLabel: string;
+  estLandedLabel: string;
 
   // Product Cards & Source Types
   localSeller: string;
@@ -111,6 +122,9 @@ export interface StorefrontCopy {
   compareOffersBtn: string;
   viewProductBtn: string;
   deliversToPrefix: string;
+  crossBorderCourier: string;
+  eastAfricaDelivery: string;
+  unavailableLabel: string;
 
   // Search & Filters
   filtersBtn: string;
@@ -143,6 +157,22 @@ export interface StorefrontCopy {
   noResultsSubtitle: string;
   previousPage: string;
   nextPage: string;
+  allShippingOptions: string;
+  courierLowCost: string;
+  shippingLowCostChip: string;
+  maxDeliveryFeeUsd: string;
+  maxShippingChipPrefix: string;
+  exampleFeePlaceholder: string;
+  priceHeading: string;
+  minLabel: string;
+  maxLabel: string;
+  fourStarsUp: string;
+  conditionNew: string;
+  conditionRefurbished: string;
+  conditionUsed: string;
+  gridViewLabel: string;
+  listViewLabel: string;
+  removeFilterPrefix: string;
 
   // Product Details
   backToResults: string;
@@ -164,6 +194,41 @@ export interface StorefrontCopy {
   priceDropAlertLabel: string;
   alertBtn: string;
   otherSellersTitle: string;
+  unableDisplayProduct: string;
+  productUnavailable: string;
+  enterValidAlertPrice: string;
+  alertSavedFor: string;
+  unableSaveAlert: string;
+  catalogLabel: string;
+  modelLabel: string;
+  canonicalSkuLabel: string;
+  etaLabel: string;
+  inclDutyVat: string;
+  localCourierLabel: string;
+  fewLeftLabel: string;
+  conditionLabel: string;
+  typeAndDeliveryCol: string;
+  availabilityCol: string;
+  originalPriceCol: string;
+  actionCol: string;
+  localCartShort: string;
+  externalPartnerShort: string;
+  verifiedLabel: string;
+  aboveAvgLabel: string;
+  selectedLabel: string;
+  selectLabel: string;
+  addShortBtn: string;
+  visitShortBtn: string;
+  reportListingLabel: string;
+  reportPlaceholder: string;
+  cancelBtn: string;
+  submitReportBtn: string;
+  regionalComparisonTitle: string;
+  directMatchesLabel: string;
+  nonEquivalentOffersLabel: string;
+  noOffersLabel: string;
+  notListedLabel: string;
+  nonEquivalenceDisclosureLabel: string;
 
   // Footer
   backToTop: string;
@@ -172,6 +237,7 @@ export interface StorefrontCopy {
   footerSellTitle: string;
   footerSettingsTitle: string;
   footerDisclaimer: string;
+  footerTagline: string;
 }
 
 const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
@@ -212,6 +278,10 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     allProducts: 'All Products',
     programsAndIntel: 'Programs & Intelligence',
     portalsAndAccount: 'Portals & Account',
+    signInShort: 'Sign in',
+    adminConsole: 'Admin Console',
+    currencyLabel: 'Currency',
+    clearSearchLabel: 'Clear search',
 
     hero1Eyebrow: 'Retail Marketplace',
     hero1Title: 'Compare Verified Local & Regional Prices in One Search',
@@ -265,6 +335,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     viewRegistry: 'View Store & Source Registry',
     shopStoreListings: 'Shop store listings',
     storeDetails: 'Store details',
+    audioLabel: 'Audio',
+    solarBackupLabel: 'Solar Backup',
+    rwandaCoffeeLabel: 'Rwanda Coffee',
+    ganChargersLabel: 'GaN Chargers',
+    wearablesLabel: 'Wearables',
+    globalSupplierItemsLabel: 'global supplier items',
+    estLandedLabel: 'Est. Landed:',
 
     localSeller: 'Local Seller',
     regionalSeller: 'Regional Seller',
@@ -283,6 +360,9 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     compareOffersBtn: 'Compare Offers',
     viewProductBtn: 'View Product',
     deliversToPrefix: 'Delivers to',
+    crossBorderCourier: 'Cross-border courier',
+    eastAfricaDelivery: 'East Africa delivery',
+    unavailableLabel: 'Unavailable',
 
     filtersBtn: 'Filters',
     resultsLabel: 'results',
@@ -314,6 +394,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noResultsSubtitle: 'Rwanda MarketHub strictly indexes real merchant and authorized feed records—no placeholder items are invented for empty categories.',
     previousPage: 'Previous',
     nextPage: 'Next',
+    allShippingOptions: 'All shipping options',
+    courierLowCost: 'Courier <= $10 USD',
+    shippingLowCostChip: 'Shipping <= $10 USD',
+    maxDeliveryFeeUsd: 'Max Delivery Fee (USD)',
+    maxShippingChipPrefix: 'Max Shipping <= $',
+    exampleFeePlaceholder: 'e.g. 15',
+    priceHeading: 'Price',
+    minLabel: 'Min',
+    maxLabel: 'Max',
+    fourStarsUp: '4★ & Up',
+    conditionNew: 'New',
+    conditionRefurbished: 'Refurbished',
+    conditionUsed: 'Used',
+    gridViewLabel: 'Grid view',
+    listViewLabel: 'List view',
+    removeFilterPrefix: 'Remove filter',
 
     backToResults: 'Back to results',
     aboutThisItem: 'About this item',
@@ -334,6 +430,41 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     priceDropAlertLabel: 'Price Drop Alert',
     alertBtn: 'Alert',
     otherSellersTitle: 'Other Sellers Offering This Product',
+    unableDisplayProduct: 'Unable to display product details',
+    productUnavailable: 'Product unavailable.',
+    enterValidAlertPrice: 'Enter a valid target price above zero.',
+    alertSavedFor: 'Alert saved for',
+    unableSaveAlert: 'Unable to save alert.',
+    catalogLabel: 'Catalog',
+    modelLabel: 'Model',
+    canonicalSkuLabel: 'Canonical SKU',
+    etaLabel: 'ETA',
+    inclDutyVat: '(incl. duty/VAT)',
+    localCourierLabel: '(local courier)',
+    fewLeftLabel: 'few',
+    conditionLabel: 'Condition',
+    typeAndDeliveryCol: 'Type & Delivery',
+    availabilityCol: 'Availability',
+    originalPriceCol: 'Original Price',
+    actionCol: 'Action',
+    localCartShort: 'Local Cart',
+    externalPartnerShort: 'External Partner',
+    verifiedLabel: 'Verified',
+    aboveAvgLabel: 'Above Avg',
+    selectedLabel: 'Selected',
+    selectLabel: 'Select',
+    addShortBtn: 'Add',
+    visitShortBtn: 'Visit',
+    reportListingLabel: 'Report inaccurate price, counterfeit concern, or unavailable listing',
+    reportPlaceholder: 'Describe the issue...',
+    cancelBtn: 'Cancel',
+    submitReportBtn: 'Submit Report',
+    regionalComparisonTitle: 'East African Regional Price Comparison',
+    directMatchesLabel: 'direct matches',
+    nonEquivalentOffersLabel: 'cross-border or non-equivalent offers',
+    noOffersLabel: 'No offers',
+    notListedLabel: 'Not listed',
+    nonEquivalenceDisclosureLabel: 'Non-Equivalence Disclosure:',
 
     backToTop: 'Back to top',
     footerShopTitle: 'Shop Rwanda MarketHub',
@@ -341,6 +472,7 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     footerSellTitle: 'Sell & Partner',
     footerSettingsTitle: 'Active Market Settings',
     footerDisclaimer: 'Prices, discounts, stock availability, and ratings are calculated strictly from genuine indexed merchant and supplier records.',
+    footerTagline: 'Rwanda MarketHub — East African Multi-Country Commerce & Retail Intelligence',
   },
   fr: {
     deliverTo: 'Livrer à',
@@ -379,6 +511,10 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     allProducts: 'Tous les produits',
     programsAndIntel: 'Programmes & Veille',
     portalsAndAccount: 'Portails & Compte',
+    signInShort: 'Connexion',
+    adminConsole: 'Console Admin',
+    currencyLabel: 'Devise',
+    clearSearchLabel: 'Effacer la recherche',
 
     hero1Eyebrow: 'Place de marché régionale',
     hero1Title: 'Comparez les prix locaux et régionaux vérifiés en une recherche',
@@ -432,6 +568,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     viewRegistry: 'Registre des boutiques & sources',
     shopStoreListings: 'Voir les offres de la boutique',
     storeDetails: 'Détails boutique',
+    audioLabel: 'Audio',
+    solarBackupLabel: 'Solaire & Secours',
+    rwandaCoffeeLabel: 'Café du Rwanda',
+    ganChargersLabel: 'Chargeurs GaN',
+    wearablesLabel: 'Montres connectées',
+    globalSupplierItemsLabel: 'articles fournisseurs mondiaux',
+    estLandedLabel: 'Coût livré est. :',
 
     localSeller: 'Vendeur local',
     regionalSeller: 'Vendeur régional',
@@ -450,6 +593,9 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     compareOffersBtn: 'Comparer les offres',
     viewProductBtn: 'Voir le produit',
     deliversToPrefix: 'Livré à',
+    crossBorderCourier: 'Coursier transfrontalier',
+    eastAfricaDelivery: 'Livraison Afrique de l’Est',
+    unavailableLabel: 'Indisponible',
 
     filtersBtn: 'Filtres',
     resultsLabel: 'résultats',
@@ -481,6 +627,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noResultsSubtitle: 'Rwanda MarketHub n’indexe que des offres réelles de marchands et flux autorisés.',
     previousPage: 'Précédent',
     nextPage: 'Suivant',
+    allShippingOptions: 'Toutes les livraisons',
+    courierLowCost: 'Coursier <= 10 $ USD',
+    shippingLowCostChip: 'Livraison <= 10 $ USD',
+    maxDeliveryFeeUsd: 'Frais max de livraison (USD)',
+    maxShippingChipPrefix: 'Livraison max <= $',
+    exampleFeePlaceholder: 'ex. 15',
+    priceHeading: 'Prix',
+    minLabel: 'Min',
+    maxLabel: 'Max',
+    fourStarsUp: '4★ et plus',
+    conditionNew: 'Neuf',
+    conditionRefurbished: 'Reconditionné',
+    conditionUsed: 'Occasion',
+    gridViewLabel: 'Vue grille',
+    listViewLabel: 'Vue liste',
+    removeFilterPrefix: 'Retirer le filtre',
 
     backToResults: 'Retour aux résultats',
     aboutThisItem: 'À propos de cet article',
@@ -501,6 +663,41 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     priceDropAlertLabel: 'Alerte baisse de prix',
     alertBtn: 'Alerte',
     otherSellersTitle: 'Autres vendeurs proposant cet article',
+    unableDisplayProduct: 'Impossible d’afficher les détails du produit',
+    productUnavailable: 'Produit indisponible.',
+    enterValidAlertPrice: 'Veuillez saisir un prix cible supérieur à zéro.',
+    alertSavedFor: 'Alerte enregistrée pour',
+    unableSaveAlert: 'Impossible d’enregistrer l’alerte.',
+    catalogLabel: 'Catalogue',
+    modelLabel: 'Modèle',
+    canonicalSkuLabel: 'Référence SKU',
+    etaLabel: 'Délai est.',
+    inclDutyVat: '(droits & TVA incl.)',
+    localCourierLabel: '(coursier local)',
+    fewLeftLabel: 'quelques-uns',
+    conditionLabel: 'État',
+    typeAndDeliveryCol: 'Type & Livraison',
+    availabilityCol: 'Disponibilité',
+    originalPriceCol: 'Prix d’origine',
+    actionCol: 'Action',
+    localCartShort: 'Panier local',
+    externalPartnerShort: 'Partenaire externe',
+    verifiedLabel: 'Vérifié',
+    aboveAvgLabel: 'Au-dessus moy.',
+    selectedLabel: 'Sélectionné',
+    selectLabel: 'Sélectionner',
+    addShortBtn: 'Ajouter',
+    visitShortBtn: 'Visiter',
+    reportListingLabel: 'Signaler un prix inexact, une contrefaçon ou une annonce indisponible',
+    reportPlaceholder: 'Décrivez le problème...',
+    cancelBtn: 'Annuler',
+    submitReportBtn: 'Envoyer le signalement',
+    regionalComparisonTitle: 'Comparaison des prix en Afrique de l’Est',
+    directMatchesLabel: 'correspondances directes',
+    nonEquivalentOffersLabel: 'offres transfrontalières ou non équivalentes',
+    noOffersLabel: 'Aucune offre',
+    notListedLabel: 'Non répertorié',
+    nonEquivalenceDisclosureLabel: 'Note sur l’équivalence :',
 
     backToTop: 'Haut de page',
     footerShopTitle: 'Acheter sur MarketHub',
@@ -508,6 +705,7 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     footerSellTitle: 'Vendre & Partenaires',
     footerSettingsTitle: 'Paramètres du marché',
     footerDisclaimer: 'Les prix, remises, stocks et notes sont calculés uniquement à partir d’enregistrements réels vérifiés.',
+    footerTagline: 'Rwanda MarketHub — Commerce multi-pays et veille retail en Afrique de l’Est',
   },
   rw: {
     deliverTo: 'Kugeza i',
@@ -546,6 +744,10 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     allProducts: 'Ibicuruzwa byose',
     programsAndIntel: 'Gahunda & Amakuru y’Isoko',
     portalsAndAccount: 'Konti & Imiryango',
+    signInShort: 'Injira',
+    adminConsole: 'Ubuyobozi',
+    currencyLabel: 'Ifaranga',
+    clearSearchLabel: 'Siba ibyanditswe',
 
     hero1Eyebrow: 'Isoko ry’Ubucuruzi',
     hero1Title: 'Gereranya Ibiciro by’Abacuruzi Bizewe mu Ishakisha Rimwe',
@@ -599,6 +801,13 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     viewRegistry: 'Reba Urutonde rw’Amaduka',
     shopStoreListings: 'Reba ibicuruzwa by’iduka',
     storeDetails: 'Amakuru y’iduka',
+    audioLabel: 'Amajwi',
+    solarBackupLabel: 'Ingufu z’Izuba',
+    rwandaCoffeeLabel: 'Ikawa y’u Rwanda',
+    ganChargersLabel: 'Sharijeri za GaN',
+    wearablesLabel: 'Ibikoresho byambarwa',
+    globalSupplierItemsLabel: 'ibicuruzwa byo mu mahanga',
+    estLandedLabel: 'Ikiguzi cyose:',
 
     localSeller: 'Umucuruzi w’Imbere',
     regionalSeller: 'Umucuruzi wo mu Karere',
@@ -617,6 +826,9 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     compareOffersBtn: 'Gereranya Ibiciro',
     viewProductBtn: 'Reba Igicuruzwa',
     deliversToPrefix: 'Kigezwa i',
+    crossBorderCourier: 'Ubwikorezi bwambukiranya imipaka',
+    eastAfricaDelivery: 'Kugeza muri Afurika y’Iburasirazuba',
+    unavailableLabel: 'Ntibiboneka',
 
     filtersBtn: 'Muyunguruzi',
     resultsLabel: 'byabonetse',
@@ -648,6 +860,22 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     noResultsSubtitle: 'Rwanda MarketHub yerekana ibicuruzwa nyabyo gusa by’abacuruzi bemewe.',
     previousPage: 'Ibibanziriza',
     nextPage: 'Ibikurikira',
+    allShippingOptions: 'Uburyo bwose bwo kugeza',
+    courierLowCost: 'Kugeza <= $10 USD',
+    shippingLowCostChip: 'Kugeza <= $10 USD',
+    maxDeliveryFeeUsd: 'Ikiguzi ntarengwa cyo kugeza (USD)',
+    maxShippingChipPrefix: 'Kugeza <= $',
+    exampleFeePlaceholder: 'urugero: 15',
+    priceHeading: 'Igiciro',
+    minLabel: 'Gito',
+    maxLabel: 'Kinini',
+    fourStarsUp: '4★ kuzamura',
+    conditionNew: 'Gishya',
+    conditionRefurbished: 'Cyavuguruwe',
+    conditionUsed: 'Cyakoreshejwe',
+    gridViewLabel: 'Imigaragarire y’utubuto',
+    listViewLabel: 'Imigaragarire y’urutonde',
+    removeFilterPrefix: 'Kuraho muyunguruzi',
 
     backToResults: 'Subira ku byabonetse',
     aboutThisItem: 'Ibijyanye n’iki gicuruzwa',
@@ -668,6 +896,41 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     priceDropAlertLabel: 'Menyeshwa Igiciro Kigabanutse',
     alertBtn: 'Menyesha',
     otherSellersTitle: 'Abandi Bacuruzi Bagurisha Iki Gicuruzwa',
+    unableDisplayProduct: 'Ntibishoboye kwerekana amakuru y’igicuruzwa',
+    productUnavailable: 'Igicuruzwa ntigihari.',
+    enterValidAlertPrice: 'Shyiramo igiciro kirenze zeru.',
+    alertSavedFor: 'Imenyesha ryabitswe kuri',
+    unableSaveAlert: 'Ntibishoboye kubika imenyesha.',
+    catalogLabel: 'Urutonde',
+    modelLabel: 'Ubwoko',
+    canonicalSkuLabel: 'Nomero ya SKU',
+    etaLabel: 'Igihe kigera',
+    inclDutyVat: '(harimo imisoro na TVA)',
+    localCourierLabel: '(ubwikorezi bw’imbere)',
+    fewLeftLabel: 'bike',
+    conditionLabel: 'Imiterere',
+    typeAndDeliveryCol: 'Ubwoko & Kugeza',
+    availabilityCol: 'Ububiko',
+    originalPriceCol: 'Igiciro cy’Umwimerere',
+    actionCol: 'Igikorwa',
+    localCartShort: 'Agasanduku k’imbere',
+    externalPartnerShort: 'Umufatanyabikorwa wo hanze',
+    verifiedLabel: 'Cyemejwe',
+    aboveAvgLabel: 'Hejuru y’impuzandengo',
+    selectedLabel: 'Cyatoranyijwe',
+    selectLabel: 'Hitamo',
+    addShortBtn: 'Ongeramo',
+    visitShortBtn: 'Sura',
+    reportListingLabel: 'Menyesha igiciro kitari cyo, igicuruzwa cy’igihimbano cyangwa kitakiboneka',
+    reportPlaceholder: 'Sobanura ikibazo...',
+    cancelBtn: 'Hagarika',
+    submitReportBtn: 'Ohereza Raporo',
+    regionalComparisonTitle: 'Ikigereranyo cy’Ibiciro muri Afurika y’Iburasirazuba',
+    directMatchesLabel: 'bihuye neza',
+    nonEquivalentOffersLabel: 'byambukiranya imipaka cyangwa bitangana',
+    noOffersLabel: 'Nta mahitamo',
+    notListedLabel: 'Ntibiriho',
+    nonEquivalenceDisclosureLabel: 'Icyitonderwa ku kigereranyo:',
 
     backToTop: 'Subira hejuru',
     footerShopTitle: 'Haha kuri Rwanda MarketHub',
@@ -675,6 +938,7 @@ const COPY: Record<StorefrontLanguage, StorefrontCopy> = {
     footerSellTitle: 'Curuza & Ubufatanye',
     footerSettingsTitle: 'Igenamiterere ry’Isoko',
     footerDisclaimer: 'Ibiciro, igabanuka, ububiko n’amanota bibarwa gusa hashingiwe ku makuru nyayo yemewe y’abacuruzi.',
+    footerTagline: 'Rwanda MarketHub — Ubucuruzi bw’ibihugu byinshi n’amakuru y’isoko muri Afurika y’Iburasirazuba',
   },
 };
 
