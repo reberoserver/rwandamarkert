@@ -3,8 +3,10 @@ import { Upload, Plus, Store as StoreIcon, CheckCircle2 } from 'lucide-react';
 import type {
   Category,
   CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  ListingType,
   OrderRecord,
   ProductCondition,
   ProductListing,
@@ -13,7 +15,7 @@ import type {
   SubscriptionPlan,
   Vendor,
 } from '../../shared/types.ts';
-import { formatMoney } from '../utils/format.ts';
+import { formatListingTypeLabel, formatMoney } from '../utils/format.ts';
 
 interface VendorDashboardProps {
   user: PublicUser | null;
@@ -22,6 +24,7 @@ interface VendorDashboardProps {
   vendorListings: ProductListing[];
   vendorOrders: OrderRecord[];
   categories: Category[];
+  countries: CountryRegion[];
   currencies: CurrencyInfo[];
   subscriptionPlans: SubscriptionPlan[];
   authToken: string | null;
@@ -32,9 +35,9 @@ interface VendorDashboardProps {
 type VendorTab = 'overview' | 'store' | 'products' | 'csv' | 'orders' | 'plans';
 
 const SAMPLE_CSV = [
-  'title,brand,category,price,currency,condition,stock,url,description',
-  '"Infinix Note 40 Pro 256GB",Infinix,smartphones,385000,RWF,new,18,https://kigaliheightstech.rw/infinix-note-40-pro,"AMOLED 120Hz display 256GB storage dual SIM"',
-  '"HP EliteBook 840 G10 i7 16GB 512GB",HP,laptops,1290000,RWF,new,6,https://kigaliheightstech.rw/hp-840-g10,"14-inch business ultrabook Intel Core i7 16GB RAM 512GB SSD"',
+  'title,brand,category,price,currency,condition,stock,url,description,listing_type,available_countries,delivery_destinations',
+  '"Infinix Note 40 Pro 256GB",Infinix,smartphones,385000,RWF,new,18,https://kigaliheightstech.rw/infinix-note-40-pro,"AMOLED 120Hz display 256GB storage dual SIM",local_stock,"RW|BI","Kigali City|Bujumbura"',
+  '"HP EliteBook 840 G10 i7 16GB 512GB",HP,laptops,1290000,RWF,new,6,https://kigaliheightstech.rw/hp-840-g10,"14-inch business ultrabook Intel Core i7 16GB RAM 512GB SSD",cross_border,"RW|KE|UG|BI|CD","Kigali City|Nairobi|Kampala|Goma"',
 ].join('\n');
 
 export function VendorDashboard({
@@ -44,6 +47,7 @@ export function VendorDashboard({
   vendorListings,
   vendorOrders,
   categories,
+  countries,
   currencies,
   subscriptionPlans,
   authToken,
@@ -54,6 +58,18 @@ export function VendorDashboard({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const enabledCountries =
+    countries.filter((c) => c.isEnabled).length > 0
+      ? countries.filter((c) => c.isEnabled)
+      : ([
+          { code: 'RW', name: 'Rwanda', defaultCurrency: 'RWF' },
+          { code: 'KE', name: 'Kenya', defaultCurrency: 'KES' },
+          { code: 'UG', name: 'Uganda', defaultCurrency: 'UGX' },
+          { code: 'TZ', name: 'Tanzania', defaultCurrency: 'TZS' },
+          { code: 'BI', name: 'Burundi', defaultCurrency: 'BIF' },
+          { code: 'CD', name: 'Democratic Republic of Congo', defaultCurrency: 'CDF' },
+        ] as Pick<CountryRegion, 'code' | 'name' | 'defaultCurrency'>[]);
+
   // Store registration state
   const [businessName, setBusinessName] = useState(vendor?.businessName ?? '');
   const [storeName, setStoreName] = useState(store?.name ?? '');
@@ -61,6 +77,15 @@ export function VendorDashboard({
   const [contactPhone, setContactPhone] = useState(vendor?.contactPhone ?? '+250 788 000 000');
   const [city, setCity] = useState(vendor?.city ?? 'Kigali');
   const [countryCode, setCountryCode] = useState<CountryCode>(vendor?.countryCode ?? 'RW');
+  const [supportedCountries, setSupportedCountries] = useState<CountryCode[]>(
+    vendor?.supportedCountries?.length ? vendor.supportedCountries : [vendor?.countryCode ?? 'RW'],
+  );
+  const [crossBorderEnabled, setCrossBorderEnabled] = useState<boolean>(
+    vendor?.crossBorderEnabled ?? false,
+  );
+  const [storeDestinationsText, setStoreDestinationsText] = useState(
+    store?.deliveryDestinations?.join(', ') ?? 'Kigali City, Huye, Musanze',
+  );
   const [websiteUrl, setWebsiteUrl] = useState(store?.websiteUrl ?? 'https://kigaliheightstech.rw');
   const [storeDesc, setStoreDesc] = useState(store?.description ?? '');
 
@@ -72,6 +97,13 @@ export function VendorDashboard({
   const [prodCurrency, setProdCurrency] = useState<CurrencyCode>('RWF');
   const [prodCondition, setProdCondition] = useState<ProductCondition>('new');
   const [prodStock, setProdStock] = useState('10');
+  const [prodListingType, setProdListingType] = useState<ListingType>('local_stock');
+  const [prodCountries, setProdCountries] = useState<CountryCode[]>(
+    vendor?.supportedCountries?.length ? vendor.supportedCountries : [vendor?.countryCode ?? 'RW'],
+  );
+  const [prodDestinationsText, setProdDestinationsText] = useState(
+    store?.deliveryDestinations?.join(', ') ?? 'Kigali City',
+  );
   const [prodUrl, setProdUrl] = useState(store?.websiteUrl ?? 'https://kigaliheightstech.rw');
   const [prodDesc, setProdDesc] = useState('');
 
@@ -96,11 +128,23 @@ export function VendorDashboard({
     );
   }
 
+  function toggleCountryInList(list: CountryCode[], target: CountryCode): CountryCode[] {
+    if (list.includes(target)) {
+      const next = list.filter((c) => c !== target);
+      return next.length > 0 ? next : [target];
+    }
+    return [...list, target];
+  }
+
   async function saveStoreProfile(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setFeedback(null);
     try {
+      const deliveryDestinations = storeDestinationsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const resp = await fetch('/api/vendor/store', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
@@ -111,6 +155,9 @@ export function VendorDashboard({
           contactPhone,
           city,
           countryCode,
+          supportedCountries: Array.from(new Set([countryCode, ...supportedCountries])),
+          crossBorderEnabled,
+          deliveryDestinations,
           websiteUrl,
           description: storeDesc,
         }),
@@ -129,6 +176,10 @@ export function VendorDashboard({
     setError(null);
     setFeedback(null);
     try {
+      const deliveryDestinations = prodDestinationsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const resp = await fetch('/api/vendor/products', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
@@ -142,6 +193,9 @@ export function VendorDashboard({
           stockQuantity: Number(prodStock),
           productUrl: prodUrl,
           description: prodDesc,
+          listingType: prodListingType,
+          availableCountries: prodCountries,
+          deliveryDestinations,
         }),
       });
       const json = await resp.json();
@@ -327,13 +381,58 @@ export function VendorDashboard({
                 <input id="v-city" value={city} onChange={(e) => setCity(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               </div>
               <div>
-                <label htmlFor="v-country" className="block text-xs font-medium text-slate-700 mb-1">Country</label>
+                <label htmlFor="v-country" className="block text-xs font-medium text-slate-700 mb-1">Seller Home Country</label>
                 <select id="v-country" value={countryCode} onChange={(e) => setCountryCode(e.target.value as CountryCode)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-                  <option value="RW">Rwanda (RW)</option>
-                  <option value="UG">Uganda (UG)</option>
-                  <option value="KE">Kenya (KE)</option>
-                  <option value="TZ">Tanzania (TZ)</option>
+                  {enabledCountries.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
                 </select>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="block text-xs font-medium text-slate-700 mb-1.5">Countries Where Store Ships / Operates</span>
+                <div className="flex flex-wrap gap-2">
+                  {enabledCountries.map((c) => {
+                    const active = supportedCountries.includes(c.code);
+                    return (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => setSupportedCountries((prev) => toggleCountryInList(prev, c.code))}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                          active
+                            ? 'bg-emerald-50 border-emerald-700 text-emerald-800'
+                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {c.name} ({c.code})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 border border-slate-200 rounded-lg px-3.5 py-2.5 bg-slate-50">
+                <label htmlFor="v-cross-border" className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    id="v-cross-border"
+                    type="checkbox"
+                    checked={crossBorderEnabled}
+                    onChange={(e) => setCrossBorderEnabled(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-700"
+                  />
+                  Enable cross-border regional shipping outside {countryCode}
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="v-dest" className="block text-xs font-medium text-slate-700 mb-1">Delivery Destinations (comma-separated cities/zones)</label>
+                <input
+                  id="v-dest"
+                  value={storeDestinationsText}
+                  onChange={(e) => setStoreDestinationsText(e.target.value)}
+                  placeholder="Kigali City, Musanze, Bujumbura, Kampala"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
               </div>
               <div className="sm:col-span-2">
                 <label htmlFor="v-url" className="block text-xs font-medium text-slate-700 mb-1">Store Website URL</label>
@@ -392,8 +491,42 @@ export function VendorDashboard({
                   <input id="p-stock" type="number" min={0} required value={prodStock} onChange={(e) => setProdStock(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums" />
                 </div>
                 <div>
+                  <label htmlFor="p-ltype" className="block text-xs font-medium text-slate-700 mb-1">Listing Type</label>
+                  <select id="p-ltype" value={prodListingType} onChange={(e) => setProdListingType(e.target.value as ListingType)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                    <option value="local_stock">Local Stock</option>
+                    <option value="cross_border">Cross-Border Regional</option>
+                    <option value="international_import">International Import</option>
+                  </select>
+                </div>
+                <div>
                   <label htmlFor="p-url" className="block text-xs font-medium text-slate-700 mb-1">Product URL</label>
                   <input id="p-url" type="url" required value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="p-dest" className="block text-xs font-medium text-slate-700 mb-1">Delivery Destinations</label>
+                  <input id="p-dest" value={prodDestinationsText} onChange={(e) => setProdDestinationsText(e.target.value)} placeholder="Kigali City, Bujumbura, Goma" className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="sm:col-span-3">
+                  <span className="block text-xs font-medium text-slate-700 mb-1.5">Available Countries</span>
+                  <div className="flex flex-wrap gap-2">
+                    {enabledCountries.map((c) => {
+                      const active = prodCountries.includes(c.code);
+                      return (
+                        <button
+                          key={c.code}
+                          type="button"
+                          onClick={() => setProdCountries((prev) => toggleCountryInList(prev, c.code))}
+                          className={`px-3 py-1 text-xs font-medium rounded-lg border transition-colors ${
+                            active
+                              ? 'bg-emerald-50 border-emerald-700 text-emerald-800'
+                              : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {c.name} ({c.code})
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="sm:col-span-3">
                   <label htmlFor="p-desc" className="block text-xs font-medium text-slate-700 mb-1">Description</label>
@@ -413,7 +546,7 @@ export function VendorDashboard({
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500">
-                      <th className="py-2.5 px-4">Listing Title</th>
+                      <th className="py-2.5 px-4">Listing Title & Reach</th>
                       <th className="py-2.5 px-4">Availability</th>
                       <th className="py-2.5 px-4 text-right">Current Price</th>
                       <th className="py-2.5 px-4 text-right">Quick Update</th>
@@ -439,7 +572,7 @@ export function VendorDashboard({
           <form onSubmit={runCsvImport} className="border border-slate-200 bg-white rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-slate-900">Bulk CSV Product Import</h2>
             <p className="text-xs text-slate-600">
-              Required headers: <code className="font-mono">title,brand,category,price,currency,condition,stock,url,description</code>. Equivalent listings are matched automatically to canonical products.
+              Required headers: <code className="font-mono">title,brand,category,price,currency,condition,stock,url,description</code>. Optional multi-country headers: <code className="font-mono">listing_type,available_countries,delivery_destinations</code>. Supported currencies include <code className="font-mono">RWF,KES,UGX,TZS,BIF,CDF,USD</code>.
             </p>
             <textarea
               rows={7}
@@ -521,7 +654,13 @@ function VendorInventoryRow({
 
   return (
     <tr>
-      <td className="py-3 px-4 font-medium text-slate-900">{listing.rawTitle}</td>
+      <td className="py-3 px-4 font-medium text-slate-900">
+        <div>{listing.rawTitle}</div>
+        <div className="text-xs font-normal text-slate-500">
+          {formatListingTypeLabel(listing.listingType)} · Ships to:{' '}
+          {(listing.availableCountries?.length ? listing.availableCountries : [listing.countryCode]).join(', ')}
+        </div>
+      </td>
       <td className="py-3 px-4 text-xs text-slate-600 capitalize">{listing.availability.replace(/_/g, ' ')}</td>
       <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
         {formatMoney(listing.currentPrice, listing.currencyCode, currencies)}

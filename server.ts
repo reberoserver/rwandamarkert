@@ -7,6 +7,7 @@ import type {
   ConnectorExtractionConfig,
   CountryCode,
   CurrencyCode,
+  ListingType,
   MarketplaceConnector,
   ProductCondition,
   UserRole,
@@ -14,6 +15,7 @@ import type {
 import {
   areDemoAccountsEnabled,
   assertProductionSecurityConfig,
+  hasCountryPermission,
   hashPassword,
   loginGuard,
   requireAuth,
@@ -23,7 +25,7 @@ import {
   verifyPassword,
   type AuthedRequest,
 } from './server/auth.ts';
-import { resolveAndValidateExternalUrl, validateSafeExternalUrl } from './server/domain.ts';
+import { resolveAndValidateExternalUrl } from './server/domain.ts';
 import { evaluateProductMatch, generateMarketIntelligenceBrief } from './server/ai.ts';
 import {
   getDemoRwandaPartnerFeed,
@@ -31,7 +33,43 @@ import {
   testConnector,
   validateConnectorAuthEnvName,
 } from './server/scanner.ts';
-import { getRepository } from './server/storage.ts';
+import { fetchExchangeRatesFromProvider, isFxStale } from './server/services/fx.ts';
+import { getRepository, type MarketHubRepository } from './server/storage.ts';
+
+const VALID_LISTING_TYPES: ListingType[] = [
+  'local_stock',
+  'cross_border',
+  'international_import',
+  'authorized_feed',
+];
+
+async function syncFxIfStale(repo: MarketHubRepository): Promise<void> {
+  try {
+    const state = await repo.getFxState();
+    const { fxProviderConfig, currencies } = state;
+    if (!fxProviderConfig.isEnabled || !fxProviderConfig.endpointUrl) return;
+    if (!isFxStale(fxProviderConfig.lastSyncAt, fxProviderConfig.refreshIntervalMinutes)) return;
+
+    const result = await fetchExchangeRatesFromProvider(fxProviderConfig, currencies);
+    await repo.applySyncedFxRates('system:fx-scheduler', {
+      currencies: result.updatedCurrencies,
+      historyEntries: result.historyEntries,
+      status: 'healthy',
+      error: null,
+      syncedAt: result.syncedAt,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'FX provider sync unavailable.';
+    try {
+      await repo.applySyncedFxRates('system:fx-scheduler', {
+        status: 'stale',
+        error: msg,
+      });
+    } catch {
+      // Ignore secondary persistence failure on startup
+    }
+  }
+}
 
 function sanitizeErrorMessage(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
@@ -221,11 +259,12 @@ async function startServer() {
       const q = String(req.query.q ?? '').trim();
       const categorySlug = String(req.query.category ?? '').trim();
       const brand = String(req.query.brand ?? '').trim();
-      const country = String(req.query.country ?? '').trim() as CountryCode | '';
+      const country = String(req.query.country ?? '').trim().toUpperCase() as CountryCode | '';
+      const localOnly = String(req.query.localOnly ?? '') === 'true';
       const condition = String(req.query.condition ?? '').trim() as ProductCondition | '';
       const availability = String(req.query.availability ?? '').trim();
       const seller = String(req.query.seller ?? '').trim();
-      const currency = (String(req.query.currency ?? 'RWF') as CurrencyCode) || 'RWF';
+      const currency = (String(req.query.currency ?? 'RWF').toUpperCase() as CurrencyCode) || 'RWF';
       const minPrice = req.query.minPrice ? Number(req.query.minPrice) : null;
       const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : null;
       const sort = String(req.query.sort ?? 'popular');
@@ -235,6 +274,7 @@ async function startServer() {
         categorySlug,
         brand,
         country,
+        localOnly,
         condition,
         availability,
         seller,
@@ -250,8 +290,9 @@ async function startServer() {
   app.get(
     '/api/products/:id',
     asyncHandler(async (req, res) => {
-      const currency = (String(req.query.currency ?? 'RWF') as CurrencyCode) || 'RWF';
-      const detail = await repo.getProductDetail(String(req.params.id), currency);
+      const currency = (String(req.query.currency ?? 'RWF').toUpperCase() as CurrencyCode) || 'RWF';
+      const country = String(req.query.country ?? '').trim().toUpperCase() as CountryCode | '';
+      const detail = await repo.getProductDetail(String(req.params.id), currency, country);
       if (!detail) {
         res.status(404).json({ error: 'Product not found.' });
         return;
@@ -568,6 +609,9 @@ async function startServer() {
       const itemsInput = Array.isArray(req.body?.items) ? req.body.items : [];
       const shippingAddress = String(req.body?.shippingAddress ?? '').trim();
       const paymentProvider = String(req.body?.paymentProvider ?? 'MTN MoMo Rwanda').trim();
+      const countryCode = req.body?.countryCode
+        ? (String(req.body.countryCode).trim().toUpperCase() as CountryCode)
+        : undefined;
 
       if (itemsInput.length === 0) {
         res.status(400).json({ error: 'Order must contain at least one item.' });
@@ -587,6 +631,7 @@ async function startServer() {
           })),
           shippingAddress,
           paymentProvider,
+          countryCode,
         });
         res.status(201).json({ order });
       } catch (err) {
@@ -626,7 +671,17 @@ async function startServer() {
       const registrationNumber = String(req.body?.registrationNumber ?? '').trim();
       const contactPhone = String(req.body?.contactPhone ?? '').trim();
       const city = String(req.body?.city ?? 'Kigali').trim();
-      const countryCode = (String(req.body?.countryCode ?? 'RW') as CountryCode) || 'RW';
+      const countryCode = (String(req.body?.countryCode ?? 'RW').trim().toUpperCase() as CountryCode) || 'RW';
+      const supportedCountries = Array.isArray(req.body?.supportedCountries)
+        ? (req.body.supportedCountries as unknown[])
+            .map((c) => String(c).trim().toUpperCase())
+            .filter(Boolean) as CountryCode[]
+        : undefined;
+      const crossBorderEnabled =
+        typeof req.body?.crossBorderEnabled === 'boolean' ? req.body.crossBorderEnabled : undefined;
+      const deliveryDestinations = Array.isArray(req.body?.deliveryDestinations)
+        ? (req.body.deliveryDestinations as unknown[]).map((d) => String(d).trim()).filter(Boolean)
+        : undefined;
       const description = String(req.body?.description ?? '').trim();
       const websiteUrl = String(req.body?.websiteUrl ?? 'https://rwandamarkethub.rw').trim();
 
@@ -649,6 +704,9 @@ async function startServer() {
         contactPhone,
         city,
         countryCode,
+        supportedCountries,
+        crossBorderEnabled,
+        deliveryDestinations,
         description,
         websiteUrl,
       });
@@ -666,10 +724,20 @@ async function startServer() {
       const categoryId = String(req.body?.categoryId ?? 'cat-electronics').trim();
       const description = String(req.body?.description ?? '').trim();
       const price = Number(req.body?.price);
-      const currencyCode = (String(req.body?.currencyCode ?? 'RWF') as CurrencyCode) || 'RWF';
+      const currencyCode = (String(req.body?.currencyCode ?? 'RWF').trim().toUpperCase() as CurrencyCode) || 'RWF';
       const condition = (String(req.body?.condition ?? 'new') as ProductCondition) || 'new';
       const stockQuantity = Number(req.body?.stockQuantity ?? 10);
       const productUrl = String(req.body?.productUrl ?? 'https://rwandamarkethub.rw').trim();
+      const requestedListingType = String(req.body?.listingType ?? 'local_stock').trim() as ListingType;
+      const listingType = VALID_LISTING_TYPES.includes(requestedListingType) ? requestedListingType : 'local_stock';
+      const availableCountries = Array.isArray(req.body?.availableCountries)
+        ? (req.body.availableCountries as unknown[])
+            .map((c) => String(c).trim().toUpperCase())
+            .filter(Boolean) as CountryCode[]
+        : undefined;
+      const deliveryDestinations = Array.isArray(req.body?.deliveryDestinations)
+        ? (req.body.deliveryDestinations as unknown[]).map((d) => String(d).trim()).filter(Boolean)
+        : undefined;
 
       if (name.length < 3 || brand.length < 2 || description.length < 5) {
         res.status(400).json({ error: 'Product name, brand, and description are required.' });
@@ -698,6 +766,9 @@ async function startServer() {
         condition,
         stockQuantity,
         productUrl,
+        listingType,
+        availableCountries,
+        deliveryDestinations,
       });
       res.status(201).json(result);
     }),
@@ -762,6 +833,17 @@ async function startServer() {
       const connectorId = String(req.body?.connectorId ?? '').trim();
       if (!connectorId) {
         res.status(400).json({ error: 'connectorId is required.' });
+        return;
+      }
+      const connector = await repo.getConnector(connectorId);
+      if (!connector) {
+        res.status(404).json({ error: 'Connector not found.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, connector.countryCode, 'canManageConnectors')) {
+        res.status(403).json({
+          error: `You do not have connector permissions for country ${connector.countryCode}.`,
+        });
         return;
       }
       try {
@@ -844,13 +926,25 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      const vendorId = String(req.params.id);
+      const existingVendor = await repo.getVendorById(vendorId);
+      if (!existingVendor) {
+        res.status(404).json({ error: 'Vendor not found.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, existingVendor.countryCode, 'canVerifyVendors')) {
+        res.status(403).json({
+          error: `You do not have vendor verification permission for ${existingVendor.countryCode}.`,
+        });
+        return;
+      }
       const status = String(req.body?.verificationStatus ?? '');
       if (!['pending', 'approved', 'rejected', 'suspended'].includes(status)) {
         res.status(400).json({ error: 'Invalid verification status.' });
         return;
       }
       const vendor = await repo.updateVendorStatus(
-        String(req.params.id),
+        vendorId,
         req.auth!.email,
         status as 'pending' | 'approved' | 'rejected' | 'suspended',
         typeof req.body?.internalCheckoutEnabled === 'boolean' ? req.body.internalCheckoutEnabled : undefined,
@@ -868,6 +962,10 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global administrator permission is required to manage accounts.' });
+        return;
+      }
       if (String(req.params.id) === req.auth!.userId && req.body?.isActive === false) {
         res.status(400).json({ error: 'Administrators cannot suspend their own active session.' });
         return;
@@ -889,12 +987,53 @@ async function startServer() {
     }),
   );
 
+  app.put(
+    '/api/admin/users/:id/country-scopes',
+    requireAuth,
+    requireRoles(['super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const rawScopes = Array.isArray(req.body?.scopes) ? req.body.scopes : null;
+      if (!rawScopes) {
+        res.status(400).json({ error: 'scopes array is required.' });
+        return;
+      }
+
+      const normalized = (rawScopes as unknown[])
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item: Record<string, unknown>) => ({
+          countryCode: (String(item.countryCode ?? '*').trim().toUpperCase() || '*') as CountryCode | '*',
+          canManageSettings: Boolean(item.canManageSettings),
+          canModerateListings: Boolean(item.canModerateListings),
+          canVerifyVendors: Boolean(item.canVerifyVendors),
+          canManageConnectors: Boolean(item.canManageConnectors),
+        }));
+
+      const updated = await repo.setUserCountryScopes(String(req.params.id), req.auth!.email, normalized);
+      if (!updated) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+      res.json({ user: updated });
+    }),
+  );
+
   app.patch(
     '/api/admin/listings/:id',
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
-      const listing = await repo.moderateListing(String(req.params.id), req.auth!.email, {
+      const listingId = String(req.params.id);
+      const existingListing = await repo.getListingById(listingId);
+      if (!existingListing) {
+        res.status(404).json({ error: 'Listing not found.' });
+        return;
+      }
+      const targetCountry = existingListing.sellerCountryCode || existingListing.countryCode;
+      if (!hasCountryPermission(req.auth, targetCountry, 'canModerateListings')) {
+        res.status(403).json({ error: `You do not have moderation permission for ${targetCountry}.` });
+        return;
+      }
+      const listing = await repo.moderateListing(listingId, req.auth!.email, {
         isApproved: typeof req.body?.isApproved === 'boolean' ? req.body.isApproved : undefined,
         isSponsored: typeof req.body?.isSponsored === 'boolean' ? req.body.isSponsored : undefined,
         isReported: typeof req.body?.isReported === 'boolean' ? req.body.isReported : undefined,
@@ -915,9 +1054,13 @@ async function startServer() {
       const name = String(req.body?.name ?? '').trim();
       const baseUrl = String(req.body?.baseUrl ?? '').trim();
       const endpointUrl = String(req.body?.endpointUrl ?? '').trim();
-      const countryCode = (String(req.body?.countryCode ?? 'RW') as CountryCode) || 'RW';
+      const countryCode = (String(req.body?.countryCode ?? 'RW').trim().toUpperCase() as CountryCode) || 'RW';
       const accessMode = String(req.body?.accessMode ?? 'authorized_feed') as MarketplaceConnector['accessMode'];
 
+      if (!hasCountryPermission(req.auth, countryCode, 'canManageConnectors')) {
+        res.status(403).json({ error: `You do not have connector permission for ${countryCode}.` });
+        return;
+      }
       if (name.length < 2) {
         res.status(400).json({ error: 'Marketplace name is required.' });
         return;
@@ -992,6 +1135,10 @@ async function startServer() {
         res.status(404).json({ error: 'Connector not found.' });
         return;
       }
+      if (!hasCountryPermission(req.auth, existing.countryCode, 'canManageConnectors')) {
+        res.status(403).json({ error: `You do not have connector permission for ${existing.countryCode}.` });
+        return;
+      }
 
       let endpointUrl: string | undefined;
       if (req.body?.endpointUrl !== undefined && existing.slug !== 'rwanda-partner-feed') {
@@ -1039,8 +1186,17 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      const existing = await repo.getConnector(String(req.params.id));
+      if (!existing) {
+        res.status(404).json({ error: 'Connector not found.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, existing.countryCode, 'canManageConnectors')) {
+        res.status(403).json({ error: `You do not have connector permission for ${existing.countryCode}.` });
+        return;
+      }
       try {
-        const result = await testConnector(String(req.params.id));
+        const result = await testConnector(existing.id);
         await repo.appendAuditLog(
           req.auth!.email,
           'TEST_CONNECTOR',
@@ -1061,6 +1217,10 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canModerateListings')) {
+        res.status(403).json({ error: 'Global listing moderation permission is required for match approvals.' });
+        return;
+      }
       const status = String(req.body?.status ?? '');
       if (!['approved', 'rejected'].includes(status)) {
         res.status(400).json({ error: 'Match decision must be approved or rejected.' });
@@ -1084,6 +1244,10 @@ async function startServer() {
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to create categories.' });
+        return;
+      }
       const name = String(req.body?.name ?? '').trim();
       if (name.length < 2) {
         res.status(400).json({ error: 'Category name is required.' });
@@ -1094,11 +1258,323 @@ async function startServer() {
     }),
   );
 
+  app.post(
+    '/api/admin/countries',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global country management permission is required to add a country.' });
+        return;
+      }
+      const code = String(req.body?.code ?? '').trim().toUpperCase();
+      const name = String(req.body?.name ?? '').trim();
+      const defaultCurrency = String(req.body?.defaultCurrency ?? 'USD').trim().toUpperCase();
+      if (!/^[A-Z]{2,3}$/.test(code)) {
+        res.status(400).json({ error: 'Country code must be a 2- or 3-letter ISO code (e.g. ET, ZM).' });
+        return;
+      }
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Country name is required.' });
+        return;
+      }
+
+      const supportedCurrencies = Array.isArray(req.body?.supportedCurrencies)
+        ? (req.body.supportedCurrencies as unknown[]).map((c) => String(c).trim().toUpperCase()).filter(Boolean)
+        : [defaultCurrency, 'USD'];
+
+      const taxInput = req.body?.taxConfig && typeof req.body.taxConfig === 'object' ? req.body.taxConfig : {};
+      const country = await repo.updateCountryConfig(req.auth!.email, code, {
+        name,
+        defaultCurrency,
+        supportedCurrencies: Array.from(new Set([defaultCurrency, ...supportedCurrencies])),
+        isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : true,
+        launchPhase: req.body?.launchPhase ? String(req.body.launchPhase).trim() : 'Expansion Market',
+        dialCode: req.body?.dialCode ? String(req.body.dialCode).trim() : '+250',
+        deliveryNotes: req.body?.deliveryNotes ? String(req.body.deliveryNotes).trim() : undefined,
+        taxConfig: {
+          vatRatePercent: Number.isFinite(Number(taxInput.vatRatePercent)) ? Number(taxInput.vatRatePercent) : 18,
+          importDutyPercent: Number.isFinite(Number(taxInput.importDutyPercent)) ? Number(taxInput.importDutyPercent) : 25,
+          clearingFeeUsd: Number.isFinite(Number(taxInput.clearingFeeUsd)) ? Number(taxInput.clearingFeeUsd) : 12,
+          taxLabel: taxInput.taxLabel ? String(taxInput.taxLabel).trim() : `${code} VAT & Customs`,
+        },
+      });
+      res.status(201).json({ country });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/countries/:code',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const code = String(req.params.code ?? '').trim().toUpperCase() as CountryCode;
+      if (!/^[A-Z]{2,3}$/.test(code)) {
+        res.status(400).json({ error: 'Invalid country code.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, code, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have country configuration permission for ${code}.` });
+        return;
+      }
+      if (code === 'RW' && req.body?.isEnabled === false) {
+        res.status(400).json({ error: 'Rwanda (RW) is the default launch market and cannot be disabled.' });
+        return;
+      }
+
+      const taxInput = req.body?.taxConfig && typeof req.body.taxConfig === 'object' ? req.body.taxConfig : undefined;
+      const country = await repo.updateCountryConfig(req.auth!.email, code, {
+        name: req.body?.name !== undefined ? String(req.body.name).trim() : undefined,
+        defaultCurrency: req.body?.defaultCurrency !== undefined ? String(req.body.defaultCurrency).trim().toUpperCase() : undefined,
+        supportedCurrencies: Array.isArray(req.body?.supportedCurrencies)
+          ? (req.body.supportedCurrencies as unknown[]).map((c) => String(c).trim().toUpperCase()).filter(Boolean)
+          : undefined,
+        isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined,
+        launchPhase: req.body?.launchPhase !== undefined ? String(req.body.launchPhase).trim() : undefined,
+        dialCode: req.body?.dialCode !== undefined ? String(req.body.dialCode).trim() : undefined,
+        deliveryNotes: req.body?.deliveryNotes !== undefined ? String(req.body.deliveryNotes).trim() : undefined,
+        taxConfig: taxInput
+          ? {
+              vatRatePercent: taxInput.vatRatePercent !== undefined ? Number(taxInput.vatRatePercent) : undefined,
+              importDutyPercent: taxInput.importDutyPercent !== undefined ? Number(taxInput.importDutyPercent) : undefined,
+              clearingFeeUsd: taxInput.clearingFeeUsd !== undefined ? Number(taxInput.clearingFeeUsd) : undefined,
+              taxLabel: taxInput.taxLabel !== undefined ? String(taxInput.taxLabel).trim() : undefined,
+            }
+          : undefined,
+      });
+      res.json({ country });
+    }),
+  );
+
+  app.post(
+    '/api/admin/delivery-destinations',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const countryCode = String(req.body?.countryCode ?? '').trim().toUpperCase() as CountryCode;
+      const cityOrZone = String(req.body?.cityOrZone ?? '').trim();
+      if (!/^[A-Z]{2,3}$/.test(countryCode) || cityOrZone.length < 2) {
+        res.status(400).json({ error: 'countryCode and cityOrZone are required.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, countryCode, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have delivery management permission for ${countryCode}.` });
+        return;
+      }
+      const rawRegionType = String(req.body?.regionType ?? '').trim();
+      const regionType: 'domestic' | 'cross_border' | 'international_hub' =
+        rawRegionType === 'cross_border' || rawRegionType === 'international_hub' || rawRegionType === 'domestic'
+          ? rawRegionType
+          : req.body?.crossBorderSupported
+            ? 'cross_border'
+            : 'domestic';
+
+      const baseShippingFee = Number.isFinite(Number(req.body?.baseShippingFee))
+        ? Number(req.body.baseShippingFee)
+        : Number.isFinite(Number(req.body?.shippingFeeUsd))
+          ? Number(req.body.shippingFeeUsd)
+          : 5;
+
+      const currencyCode = req.body?.currencyCode
+        ? (String(req.body.currencyCode).trim().toUpperCase() as CurrencyCode)
+        : req.body?.shippingFeeUsd !== undefined
+          ? 'USD'
+          : undefined;
+
+      const destination = await repo.upsertDeliveryDestination(req.auth!.email, {
+        id: req.body?.id ? String(req.body.id).trim() : undefined,
+        countryCode,
+        cityOrZone,
+        regionType,
+        baseShippingFee,
+        currencyCode,
+        estimatedDaysMin: Number.isFinite(Number(req.body?.estimatedDaysMin)) ? Number(req.body.estimatedDaysMin) : 1,
+        estimatedDaysMax: Number.isFinite(Number(req.body?.estimatedDaysMax)) ? Number(req.body.estimatedDaysMax) : 3,
+        carrierName: req.body?.carrierName
+          ? String(req.body.carrierName).trim()
+          : req.body?.regionLabel
+            ? String(req.body.regionLabel).trim()
+            : 'Regional Express Logistics',
+        cashOnDelivery: typeof req.body?.cashOnDelivery === 'boolean' ? req.body.cashOnDelivery : false,
+        isActive: req.body?.isActive !== false,
+      });
+      res.status(201).json({ destination });
+    }),
+  );
+
+  app.patch(
+    '/api/admin/delivery-destinations/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const id = String(req.params.id);
+      const boot = await repo.getBootstrapData();
+      const existing = boot.deliveryDestinations.find((d) => d.id === id);
+      if (!existing) {
+        res.status(404).json({ error: 'Delivery destination not found.' });
+        return;
+      }
+      const countryCode = (req.body?.countryCode
+        ? String(req.body.countryCode).trim().toUpperCase()
+        : existing.countryCode) as CountryCode;
+      if (!hasCountryPermission(req.auth, countryCode, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have delivery management permission for ${countryCode}.` });
+        return;
+      }
+      const rawRegionType = req.body?.regionType !== undefined ? String(req.body.regionType).trim() : '';
+      const regionType =
+        rawRegionType === 'cross_border' || rawRegionType === 'international_hub' || rawRegionType === 'domestic'
+          ? rawRegionType
+          : existing.regionType;
+
+      const destination = await repo.upsertDeliveryDestination(req.auth!.email, {
+        id,
+        countryCode,
+        cityOrZone: req.body?.cityOrZone ? String(req.body.cityOrZone).trim() : existing.cityOrZone,
+        regionType,
+        baseShippingFee:
+          req.body?.baseShippingFee !== undefined
+            ? Number(req.body.baseShippingFee)
+            : req.body?.shippingFeeUsd !== undefined
+              ? Number(req.body.shippingFeeUsd)
+              : existing.baseShippingFee,
+        currencyCode:
+          req.body?.currencyCode !== undefined
+            ? (String(req.body.currencyCode).trim().toUpperCase() as CurrencyCode)
+            : existing.currencyCode,
+        estimatedDaysMin:
+          req.body?.estimatedDaysMin !== undefined ? Number(req.body.estimatedDaysMin) : existing.estimatedDaysMin,
+        estimatedDaysMax:
+          req.body?.estimatedDaysMax !== undefined ? Number(req.body.estimatedDaysMax) : existing.estimatedDaysMax,
+        carrierName:
+          req.body?.carrierName !== undefined ? String(req.body.carrierName).trim() : existing.carrierName,
+        cashOnDelivery:
+          typeof req.body?.cashOnDelivery === 'boolean' ? req.body.cashOnDelivery : existing.cashOnDelivery,
+        isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : existing.isActive,
+      });
+      res.json({ destination });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/delivery-destinations/:id',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const id = String(req.params.id);
+      const boot = await repo.getBootstrapData();
+      const existing = boot.deliveryDestinations.find((d) => d.id === id);
+      if (!existing) {
+        res.status(404).json({ error: 'Delivery destination not found.' });
+        return;
+      }
+      if (!hasCountryPermission(req.auth, existing.countryCode, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have delivery management permission for ${existing.countryCode}.` });
+        return;
+      }
+      await repo.deleteDeliveryDestination(req.auth!.email, id);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.get(
+    '/api/admin/fx',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to view FX configuration.' });
+        return;
+      }
+      const state = await repo.getFxState();
+      res.json(state);
+    }),
+  );
+
+  app.patch(
+    '/api/admin/fx/config',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to configure FX providers.' });
+        return;
+      }
+      if (req.body?.endpointUrl !== undefined && String(req.body.endpointUrl).trim()) {
+        const epCheck = await resolveAndValidateExternalUrl(String(req.body.endpointUrl).trim(), {
+          allowLocalhost: false,
+        });
+        if (!epCheck.valid) {
+          res.status(400).json({ error: `Invalid FX endpoint URL: ${epCheck.reason}` });
+          return;
+        }
+      }
+      if (req.body?.authHeaderEnv !== undefined && String(req.body.authHeaderEnv).trim()) {
+        const envCheck = validateConnectorAuthEnvName(String(req.body.authHeaderEnv).trim());
+        if (!envCheck.valid) {
+          res.status(400).json({ error: envCheck.reason ?? 'Invalid FX auth env variable name.' });
+          return;
+        }
+      }
+      const fxProviderConfig = await repo.updateFxProviderConfig(req.auth!.email, {
+        providerName: req.body?.providerName !== undefined ? String(req.body.providerName).trim() : undefined,
+        endpointUrl: req.body?.endpointUrl !== undefined ? String(req.body.endpointUrl).trim() : undefined,
+        baseCurrency: req.body?.baseCurrency !== undefined ? String(req.body.baseCurrency).trim().toUpperCase() : undefined,
+        refreshIntervalMinutes:
+          req.body?.refreshIntervalMinutes !== undefined ? Number(req.body.refreshIntervalMinutes) : undefined,
+        authHeaderEnv: req.body?.authHeaderEnv !== undefined ? String(req.body.authHeaderEnv).trim() : undefined,
+        isEnabled: typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined,
+      });
+      res.json({ fxProviderConfig });
+    }),
+  );
+
+  app.post(
+    '/api/admin/fx/sync',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageSettings')) {
+        res.status(403).json({ error: 'Global settings permission is required to synchronize FX rates.' });
+        return;
+      }
+      const currentState = await repo.getFxState();
+      try {
+        const result = await fetchExchangeRatesFromProvider(
+          currentState.fxProviderConfig,
+          currentState.currencies,
+        );
+        const saved = await repo.applySyncedFxRates(req.auth!.email, {
+          currencies: result.updatedCurrencies,
+          historyEntries: result.historyEntries,
+          status: result.providerStatus,
+          error: null,
+          syncedAt: result.syncedAt,
+        });
+        res.json({ ...saved, message: result.message });
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err, 'Unable to fetch exchange rates from provider.');
+        const saved = await repo.applySyncedFxRates(req.auth!.email, {
+          status: 'error',
+          error: msg,
+        });
+        res.status(502).json({ error: msg, ...saved });
+      }
+    }),
+  );
+
   app.patch(
     '/api/admin/settings',
     requireAuth,
     requireRoles(['admin', 'super_admin']),
     asyncHandler(async (req: AuthedRequest, res) => {
+      const targetScope = req.body?.toggleCountryCode
+        ? (String(req.body.toggleCountryCode).trim().toUpperCase() as CountryCode)
+        : '*';
+      if (!hasCountryPermission(req.auth, targetScope, 'canManageSettings')) {
+        res.status(403).json({ error: `You do not have settings permission for ${targetScope}.` });
+        return;
+      }
       const updated = await repo.updateSystemSettings(req.auth!.email, {
         defaultCommissionPercent:
           req.body?.defaultCommissionPercent !== undefined ? Number(req.body.defaultCommissionPercent) : undefined,
@@ -1139,6 +1615,7 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Rwanda MarketHub server running on http://0.0.0.0:${port} (storage=${repo.mode})`);
+    void syncFxIfStale(repo);
   });
 }
 

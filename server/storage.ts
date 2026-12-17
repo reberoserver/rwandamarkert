@@ -2,6 +2,7 @@ import { isPostgresConfigured, isProductionMode } from './db/pool.ts';
 import { DevPreviewRepository } from './repositories/dev-preview.ts';
 import { PostgresRepository } from './repositories/postgres.ts';
 import type { MarketHubRepository } from './repositories/types.ts';
+export type { MarketHubRepository };
 
 let activeRepo: MarketHubRepository | null = null;
 

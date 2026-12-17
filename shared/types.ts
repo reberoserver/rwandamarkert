@@ -5,13 +5,17 @@ export type UserRole =
   | 'customer'
   | 'market_researcher';
 
-export type CountryCode = 'RW' | 'UG' | 'KE' | 'TZ' | 'BI' | 'CD';
-export type CurrencyCode = 'RWF' | 'USD' | 'KES' | 'UGX' | 'TZS';
+// Launch countries plus extensible string country codes so new African markets require zero schema refactoring
+export type LaunchCountryCode = 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD';
+export type CountryCode = LaunchCountryCode | (string & {});
+
+export type CurrencyCode = 'RWF' | 'USD' | 'KES' | 'UGX' | 'TZS' | 'BIF' | 'CDF' | (string & {});
 
 export type ProductCondition = 'new' | 'refurbished' | 'used';
 export type AvailabilityStatus = 'in_stock' | 'low_stock' | 'out_of_stock' | 'unavailable';
 export type DataProvenance = 'verified_vendor' | 'authorized_feed' | 'demo_catalog';
 export type PurchaseChannel = 'external_seller' | 'internal_checkout';
+export type ListingType = 'local_stock' | 'cross_border' | 'international_import' | 'authorized_feed';
 
 export type ConnectorAccessMode =
   | 'official_api'
@@ -55,12 +59,38 @@ export interface ConnectorExtractionConfig {
   sellerField?: string;
 }
 
+export interface CountryTaxImportConfig {
+  vatRatePercent: number;
+  importDutyPercent: number;
+  clearingFeeUsd: number;
+  taxLabel: string;
+}
+
 export interface CountryRegion {
   code: CountryCode;
   name: string;
   defaultCurrency: CurrencyCode;
+  supportedCurrencies: CurrencyCode[];
   isEnabled: boolean;
   launchPhase: string;
+  dialCode: string;
+  sortOrder: number;
+  taxConfig: CountryTaxImportConfig;
+  deliveryNotes: string;
+}
+
+export interface DeliveryDestination {
+  id: string;
+  countryCode: CountryCode;
+  cityOrZone: string;
+  regionType: 'domestic' | 'cross_border' | 'international_hub';
+  baseShippingFee: number;
+  currencyCode: CurrencyCode;
+  estimatedDaysMin: number;
+  estimatedDaysMax: number;
+  carrierName: string;
+  cashOnDelivery: boolean;
+  isActive: boolean;
 }
 
 export interface CurrencyInfo {
@@ -71,6 +101,37 @@ export interface CurrencyInfo {
   rateFromRwf: number; // 1 RWF = rateFromRwf * currency
   source: string;
   updatedAt: string;
+}
+
+export interface FxProviderConfig {
+  id: string;
+  providerName: string;
+  endpointUrl: string;
+  baseCurrency: CurrencyCode;
+  refreshIntervalMinutes: number;
+  authHeaderEnv?: string;
+  isEnabled: boolean;
+  lastSyncAt: string | null;
+  lastStatus: 'healthy' | 'stale' | 'error' | 'configured';
+  lastError: string | null;
+}
+
+export interface FxRateHistoryEntry {
+  id: string;
+  baseCurrency: CurrencyCode;
+  quoteCurrency: CurrencyCode;
+  rate: number;
+  providerName: string;
+  fetchedAt: string;
+}
+
+export interface AdminCountryScope {
+  userId: string;
+  countryCode: CountryCode | '*';
+  canManageSettings: boolean;
+  canModerateListings: boolean;
+  canVerifyVendors: boolean;
+  canManageConnectors: boolean;
 }
 
 export interface Category {
@@ -88,6 +149,7 @@ export interface UserAccount {
   role: UserRole;
   countryCode: CountryCode;
   preferredCurrency: CurrencyCode;
+  countryScopes?: AdminCountryScope[];
   isActive: boolean;
   createdAt: string;
 }
@@ -99,6 +161,7 @@ export interface PublicUser {
   role: UserRole;
   countryCode: CountryCode;
   preferredCurrency: CurrencyCode;
+  countryScopes?: AdminCountryScope[];
   isActive: boolean;
   createdAt: string;
 }
@@ -108,9 +171,12 @@ export interface Vendor {
   ownerUserId: string;
   businessName: string;
   registrationNumber: string;
+  taxId?: string;
   contactEmail: string;
   contactPhone: string;
   countryCode: CountryCode;
+  supportedCountries: CountryCode[];
+  crossBorderEnabled: boolean;
   city: string;
   verificationStatus: 'pending' | 'approved' | 'rejected' | 'suspended';
   internalCheckoutEnabled: boolean;
@@ -127,6 +193,8 @@ export interface Store {
   websiteUrl: string;
   locationLabel: string;
   countryCode: CountryCode;
+  defaultCurrency?: CurrencyCode;
+  deliveryDestinations: string[];
   isActive: boolean;
   createdAt: string;
 }
@@ -152,12 +220,17 @@ export interface Product {
 export interface ProductListing {
   id: string;
   productId: string;
+  sellerId?: string;
   marketplaceId: string;
   storeId?: string;
   externalListingId?: string;
   sellerName: string;
   sellerLocation: string;
   countryCode: CountryCode;
+  sellerCountryCode: CountryCode;
+  availableCountries: CountryCode[];
+  deliveryDestinations: string[];
+  listingType: ListingType;
   rawTitle: string;
   productUrl: string;
   imageUrl?: string;
@@ -173,6 +246,7 @@ export interface ProductListing {
   isApproved: boolean;
   isReported?: boolean;
   reportReason?: string;
+  lastVerifiedAt: string;
   lastScannedAt: string;
   createdAt: string;
 }
@@ -181,6 +255,7 @@ export interface PriceHistoryEntry {
   id: string;
   listingId: string;
   productId: string;
+  countryCode: CountryCode;
   previousPrice: number | null;
   newPrice: number;
   price: number;
@@ -188,6 +263,8 @@ export interface PriceHistoryEntry {
   currencyCode: CurrencyCode;
   normalizedCurrency: CurrencyCode;
   normalizedRwf: number;
+  normalizedUsd?: number;
+  fxRateSnapshot?: number;
   source: string;
   availabilityBefore?: AvailabilityStatus | null;
   availabilityAfter?: AvailabilityStatus | null;
@@ -323,8 +400,11 @@ export interface OrderRecord {
   orderNumber: string;
   customerUserId: string;
   vendorId: string;
+  countryCode?: CountryCode;
   status: 'pending' | 'paid' | 'processing' | 'shipped' | 'delivered' | 'refunded';
   subtotalAmount: number;
+  shippingFeeAmount?: number;
+  taxAndDutyAmount?: number;
   commissionAmount: number;
   totalAmount: number;
   currencyCode: CurrencyCode;
@@ -368,6 +448,20 @@ export interface PriceAnalyticsSummary {
   priceSpreadPercent: number;
   outlierListingIds: string[];
   targetCurrency: CurrencyCode;
+  localOfferCount?: number;
+  deliverableOfferCount?: number;
+}
+
+export interface LandedCostEstimate {
+  itemPriceDisplay: number;
+  shippingFeeDisplay: number;
+  importDutyDisplay: number;
+  vatDisplay: number;
+  clearingFeeDisplay: number;
+  totalLandedDisplay: number;
+  currencyCode: CurrencyCode;
+  isCrossBorder: boolean;
+  taxLabel: string;
 }
 
 export interface ConnectorTestResult {

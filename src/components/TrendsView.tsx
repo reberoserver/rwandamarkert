@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import type {
   CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
   PriceAnalyticsSummary,
   Product,
 } from '../../shared/types.ts';
-import { formatMoney } from '../utils/format.ts';
+import { formatMoney, getCountryName } from '../utils/format.ts';
 import { CategoryDistributionChart } from './Charts.tsx';
 
 interface TrendProductRow {
@@ -43,6 +44,7 @@ interface MarketBrief {
 interface TrendsViewProps {
   selectedCurrency: CurrencyCode;
   selectedCountry: CountryCode | '';
+  countries: CountryRegion[];
   currencies: CurrencyInfo[];
   authToken: string | null;
   onSelectProduct: (productId: string) => void;
@@ -52,6 +54,7 @@ interface TrendsViewProps {
 export function TrendsView({
   selectedCurrency,
   selectedCountry,
+  countries,
   currencies,
   authToken,
   onSelectProduct,
@@ -110,15 +113,17 @@ export function TrendsView({
     );
   }
 
+  const activeMarketLabel = getCountryName(selectedCountry, countries);
+
   return (
     <div className="space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Market Trends & Product Research
+            Market Trends & Product Research — {activeMarketLabel}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Real-time intelligence computed from observed marketplace listings, historical price snapshots, and search demand signals. External unverified sales volumes are never fabricated.
+            Real-time intelligence in {selectedCurrency} computed from marketplace listings available in {activeMarketLabel}, historical price snapshots, and search demand signals.
           </p>
         </div>
 

@@ -1,4 +1,5 @@
 import type {
+  AdminCountryScope,
   AuditLogEntry,
   Category,
   ConnectorAccessMode,
@@ -7,9 +8,14 @@ import type {
   ConnectorHealthStatus,
   CountryCode,
   CountryRegion,
+  CountryTaxImportConfig,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
   FavoriteItem,
+  FxProviderConfig,
+  FxRateHistoryEntry,
+  ListingType,
   MarketplaceConnector,
   NotificationItem,
   OrderRecord,
@@ -36,6 +42,10 @@ export interface MarketHubDatabase {
   adminCredentialHash: string | null;
   countries: CountryRegion[];
   currencies: CurrencyInfo[];
+  deliveryDestinations: DeliveryDestination[];
+  fxProviderConfig: FxProviderConfig;
+  fxRateHistory: FxRateHistoryEntry[];
+  adminCountryScopes: AdminCountryScope[];
   categories: Category[];
   users: UserAccount[];
   vendors: Vendor[];
@@ -61,6 +71,7 @@ export interface ProductSearchQuery {
   categorySlug?: string;
   brand?: string;
   country?: CountryCode | '';
+  localOnly?: boolean;
   condition?: ProductCondition | '';
   availability?: string;
   seller?: string;
@@ -79,13 +90,22 @@ export interface ProductSearchResultItem {
 export interface BootstrapPayload {
   countries: CountryRegion[];
   currencies: CurrencyInfo[];
+  deliveryDestinations: DeliveryDestination[];
+  fxProviderConfig: FxProviderConfig;
   categories: Category[];
   products: Product[];
   listings: ProductListing[];
   stores: Store[];
   vendors: Pick<
     Vendor,
-    'id' | 'businessName' | 'city' | 'countryCode' | 'verificationStatus' | 'internalCheckoutEnabled'
+    | 'id'
+    | 'businessName'
+    | 'city'
+    | 'countryCode'
+    | 'supportedCountries'
+    | 'crossBorderEnabled'
+    | 'verificationStatus'
+    | 'internalCheckoutEnabled'
   >[];
   connectors: MarketplaceConnector[];
   subscriptionPlans: SubscriptionPlan[];
@@ -98,6 +118,8 @@ export interface ProductDetailResult {
   listings: ProductListing[];
   analytics: PriceAnalyticsSummary;
   history: PriceHistoryEntry[];
+  deliveryDestinations: DeliveryDestination[];
+  selectedCountry?: CountryRegion;
 }
 
 export interface TrendsResult {
@@ -161,8 +183,22 @@ export interface AdminOverviewData {
   categories: Category[];
   currencies: CurrencyInfo[];
   countries: CountryRegion[];
+  deliveryDestinations: DeliveryDestination[];
+  fxProviderConfig: FxProviderConfig;
+  fxRateHistory: FxRateHistoryEntry[];
   subscriptionPlans: SubscriptionPlan[];
   settings: SystemSettings;
+}
+
+export interface CountryConfigPatch {
+  name?: string;
+  defaultCurrency?: CurrencyCode;
+  supportedCurrencies?: CurrencyCode[];
+  isEnabled?: boolean;
+  launchPhase?: string;
+  dialCode?: string;
+  deliveryNotes?: string;
+  taxConfig?: Partial<CountryTaxImportConfig>;
 }
 
 export interface MarketHubRepository {
@@ -171,7 +207,11 @@ export interface MarketHubRepository {
   healthCheck(): Promise<{ ok: boolean; mode: 'postgresql' | 'dev_preview'; latencyMs?: number; error?: string }>;
   getBootstrapData(): Promise<BootstrapPayload>;
   searchProducts(query: ProductSearchQuery): Promise<ProductSearchResultItem[]>;
-  getProductDetail(idOrSlug: string, currency: CurrencyCode): Promise<ProductDetailResult | null>;
+  getProductDetail(
+    idOrSlug: string,
+    currency: CurrencyCode,
+    country?: CountryCode | '',
+  ): Promise<ProductDetailResult | null>;
   getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult>;
 
   // Auth & Users
@@ -213,6 +253,7 @@ export interface MarketHubRepository {
     items: { listingId: string; quantity: number }[];
     shippingAddress: string;
     paymentProvider: string;
+    countryCode?: CountryCode;
   }): Promise<OrderRecord>;
   reportListing(listingId: string, actorEmail: string, reason: string): Promise<boolean>;
 
@@ -226,6 +267,9 @@ export interface MarketHubRepository {
     contactPhone: string;
     city: string;
     countryCode: CountryCode;
+    supportedCountries?: CountryCode[];
+    crossBorderEnabled?: boolean;
+    deliveryDestinations?: string[];
     description: string;
     websiteUrl: string;
   }): Promise<{ vendor: Vendor; store: Store }>;
@@ -242,6 +286,9 @@ export interface MarketHubRepository {
     condition: ProductCondition;
     stockQuantity: number;
     productUrl: string;
+    listingType?: ListingType;
+    availableCountries?: CountryCode[];
+    deliveryDestinations?: string[];
   }): Promise<{ product: Product; listing: ProductListing; matchQueued?: boolean }>;
   importVendorCsv(input: {
     ownerUserId: string;
@@ -322,6 +369,9 @@ export interface MarketHubRepository {
       imageUrl?: string;
       condition: ProductCondition;
       availability: 'in_stock' | 'low_stock' | 'out_of_stock';
+      listingType?: ListingType;
+      availableCountries?: CountryCode[];
+      deliveryDestinations?: string[];
     }[];
   }): Promise<{
     productsDiscovered: number;
@@ -342,6 +392,8 @@ export interface MarketHubRepository {
     priceDrops: { name: string; dropPercent: number }[];
   }>;
   getAdminOverview(): Promise<AdminOverviewData>;
+  getVendorById(vendorId: string): Promise<Vendor | null>;
+  getListingById(listingId: string): Promise<ProductListing | null>;
   updateVendorStatus(
     vendorId: string,
     actorEmail: string,
@@ -352,6 +404,11 @@ export interface MarketHubRepository {
     userId: string,
     actorEmail: string,
     patch: { isActive?: boolean; role?: UserRole },
+  ): Promise<PublicUser | null>;
+  setUserCountryScopes(
+    userId: string,
+    actorEmail: string,
+    scopes: Omit<AdminCountryScope, 'userId'>[],
   ): Promise<PublicUser | null>;
   moderateListing(
     listingId: string,
@@ -364,6 +421,49 @@ export interface MarketHubRepository {
     status: 'approved' | 'rejected',
   ): Promise<ProductMatchRecord | null>;
   createCategory(actorEmail: string, name: string): Promise<Category>;
+  updateCountryConfig(
+    actorEmail: string,
+    countryCode: CountryCode,
+    patch: CountryConfigPatch,
+  ): Promise<CountryRegion>;
+  upsertDeliveryDestination(
+    actorEmail: string,
+    input: Partial<DeliveryDestination> & {
+      countryCode: CountryCode;
+      cityOrZone: string;
+    },
+  ): Promise<DeliveryDestination>;
+  deleteDeliveryDestination(actorEmail: string, destinationId: string): Promise<boolean>;
+  getFxState(): Promise<{
+    fxProviderConfig: FxProviderConfig;
+    currencies: CurrencyInfo[];
+    fxRateHistory: FxRateHistoryEntry[];
+  }>;
+  updateFxProviderConfig(
+    actorEmail: string,
+    patch: Partial<{
+      providerName: string;
+      endpointUrl: string;
+      baseCurrency: CurrencyCode;
+      refreshIntervalMinutes: number;
+      authHeaderEnv: string;
+      isEnabled: boolean;
+    }>,
+  ): Promise<FxProviderConfig>;
+  applySyncedFxRates(
+    actorEmail: string,
+    input: {
+      currencies?: CurrencyInfo[];
+      historyEntries?: FxRateHistoryEntry[];
+      status: FxProviderConfig['lastStatus'];
+      error: string | null;
+      syncedAt?: string | null;
+    },
+  ): Promise<{
+    fxProviderConfig: FxProviderConfig;
+    currencies: CurrencyInfo[];
+    fxRateHistory: FxRateHistoryEntry[];
+  }>;
   updateSystemSettings(
     actorEmail: string,
     patch: {

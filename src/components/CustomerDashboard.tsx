@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { Bell, Heart, Scale, ShoppingBag, Trash2, CheckCircle2 } from 'lucide-react';
 import type {
+  CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
   FavoriteItem,
   NotificationItem,
   OrderRecord,
@@ -11,7 +14,7 @@ import type {
   ProductListing,
   PublicUser,
 } from '../../shared/types.ts';
-import { convertAmount, formatDateShort, formatMoney } from '../utils/format.ts';
+import { convertAmount, formatDateShort, formatMoney, getCountryName } from '../utils/format.ts';
 import type { CatalogItem } from './MarketplaceView.tsx';
 
 export interface CartEntry {
@@ -23,7 +26,10 @@ export interface CartEntry {
 interface CustomerDashboardProps {
   user: PublicUser | null;
   catalog: CatalogItem[];
+  countries: CountryRegion[];
   currencies: CurrencyInfo[];
+  deliveryDestinations: DeliveryDestination[];
+  selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
   favorites: FavoriteItem[];
   priceAlerts: PriceAlertItem[];
@@ -49,7 +55,10 @@ type CustomerTab = 'overview' | 'favorites' | 'alerts' | 'comparisons' | 'recent
 export function CustomerDashboard({
   user,
   catalog,
+  countries,
   currencies,
+  deliveryDestinations,
+  selectedCountry,
   selectedCurrency,
   favorites,
   priceAlerts,
@@ -70,7 +79,14 @@ export function CustomerDashboard({
   onOrderCreated,
 }: CustomerDashboardProps) {
   const [tab, setTab] = useState<CustomerTab>('overview');
-  const [shippingAddress, setShippingAddress] = useState('KG 14 Ave, Kimihurura, Kigali');
+  const activeCountryCode = selectedCountry || user?.countryCode || 'RW';
+  const activeCountryName = getCountryName(activeCountryCode, countries);
+  const countryZones = deliveryDestinations.filter(
+    (d) => d.countryCode === activeCountryCode && d.isActive,
+  );
+  const [shippingAddress, setShippingAddress] = useState(
+    countryZones[0] ? `${countryZones[0].cityOrZone}, ${activeCountryName}` : 'KG 14 Ave, Kimihurura, Kigali',
+  );
   const [paymentProvider, setPaymentProvider] = useState('MTN MoMo Rwanda');
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
@@ -121,6 +137,7 @@ export function CustomerDashboard({
         body: JSON.stringify({
           shippingAddress,
           paymentProvider,
+          countryCode: activeCountryCode,
           items: cart.map((c) => ({ listingId: c.listing.id, quantity: c.quantity })),
         }),
       });
@@ -128,7 +145,9 @@ export function CustomerDashboard({
       if (!resp.ok) throw new Error(json.error || 'Unable to place order.');
       onClearCart();
       await onOrderCreated();
-      setOrderMessage(`Order ${json.order.orderNumber} recorded (${json.order.totalAmount.toLocaleString()} RWF).`);
+      setOrderMessage(
+        `Order ${json.order.orderNumber} recorded (${Number(json.order.totalAmount).toLocaleString()} ${json.order.currencyCode}).`,
+      );
     } catch (err) {
       setOrderError(err instanceof Error ? err.message : 'Checkout failed.');
     } finally {
@@ -446,7 +465,7 @@ export function CustomerDashboard({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-200">
                     <div>
                       <label htmlFor="ship-addr" className="block text-xs font-medium text-slate-700 mb-1">
-                        Kigali / Rwanda Delivery Address
+                        {activeCountryName} Delivery Address
                       </label>
                       <input
                         id="ship-addr"
@@ -457,6 +476,11 @@ export function CustomerDashboard({
                         onChange={(e) => setShippingAddress(e.target.value)}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                       />
+                      {countryZones.length > 0 ? (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Active zones: {countryZones.map((z) => z.cityOrZone).join(' · ')}
+                        </p>
+                      ) : null}
                     </div>
                     <div>
                       <label htmlFor="pay-prov" className="block text-xs font-medium text-slate-700 mb-1">
@@ -468,9 +492,10 @@ export function CustomerDashboard({
                         onChange={(e) => setPaymentProvider(e.target.value)}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                       >
-                        <option value="MTN MoMo Rwanda">MTN MoMo Rwanda</option>
-                        <option value="Airtel Money Rwanda">Airtel Money Rwanda</option>
-                        <option value="Visa / Mastercard (IremboPay)">Visa / Mastercard</option>
+                        <option value="MTN MoMo Rwanda">MTN MoMo</option>
+                        <option value="Airtel Money">Airtel Money</option>
+                        <option value="M-Pesa East Africa">M-Pesa East Africa</option>
+                        <option value="Mobile Money / Card (Regional)">Visa / Mastercard</option>
                       </select>
                     </div>
                   </div>

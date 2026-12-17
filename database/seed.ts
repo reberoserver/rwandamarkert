@@ -2,6 +2,8 @@ import type {
   Category,
   CountryRegion,
   CurrencyInfo,
+  DeliveryDestination,
+  FxProviderConfig,
   MarketplaceConnector,
   SubscriptionPlan,
   SystemSettings,
@@ -11,20 +13,252 @@ export function buildCoreReferenceData() {
   const now = new Date().toISOString();
 
   const countries: CountryRegion[] = [
-    { code: 'RW', name: 'Rwanda', defaultCurrency: 'RWF', isEnabled: true, launchPhase: 'Phase 1 (Primary)' },
-    { code: 'UG', name: 'Uganda', defaultCurrency: 'UGX', isEnabled: true, launchPhase: 'Phase 6 (EAC Expansion)' },
-    { code: 'KE', name: 'Kenya', defaultCurrency: 'KES', isEnabled: true, launchPhase: 'Phase 6 (EAC Expansion)' },
-    { code: 'TZ', name: 'Tanzania', defaultCurrency: 'TZS', isEnabled: false, launchPhase: 'Planned Q2' },
-    { code: 'BI', name: 'Burundi', defaultCurrency: 'USD', isEnabled: false, launchPhase: 'Planned Q3' },
-    { code: 'CD', name: 'DR Congo', defaultCurrency: 'USD', isEnabled: false, launchPhase: 'Planned Q4' },
+    {
+      code: 'RW',
+      name: 'Rwanda',
+      defaultCurrency: 'RWF',
+      supportedCurrencies: ['RWF', 'USD'],
+      isEnabled: true,
+      launchPhase: 'Phase 1 (Primary Launch Market)',
+      dialCode: '+250',
+      sortOrder: 1,
+      taxConfig: {
+        vatRatePercent: 18,
+        importDutyPercent: 25,
+        clearingFeeUsd: 15,
+        taxLabel: 'RRA VAT',
+      },
+      deliveryNotes: 'Same-day courier in Kigali; 24–48h intercity to Rubavu, Musanze, Huye, and Rusizi.',
+    },
+    {
+      code: 'KE',
+      name: 'Kenya',
+      defaultCurrency: 'KES',
+      supportedCurrencies: ['KES', 'USD'],
+      isEnabled: true,
+      launchPhase: 'East Africa Expansion',
+      dialCode: '+254',
+      sortOrder: 2,
+      taxConfig: {
+        vatRatePercent: 16,
+        importDutyPercent: 25,
+        clearingFeeUsd: 18,
+        taxLabel: 'KRA VAT',
+      },
+      deliveryNotes: 'Domestic dispatch across Nairobi & Mombasa; EAC corridor transit 2–4 days to Kigali & Kampala.',
+    },
+    {
+      code: 'UG',
+      name: 'Uganda',
+      defaultCurrency: 'UGX',
+      supportedCurrencies: ['UGX', 'USD'],
+      isEnabled: true,
+      launchPhase: 'East Africa Expansion',
+      dialCode: '+256',
+      sortOrder: 3,
+      taxConfig: {
+        vatRatePercent: 18,
+        importDutyPercent: 25,
+        clearingFeeUsd: 14,
+        taxLabel: 'URA VAT',
+      },
+      deliveryNotes: 'Kampala metro courier and Northern Corridor freight via Gatuna / Cyanika border posts.',
+    },
+    {
+      code: 'TZ',
+      name: 'Tanzania',
+      defaultCurrency: 'TZS',
+      supportedCurrencies: ['TZS', 'USD'],
+      isEnabled: true,
+      launchPhase: 'East Africa Expansion',
+      dialCode: '+255',
+      sortOrder: 4,
+      taxConfig: {
+        vatRatePercent: 18,
+        importDutyPercent: 25,
+        clearingFeeUsd: 20,
+        taxLabel: 'TRA VAT',
+      },
+      deliveryNotes: 'Dar es Salaam port hub & Arusha regional dispatch via Rusumo One-Stop Border Post.',
+    },
+    {
+      code: 'BI',
+      name: 'Burundi',
+      defaultCurrency: 'BIF',
+      supportedCurrencies: ['BIF', 'USD'],
+      isEnabled: true,
+      launchPhase: 'Great Lakes Expansion',
+      dialCode: '+257',
+      sortOrder: 5,
+      taxConfig: {
+        vatRatePercent: 18,
+        importDutyPercent: 25,
+        clearingFeeUsd: 16,
+        taxLabel: 'OBR TVA',
+      },
+      deliveryNotes: 'Bujumbura & Gitega local delivery plus cross-border corridor via Nemba / Ruhwa.',
+    },
+    {
+      code: 'CD',
+      name: 'Democratic Republic of Congo',
+      defaultCurrency: 'CDF',
+      supportedCurrencies: ['CDF', 'USD'],
+      isEnabled: true,
+      launchPhase: 'Great Lakes Expansion',
+      dialCode: '+243',
+      sortOrder: 6,
+      taxConfig: {
+        vatRatePercent: 16,
+        importDutyPercent: 20,
+        clearingFeeUsd: 22,
+        taxLabel: 'DGI TVA',
+      },
+      deliveryNotes: 'Supports dual CDF & USD pricing across Goma, Bukavu, Lubumbashi, and Kinshasa via Rubavu/Ruzizi hubs.',
+    },
   ];
 
+  // Initial bootstrap currency rows (replaced dynamically whenever FX provider sync runs)
   const currencies: CurrencyInfo[] = [
-    { code: 'RWF', name: 'Rwandan Franc', symbol: 'RWF', decimalPlaces: 0, rateFromRwf: 1, source: 'BNR Reference Base', updatedAt: now },
-    { code: 'USD', name: 'US Dollar', symbol: '$', decimalPlaces: 2, rateFromRwf: 1 / 1380, source: 'BNR Reference Rate', updatedAt: now },
-    { code: 'KES', name: 'Kenyan Shilling', symbol: 'KES', decimalPlaces: 2, rateFromRwf: 129 / 1380, source: 'EAC Cross Rate', updatedAt: now },
-    { code: 'UGX', name: 'Ugandan Shilling', symbol: 'UGX', decimalPlaces: 0, rateFromRwf: 3680 / 1380, source: 'EAC Cross Rate', updatedAt: now },
-    { code: 'TZS', name: 'Tanzanian Shilling', symbol: 'TZS', decimalPlaces: 0, rateFromRwf: 2640 / 1380, source: 'EAC Cross Rate', updatedAt: now },
+    { code: 'RWF', name: 'Rwandan Franc', symbol: 'RWF', decimalPlaces: 0, rateFromRwf: 1, source: 'Bootstrap Reference Base', updatedAt: now },
+    { code: 'USD', name: 'US Dollar', symbol: '$', decimalPlaces: 2, rateFromRwf: 1 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+    { code: 'KES', name: 'Kenyan Shilling', symbol: 'KES', decimalPlaces: 2, rateFromRwf: 129 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+    { code: 'UGX', name: 'Ugandan Shilling', symbol: 'UGX', decimalPlaces: 0, rateFromRwf: 3680 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+    { code: 'TZS', name: 'Tanzanian Shilling', symbol: 'TZS', decimalPlaces: 0, rateFromRwf: 2640 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+    { code: 'BIF', name: 'Burundian Franc', symbol: 'BIF', decimalPlaces: 0, rateFromRwf: 2920 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+    { code: 'CDF', name: 'Congolese Franc', symbol: 'CDF', decimalPlaces: 0, rateFromRwf: 2850 / 1380, source: 'Bootstrap Reference (Sync Provider)', updatedAt: now },
+  ];
+
+  const fxProviderConfig: FxProviderConfig = {
+    id: 'primary-fx',
+    providerName: process.env.FX_PROVIDER_NAME || 'Open Exchange Rates (Configurable)',
+    endpointUrl: process.env.FX_PROVIDER_URL || 'https://open.er-api.com/v6/latest/USD',
+    baseCurrency: 'USD',
+    refreshIntervalMinutes: Number(process.env.FX_REFRESH_MINUTES || 360),
+    authHeaderEnv: process.env.FX_PROVIDER_AUTH_ENV || undefined,
+    isEnabled: process.env.FX_PROVIDER_ENABLED !== 'false',
+    lastSyncAt: null,
+    lastStatus: 'configured',
+    lastError: null,
+  };
+
+  const deliveryDestinations: DeliveryDestination[] = [
+    {
+      id: 'dst-rw-kigali',
+      countryCode: 'RW',
+      cityOrZone: 'Kigali City (Gasabo, Kicukiro, Nyarugenge)',
+      regionType: 'domestic',
+      baseShippingFee: 2500,
+      currencyCode: 'RWF',
+      estimatedDaysMin: 0,
+      estimatedDaysMax: 1,
+      carrierName: 'Kigali Express Rider',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-rw-rubavu',
+      countryCode: 'RW',
+      cityOrZone: 'Rubavu & Western Corridor',
+      regionType: 'domestic',
+      baseShippingFee: 5000,
+      currencyCode: 'RWF',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 2,
+      carrierName: 'Rwanda Intercity Parcel',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-ke-nairobi',
+      countryCode: 'KE',
+      cityOrZone: 'Nairobi Metro & Westlands',
+      regionType: 'domestic',
+      baseShippingFee: 450,
+      currencyCode: 'KES',
+      estimatedDaysMin: 0,
+      estimatedDaysMax: 1,
+      carrierName: 'Nairobi Same-Day Dispatch',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-ke-mombasa',
+      countryCode: 'KE',
+      cityOrZone: 'Mombasa Port & Coast Hub',
+      regionType: 'cross_border',
+      baseShippingFee: 1100,
+      currencyCode: 'KES',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 3,
+      carrierName: 'Coast Corridor Express',
+      cashOnDelivery: false,
+      isActive: true,
+    },
+    {
+      id: 'dst-ug-kampala',
+      countryCode: 'UG',
+      cityOrZone: 'Kampala Central & Entebbe',
+      regionType: 'domestic',
+      baseShippingFee: 15000,
+      currencyCode: 'UGX',
+      estimatedDaysMin: 0,
+      estimatedDaysMax: 2,
+      carrierName: 'Kampala Metro Courier',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-tz-dar',
+      countryCode: 'TZ',
+      cityOrZone: 'Dar es Salaam & Kariakoo Hub',
+      regionType: 'domestic',
+      baseShippingFee: 12000,
+      currencyCode: 'TZS',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 2,
+      carrierName: 'Tanzania Coastal Logistics',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-bi-bujumbura',
+      countryCode: 'BI',
+      cityOrZone: 'Bujumbura Mairie',
+      regionType: 'domestic',
+      baseShippingFee: 18000,
+      currencyCode: 'BIF',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 2,
+      carrierName: 'Tanganyika Courier',
+      cashOnDelivery: true,
+      isActive: true,
+    },
+    {
+      id: 'dst-cd-goma',
+      countryCode: 'CD',
+      cityOrZone: 'Goma & Nord-Kivu Border Hub',
+      regionType: 'cross_border',
+      baseShippingFee: 28000,
+      currencyCode: 'CDF',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 2,
+      carrierName: 'Great Lakes Border Express',
+      cashOnDelivery: false,
+      isActive: true,
+    },
+    {
+      id: 'dst-cd-kinshasa',
+      countryCode: 'CD',
+      cityOrZone: 'Kinshasa Metro Air Cargo',
+      regionType: 'domestic',
+      baseShippingFee: 25,
+      currencyCode: 'USD',
+      estimatedDaysMin: 2,
+      estimatedDaysMax: 5,
+      carrierName: 'Congo Air Freight',
+      cashOnDelivery: false,
+      isActive: true,
+    },
   ];
 
   const categories: Category[] = [
@@ -40,7 +274,7 @@ export function buildCoreReferenceData() {
     {
       id: 'plan-starter',
       name: 'Starter Merchant',
-      targetAudience: 'For independent Kigali shops',
+      targetAudience: 'For independent local shops',
       monthlyPriceRwf: 0,
       maxListings: 25,
       csvBulkImport: false,
@@ -50,7 +284,7 @@ export function buildCoreReferenceData() {
     {
       id: 'plan-growth',
       name: 'Growth Commerce',
-      targetAudience: 'For multi-store Rwandan retailers',
+      targetAudience: 'For multi-store regional retailers',
       monthlyPriceRwf: 35000,
       maxListings: 250,
       csvBulkImport: true,
@@ -60,7 +294,7 @@ export function buildCoreReferenceData() {
     {
       id: 'plan-pro',
       name: 'Market Intelligence Pro',
-      targetAudience: 'For regional East Africa distributors',
+      targetAudience: 'For cross-border East & Central Africa distributors',
       monthlyPriceRwf: 95000,
       maxListings: 2500,
       csvBulkImport: true,
@@ -96,13 +330,13 @@ export function buildCoreReferenceData() {
     {
       id: 'con-vendor-portal',
       slug: 'kigali-vendor-portal',
-      name: 'Independent Rwandan Online Stores (Vendor Portal & CSV)',
+      name: 'Regional Verified Stores (Vendor Portal & CSV)',
       baseUrl: 'https://rwandamarkethub.rw',
       endpointUrl: '/api/vendor/import-csv',
       countryCode: 'RW',
       accessMode: 'vendor_portal',
       status: 'active',
-      statusNote: 'Direct Rwandan merchant onboarding and bulk CSV inventory ingestion active.',
+      statusNote: 'Direct multi-country merchant onboarding and bulk CSV inventory ingestion active.',
       robotsTxtRespected: true,
       scanIntervalMinutes: 60,
       maxProductsPerScan: 500,
@@ -217,10 +451,19 @@ export function buildCoreReferenceData() {
     sponsoredPlacementEnabled: true,
     internalCheckoutEnabled: true,
     schedulerEnabled: false,
-    activeAdBannerText: 'Verified Kigali & EAC merchant feeds active — compare original store prices and recorded price history before you buy.',
+    activeAdBannerText: 'Multi-country East & Central Africa discovery active — compare local store prices, indicative FX rates, and cross-border delivery.',
   };
 
-  return { countries, currencies, categories, subscriptionPlans, connectors, settings };
+  return {
+    countries,
+    currencies,
+    fxProviderConfig,
+    deliveryDestinations,
+    categories,
+    subscriptionPlans,
+    connectors,
+    settings,
+  };
 }
 
 // Standalone CLI execution when invoked via `npm run seed`
@@ -232,12 +475,21 @@ if (isMain) {
     if (!isPostgresConfigured()) {
       throw new Error('PostgreSQL environment variables must be configured to run database/seed.ts.');
     }
-    const { countries, currencies, categories, subscriptionPlans, connectors, settings } = buildCoreReferenceData();
+    const {
+      countries,
+      currencies,
+      fxProviderConfig,
+      deliveryDestinations,
+      categories,
+      subscriptionPlans,
+      connectors,
+      settings,
+    } = buildCoreReferenceData();
 
     await withTransaction(async (client) => {
       for (const role of [
         { slug: 'super_admin', name: 'Super Admin', description: 'Full platform governance' },
-        { slug: 'admin', name: 'Administrator', description: 'Marketplace & vendor moderation' },
+        { slug: 'admin', name: 'Administrator', description: 'Country-scoped marketplace & vendor moderation' },
         { slug: 'vendor', name: 'Vendor', description: 'Verified merchant storefront' },
         { slug: 'customer', name: 'Customer', description: 'Buyer watchlist and alerts' },
         { slug: 'market_researcher', name: 'Market Researcher', description: 'Intelligence analyst' },
@@ -266,12 +518,92 @@ if (isMain) {
 
       for (const c of countries) {
         await client.query(
-          `INSERT INTO countries (code, name, default_currency, is_enabled, launch_phase)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, default_currency = EXCLUDED.default_currency`,
-          [c.code, c.name, c.defaultCurrency, c.isEnabled, c.launchPhase],
+          `INSERT INTO countries (
+             code, name, default_currency, is_enabled, launch_phase,
+             supported_currencies, vat_rate_percent, import_duty_percent, clearing_fee_usd,
+             tax_label, delivery_notes, dial_code, sort_order
+           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)
+           ON CONFLICT (code) DO UPDATE SET
+             name = EXCLUDED.name,
+             default_currency = EXCLUDED.default_currency,
+             supported_currencies = EXCLUDED.supported_currencies,
+             vat_rate_percent = EXCLUDED.vat_rate_percent,
+             import_duty_percent = EXCLUDED.import_duty_percent,
+             clearing_fee_usd = EXCLUDED.clearing_fee_usd,
+             tax_label = EXCLUDED.tax_label,
+             delivery_notes = EXCLUDED.delivery_notes,
+             dial_code = EXCLUDED.dial_code,
+             sort_order = EXCLUDED.sort_order`,
+          [
+            c.code,
+            c.name,
+            c.defaultCurrency,
+            c.isEnabled,
+            c.launchPhase,
+            JSON.stringify(c.supportedCurrencies),
+            c.taxConfig.vatRatePercent,
+            c.taxConfig.importDutyPercent,
+            c.taxConfig.clearingFeeUsd,
+            c.taxConfig.taxLabel,
+            c.deliveryNotes,
+            c.dialCode,
+            c.sortOrder,
+          ],
+        );
+
+        for (const sc of c.supportedCurrencies) {
+          await client.query(
+            `INSERT INTO country_currencies (country_code, currency_code, is_default, is_active)
+             VALUES ($1, $2, $3, TRUE)
+             ON CONFLICT (country_code, currency_code) DO UPDATE SET is_default = EXCLUDED.is_default`,
+            [c.code, sc, sc === c.defaultCurrency],
+          );
+        }
+      }
+
+      for (const d of deliveryDestinations) {
+        await client.query(
+          `INSERT INTO delivery_destinations (
+             external_id, country_code, city_or_zone, region_type, base_shipping_fee,
+             currency_code, estimated_days_min, estimated_days_max, carrier_name, cash_on_delivery, is_active
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (country_code, city_or_zone) DO UPDATE SET
+             base_shipping_fee = EXCLUDED.base_shipping_fee,
+             currency_code = EXCLUDED.currency_code,
+             carrier_name = EXCLUDED.carrier_name`,
+          [
+            d.id,
+            d.countryCode,
+            d.cityOrZone,
+            d.regionType,
+            d.baseShippingFee,
+            d.currencyCode,
+            d.estimatedDaysMin,
+            d.estimatedDaysMax,
+            d.carrierName,
+            d.cashOnDelivery,
+            d.isActive,
+          ],
         );
       }
+
+      await client.query(
+        `INSERT INTO fx_provider_configs (
+           id, provider_name, endpoint_url, base_currency, refresh_interval_minutes,
+           auth_header_env, is_enabled, last_status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          fxProviderConfig.id,
+          fxProviderConfig.providerName,
+          fxProviderConfig.endpointUrl,
+          fxProviderConfig.baseCurrency,
+          fxProviderConfig.refreshIntervalMinutes,
+          fxProviderConfig.authHeaderEnv ?? null,
+          fxProviderConfig.isEnabled,
+          fxProviderConfig.lastStatus,
+        ],
+      );
 
       for (const cat of categories) {
         await client.query(
@@ -353,7 +685,7 @@ if (isMain) {
     });
 
     await closePool();
-    console.log('[Seed] Core PostgreSQL reference data seeded (no demo accounts inserted).');
+    console.log('[Seed] Multi-country PostgreSQL reference data seeded cleanly.');
   })().catch(async (err) => {
     console.error('[Seed] Failed:', err);
     const { closePool } = await import('../server/db/pool.ts');

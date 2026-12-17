@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { PublicUser, UserAccount, UserRole } from '../shared/types.ts';
+import type { AdminCountryScope, CountryCode, PublicUser, UserAccount, UserRole } from '../shared/types.ts';
 
 // Ephemeral fallback signing key strictly for local development when SESSION_SECRET is unset
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString('hex');
@@ -63,14 +63,18 @@ export interface SessionPayload {
   userId: string;
   email: string;
   role: UserRole;
+  countryScopes?: AdminCountryScope[];
   exp: number;
 }
 
-export function signSessionToken(user: Pick<UserAccount, 'id' | 'email' | 'role'>): string {
+export function signSessionToken(
+  user: Pick<UserAccount, 'id' | 'email' | 'role' | 'countryScopes'>,
+): string {
   const payload: SessionPayload = {
     userId: user.id,
     email: user.email,
     role: user.role,
+    countryScopes: user.countryScopes,
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -122,6 +126,7 @@ export function toPublicUser(user: UserAccount): PublicUser {
     role: user.role,
     countryCode: user.countryCode,
     preferredCurrency: user.preferredCurrency,
+    countryScopes: user.countryScopes,
     isActive: user.isActive,
     createdAt: user.createdAt,
   };
@@ -129,6 +134,34 @@ export function toPublicUser(user: UserAccount): PublicUser {
 
 export interface AuthedRequest extends Request {
   auth?: SessionPayload;
+}
+
+export type CountryPermissionKey =
+  | 'canManageSettings'
+  | 'canModerateListings'
+  | 'canVerifyVendors'
+  | 'canManageConnectors';
+
+export function hasCountryPermission(
+  auth: SessionPayload | undefined,
+  countryCode: CountryCode | '*' | undefined,
+  permissionKey?: CountryPermissionKey,
+): boolean {
+  if (!auth) return false;
+  if (auth.role === 'super_admin') return true;
+  if (auth.role !== 'admin') return false;
+
+  const scopes = auth.countryScopes ?? [];
+  if (scopes.length === 0) return false;
+
+  const target = countryCode ? String(countryCode).toUpperCase() : '*';
+  const match =
+    scopes.find((s) => s.countryCode === '*') ??
+    scopes.find((s) => String(s.countryCode).toUpperCase() === target);
+
+  if (!match) return false;
+  if (!permissionKey) return true;
+  return Boolean(match[permissionKey]);
 }
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {

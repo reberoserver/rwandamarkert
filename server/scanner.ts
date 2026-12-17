@@ -235,7 +235,15 @@ function getNestedField(obj: unknown, pathExpr?: string): unknown {
 
 function normalizeCurrency(raw: unknown, fallback: CurrencyCode): CurrencyCode {
   const val = String(raw ?? '').trim().toUpperCase();
-  if (val === 'RWF' || val === 'USD' || val === 'KES' || val === 'UGX' || val === 'TZS') {
+  if (
+    val === 'RWF' ||
+    val === 'USD' ||
+    val === 'KES' ||
+    val === 'UGX' ||
+    val === 'TZS' ||
+    val === 'BIF' ||
+    val === 'CDF'
+  ) {
     return val;
   }
   return fallback;
@@ -276,7 +284,11 @@ export function extractItemsFromPayload(
         ? 'UGX'
         : connector.countryCode === 'TZ'
           ? 'TZS'
-          : 'RWF';
+          : connector.countryCode === 'BI'
+            ? 'BIF'
+            : connector.countryCode === 'CD'
+              ? 'CDF'
+              : 'RWF';
 
   // 1. Remote CSV feed
   if (format === 'csv_url' || contentType.includes('text/csv')) {

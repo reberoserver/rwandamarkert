@@ -3,15 +3,26 @@ import { Search, SlidersHorizontal, ArrowUpRight, Heart, Scale } from 'lucide-re
 import type {
   Category,
   CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
+  FxProviderConfig,
   MarketplaceConnector,
   PriceAnalyticsSummary,
   Product,
   ProductListing,
   Store,
 } from '../../shared/types.ts';
-import { formatMoney, formatProvenance, safeExternalHref } from '../utils/format.ts';
+import {
+  convertAmount,
+  formatDateShort,
+  formatListingTypeLabel,
+  formatMoney,
+  formatProvenance,
+  getCountryName,
+  safeExternalHref,
+} from '../utils/format.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
 export interface CatalogItem {
@@ -26,9 +37,13 @@ interface MarketplaceViewProps {
   categories: Category[];
   stores: Store[];
   connectors: MarketplaceConnector[];
+  countries: CountryRegion[];
   currencies: CurrencyInfo[];
+  deliveryDestinations: DeliveryDestination[];
+  fxProviderConfig?: FxProviderConfig | null;
   selectedCurrency: CurrencyCode;
   selectedCountry: CountryCode | '';
+  localOnly: boolean;
   searchQuery: string;
   selectedCategory: string;
   selectedBrand: string;
@@ -40,6 +55,7 @@ interface MarketplaceViewProps {
   favoriteIds: string[];
   compareIds: string[];
   loading: boolean;
+  onLocalOnlyChange: (val: boolean) => void;
   onSearchChange: (q: string) => void;
   onCategoryChange: (slug: string) => void;
   onBrandChange: (brand: string) => void;
@@ -60,9 +76,13 @@ export function MarketplaceView({
   categories,
   stores,
   connectors,
+  countries,
   currencies,
+  deliveryDestinations,
+  fxProviderConfig,
   selectedCurrency,
   selectedCountry,
+  localOnly,
   searchQuery,
   selectedCategory,
   selectedBrand,
@@ -74,6 +94,7 @@ export function MarketplaceView({
   favoriteIds,
   compareIds,
   loading,
+  onLocalOnlyChange,
   onSearchChange,
   onCategoryChange,
   onBrandChange,
@@ -92,31 +113,60 @@ export function MarketplaceView({
   const uniqueBrands = Array.from(new Set(items.map((i) => i.product.brand))).sort();
   const totalListingsCount = items.reduce((acc, i) => acc + i.listings.length, 0);
   const activeConnectorCount = connectors.filter((c) => c.status === 'active').length;
+  const activeCountryObj = selectedCountry
+    ? countries.find((c) => c.code === selectedCountry)
+    : undefined;
+  const activeCountryName = getCountryName(selectedCountry, countries);
+  const activeZones = selectedCountry
+    ? deliveryDestinations.filter((d) => d.countryCode === selectedCountry && d.isActive)
+    : deliveryDestinations.filter((d) => d.isActive);
+
+  const storesForMarket = selectedCountry
+    ? stores.filter(
+        (s) =>
+          s.countryCode === selectedCountry ||
+          s.deliveryDestinations.some(
+            (dest) =>
+              activeZones.some((z) => z.cityOrZone.toLowerCase().includes(dest.toLowerCase())) ||
+              dest.toLowerCase().includes(activeCountryName.toLowerCase()),
+          ),
+      )
+    : stores;
 
   if (mode === 'stores') {
     return (
       <div className="space-y-8">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Verified Stores & Marketplace Connectors
+            Verified Stores & Marketplace Connectors — {activeCountryName}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Every source on Rwanda MarketHub states its access status transparently. Unavailable external marketplaces are never simulated with fabricated products.
+            Every source on Rwanda MarketHub states its country origin, supported shipping destinations, and connector health transparently. Unavailable external marketplaces are never simulated with fabricated products.
           </p>
         </div>
 
         <section>
-          <h2 className="text-lg font-semibold text-slate-900 mb-4">Registered Rwandan Stores ({stores.length})</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-4">
+            Registered Stores {selectedCountry ? `Serving ${activeCountryName}` : 'Across East & Central Africa'} ({storesForMarket.length})
+          </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {stores.map((store) => (
+            {storesForMarket.map((store) => (
               <div key={store.id} className="border border-slate-200 bg-white rounded-xl p-5 flex flex-col justify-between gap-4">
                 <div>
-                  <p className="text-xs text-emerald-700 font-medium">{store.locationLabel}</p>
+                  <p className="text-xs text-emerald-700 font-medium">
+                    {store.locationLabel} · {store.countryCode}
+                    {store.deliveryDestinations.length > 1 ? ' · Cross-Border Delivery' : ' · Local Fulfillment'}
+                  </p>
                   <h3 className="text-base font-semibold text-slate-900 mt-1">{store.name}</h3>
                   <p className="text-sm text-slate-600 mt-2 leading-relaxed">{store.description}</p>
+                  {store.deliveryDestinations.length > 0 ? (
+                    <p className="text-xs text-slate-500 mt-2">
+                      Delivers to: {store.deliveryDestinations.join(', ')}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <span className="text-slate-500">Country: {store.countryCode}</span>
+                  <span className="text-slate-500">Origin: {getCountryName(store.countryCode, countries)}</span>
                   <a
                     href={safeExternalHref(store.websiteUrl)}
                     target="_blank"
@@ -133,7 +183,7 @@ export function MarketplaceView({
         </section>
 
         <section>
-          <h2 className="text-lg font-semibold text-slate-900 mb-4">Marketplace Source Registry</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-4">Regional Marketplace Source Registry</h2>
           <div className="border border-slate-200 bg-white rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -150,7 +200,9 @@ export function MarketplaceView({
                   {connectors.map((con) => (
                     <tr key={con.id}>
                       <td className="py-3.5 px-4 font-medium text-slate-900">{con.name}</td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600">{con.countryCode}</td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600">
+                        {getCountryName(con.countryCode, countries)} ({con.countryCode})
+                      </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600">{con.accessMode.replace(/_/g, ' ')}</td>
                       <td className="py-3.5 px-4 text-xs font-medium">
                         <span
@@ -186,13 +238,15 @@ export function MarketplaceView({
             <div className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center space-y-5">
               <div className="space-y-2">
                 <p className="text-xs font-semibold tracking-wide text-emerald-700">
-                  Rwanda & East Africa Market Intelligence
+                  {selectedCountry
+                    ? `${activeCountryName} (${selectedCountry}) · Regional Price Intelligence`
+                    : 'East & Central Africa Market Intelligence'}
                 </p>
                 <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight text-balance">
                   Every Marketplace. One Search.
                 </h1>
                 <p className="text-base text-slate-600 max-w-xl leading-relaxed">
-                  Compare verified seller prices across Rwanda and regional East African stores, inspect historical price trends, and track stock availability in one place.
+                  Compare local and cross-border seller prices for {activeCountryName} across Rwanda, Kenya, Uganda, Tanzania, Burundi, and DRC with transparent FX conversion and landed cost estimates.
                 </p>
               </div>
 
@@ -235,11 +289,11 @@ export function MarketplaceView({
           {/* 4-column observed index strip below hero */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="border border-slate-200 bg-white rounded-xl p-4">
-              <p className="text-xs text-slate-500">Canonical Products</p>
+              <p className="text-xs text-slate-500">Products in {activeCountryName}</p>
               <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{items.length}</p>
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
-              <p className="text-xs text-slate-500">Indexed Seller Offers</p>
+              <p className="text-xs text-slate-500">Available Seller Offers</p>
               <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{totalListingsCount}</p>
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
@@ -247,7 +301,7 @@ export function MarketplaceView({
               <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{activeConnectorCount}</p>
             </div>
             <div className="border border-slate-200 bg-white rounded-xl p-4">
-              <p className="text-xs text-slate-500">Comparison Currency</p>
+              <p className="text-xs text-slate-500">Display Currency</p>
               <p className="text-2xl font-bold text-emerald-700 tabular-nums mt-1">{selectedCurrency}</p>
             </div>
           </div>
@@ -256,10 +310,10 @@ export function MarketplaceView({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-              Compare Prices Across Sellers
+              Compare Prices Across Sellers — {activeCountryName}
             </h1>
             <p className="text-sm text-slate-600 mt-1">
-              Click any product to inspect individual seller quotes, original currencies, and price history curves.
+              Click any product to inspect local vs cross-border quotes, original currencies, and delivery estimates for {activeCountryName}.
             </p>
           </div>
           <div className="relative w-full sm:w-72">
@@ -275,6 +329,52 @@ export function MarketplaceView({
           </div>
         </div>
       )}
+
+      {/* Active Market Context & Seller Scope Bar */}
+      <div className="border border-slate-200 bg-white rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-slate-600 tabular-nums">
+          {activeCountryObj ? (
+            <>
+              <strong className="text-slate-900">{activeCountryObj.name}</strong> · Default{' '}
+              {activeCountryObj.defaultCurrency}
+              {activeCountryObj.taxConfig
+                ? ` · ${activeCountryObj.taxConfig.taxLabel} (VAT ${activeCountryObj.taxConfig.vatRatePercent}%, Duty ${activeCountryObj.taxConfig.importDutyPercent}%)`
+                : ''}{' '}
+              · {activeZones.length} Delivery Zones
+            </>
+          ) : (
+            <>
+              <strong className="text-slate-900">All Africa</strong> ·{' '}
+              {countries.filter((c) => c.isEnabled).length} Active Markets · {activeZones.length} Delivery Zones
+            </>
+          )}
+          {' · '}FX: {fxProviderConfig?.providerName ?? 'ExchangeRate-API'} (
+          {fxProviderConfig?.lastSyncAt ? `Synced ${formatDateShort(fxProviderConfig.lastSyncAt)}` : 'Indicative DB rates'})
+        </p>
+
+        {selectedCountry ? (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => onLocalOnlyChange(false)}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                !localOnly ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Shipping to {selectedCountry}
+            </button>
+            <button
+              type="button"
+              onClick={() => onLocalOnlyChange(true)}
+              className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                localOnly ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Local Sellers Only
+            </button>
+          </div>
+        ) : null}
+      </div>
 
       {/* Category Segmented Controls & Sort */}
       <div className="space-y-4">
@@ -432,9 +532,16 @@ export function MarketplaceView({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {items.map(({ product, listings, analytics }) => {
-            const primaryListing = listings[0];
+            const cheapestListing =
+              listings.find((l) => l.id === analytics.cheapestListingId) ??
+              [...listings].sort(
+                (a, b) =>
+                  convertAmount(a.currentPrice, a.currencyCode, selectedCurrency, currencies) -
+                  convertAmount(b.currentPrice, b.currencyCode, selectedCurrency, currencies),
+              )[0];
             const isFav = favoriteIds.includes(product.id);
             const isCmp = compareIds.includes(product.id);
+            const localCount = analytics.localOfferCount ?? 0;
 
             return (
               <article
@@ -454,8 +561,9 @@ export function MarketplaceView({
 
                   <div className="p-5 space-y-2.5">
                     <p className="text-xs text-slate-500">
-                      {product.brand} · {listings.length} {listings.length === 1 ? 'Seller' : 'Sellers'}
-                      {primaryListing ? ` · ${formatProvenance(primaryListing.dataProvenance)}` : ''}
+                      {product.brand} · {listings.length} {listings.length === 1 ? 'Offer' : 'Offers'}
+                      {selectedCountry ? ` · ${localCount} Local` : ''}
+                      {cheapestListing ? ` · ${formatListingTypeLabel(cheapestListing.listingType)}` : ''}
                     </p>
                     <h2 className="text-base font-semibold text-slate-900 leading-snug">
                       {product.name}
@@ -469,21 +577,38 @@ export function MarketplaceView({
                 <div className="px-5 pb-5 pt-3 border-t border-slate-100 space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
                     <div>
-                      <span className="text-[11px] text-slate-500 block">From</span>
+                      <span className="text-[11px] text-slate-500 block">
+                        From ({selectedCurrency} indicative)
+                      </span>
                       <span className="text-lg font-bold text-slate-900 tabular-nums">
                         {analytics.cheapestPrice !== null
                           ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
                           : 'Unavailable'}
                       </span>
-                    </div>
-                    {analytics.averagePrice !== null && listings.length > 1 ? (
-                      <div className="text-right">
-                        <span className="text-[11px] text-slate-500 block">Market Avg</span>
-                        <span className="text-xs font-medium text-slate-600 tabular-nums">
-                          {formatMoney(analytics.averagePrice, selectedCurrency, currencies)}
+                      {cheapestListing && cheapestListing.currencyCode !== selectedCurrency ? (
+                        <span className="text-[11px] font-mono text-slate-500 block tabular-nums">
+                          Orig: {formatMoney(cheapestListing.currentPrice, cheapestListing.currencyCode, currencies)} ({cheapestListing.sellerCountryCode || cheapestListing.countryCode})
                         </span>
-                      </div>
-                    ) : null}
+                      ) : cheapestListing ? (
+                        <span className="text-[11px] text-slate-500 block">
+                          {cheapestListing.sellerLocation}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-right">
+                      {analytics.averagePrice !== null && listings.length > 1 ? (
+                        <>
+                          <span className="text-[11px] text-slate-500 block">Market Avg</span>
+                          <span className="text-xs font-medium text-slate-600 tabular-nums">
+                            {formatMoney(analytics.averagePrice, selectedCurrency, currencies)}
+                          </span>
+                        </>
+                      ) : cheapestListing ? (
+                        <span className="text-[11px] text-emerald-700 font-medium block">
+                          {cheapestListing.deliveryDestinations?.[0] || formatProvenance(cheapestListing.dataProvenance)}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">

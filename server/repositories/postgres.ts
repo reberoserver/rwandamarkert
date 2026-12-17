@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import type {
+  AdminCountryScope,
   AuditLogEntry,
   AvailabilityStatus,
   Category,
@@ -7,7 +8,11 @@ import type {
   CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
   FavoriteItem,
+  FxProviderConfig,
+  FxRateHistoryEntry,
+  ListingType,
   MarketplaceConnector,
   NotificationItem,
   OrderRecord,
@@ -33,6 +38,7 @@ import {
   computeProductMatchScore,
   convertCurrency,
   detectDuplicateListing,
+  isListingAvailableInCountry,
   normalizeBrandName,
   parseCsvListings,
 } from '../domain.ts';
@@ -40,6 +46,7 @@ import { buildCoreReferenceData } from '../../database/seed.ts';
 import type {
   AdminOverviewData,
   BootstrapPayload,
+  CountryConfigPatch,
   MarketHubRepository,
   ProductDetailResult,
   ProductSearchQuery,
@@ -83,15 +90,126 @@ export class PostgresRepository implements MarketHubRepository {
   }
 
   private async getCountriesTx(client?: PoolClient): Promise<CountryRegion[]> {
-    const sql = `SELECT code, name, default_currency, is_enabled, launch_phase FROM countries ORDER BY CASE code WHEN 'RW' THEN 1 ELSE 2 END, code`;
+    const sql = `
+      SELECT code, name, default_currency, supported_currencies, is_enabled, launch_phase,
+             COALESCE(dial_code, '+250') AS dial_code,
+             COALESCE(sort_order, 10) AS sort_order,
+             COALESCE(vat_rate_percent, 18)::float8 AS vat_rate_percent,
+             COALESCE(import_duty_percent, 25)::float8 AS import_duty_percent,
+             COALESCE(clearing_fee_usd, 15)::float8 AS clearing_fee_usd,
+             COALESCE(tax_label, 'VAT') AS tax_label,
+             COALESCE(delivery_notes, '') AS delivery_notes
+      FROM countries
+      ORDER BY COALESCE(sort_order, 10) ASC, CASE code WHEN 'RW' THEN 1 ELSE 2 END, code
+    `;
     const res = client ? await client.query(sql) : await pgQuery(sql);
     return res.rows.map((r) => ({
       code: r.code as CountryCode,
       name: String(r.name),
       defaultCurrency: r.default_currency as CurrencyCode,
+      supportedCurrencies: Array.isArray(r.supported_currencies)
+        ? (r.supported_currencies as CurrencyCode[])
+        : [r.default_currency as CurrencyCode, 'USD'],
       isEnabled: Boolean(r.is_enabled),
       launchPhase: String(r.launch_phase),
+      dialCode: String(r.dial_code),
+      sortOrder: Number(r.sort_order),
+      taxConfig: {
+        vatRatePercent: Number(r.vat_rate_percent),
+        importDutyPercent: Number(r.import_duty_percent),
+        clearingFeeUsd: Number(r.clearing_fee_usd),
+        taxLabel: String(r.tax_label),
+      },
+      deliveryNotes: String(r.delivery_notes),
     }));
+  }
+
+  private async getDeliveryDestinationsTx(client?: PoolClient): Promise<DeliveryDestination[]> {
+    const sql = `
+      SELECT COALESCE(external_id, id::text) AS ext_id, country_code, city_or_zone, region_type,
+             base_shipping_fee::float8 AS base_shipping_fee, currency_code, estimated_days_min,
+             estimated_days_max, carrier_name, cash_on_delivery, is_active
+      FROM delivery_destinations
+      ORDER BY country_code, region_type, id
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      countryCode: r.country_code as CountryCode,
+      cityOrZone: String(r.city_or_zone),
+      regionType: r.region_type as DeliveryDestination['regionType'],
+      baseShippingFee: Number(r.base_shipping_fee),
+      currencyCode: r.currency_code as CurrencyCode,
+      estimatedDaysMin: Number(r.estimated_days_min),
+      estimatedDaysMax: Number(r.estimated_days_max),
+      carrierName: String(r.carrier_name),
+      cashOnDelivery: Boolean(r.cash_on_delivery),
+      isActive: Boolean(r.is_active),
+    }));
+  }
+
+  private async getFxProviderConfigTx(client?: PoolClient): Promise<FxProviderConfig> {
+    const defaults = buildCoreReferenceData().fxProviderConfig;
+    const sql = `SELECT * FROM fx_provider_configs WHERE id = 'primary-fx' LIMIT 1`;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    if (!res.rowCount) return defaults;
+    const r = res.rows[0];
+    return {
+      id: String(r.id),
+      providerName: String(r.provider_name),
+      endpointUrl: String(r.endpoint_url),
+      baseCurrency: String(r.base_currency) as CurrencyCode,
+      refreshIntervalMinutes: Number(r.refresh_interval_minutes),
+      authHeaderEnv: r.auth_header_env ? String(r.auth_header_env) : undefined,
+      isEnabled: Boolean(r.is_enabled),
+      lastSyncAt: r.last_sync_at ? iso(r.last_sync_at) : null,
+      lastStatus: (r.last_status as FxProviderConfig['lastStatus']) ?? 'configured',
+      lastError: r.last_error ? String(r.last_error) : null,
+    };
+  }
+
+  private async getFxRateHistoryTx(client?: PoolClient): Promise<FxRateHistoryEntry[]> {
+    const sql = `
+      SELECT id::text AS id, base_currency, quote_currency, rate::float8 AS rate, provider_name, fetched_at
+      FROM fx_rate_history
+      ORDER BY fetched_at DESC
+      LIMIT 140
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      baseCurrency: r.base_currency as CurrencyCode,
+      quoteCurrency: r.quote_currency as CurrencyCode,
+      rate: Number(r.rate),
+      providerName: String(r.provider_name),
+      fetchedAt: iso(r.fetched_at),
+    }));
+  }
+
+  private async getUserCountryScopesMapTx(client?: PoolClient): Promise<Map<string, AdminCountryScope[]>> {
+    const sql = `
+      SELECT COALESCE(u.external_id, u.id::text) AS user_ext_id,
+             acs.country_code, acs.can_manage_settings, acs.can_moderate_listings,
+             acs.can_verify_vendors, acs.can_manage_connectors
+      FROM admin_country_scopes acs
+      JOIN users u ON u.id = acs.user_id
+    `;
+    const res = client ? await client.query(sql) : await pgQuery(sql);
+    const map = new Map<string, AdminCountryScope[]>();
+    for (const r of res.rows) {
+      const uid = String(r.user_ext_id);
+      const list = map.get(uid) ?? [];
+      list.push({
+        userId: uid,
+        countryCode: String(r.country_code) as CountryCode | '*',
+        canManageSettings: Boolean(r.can_manage_settings),
+        canModerateListings: Boolean(r.can_moderate_listings),
+        canVerifyVendors: Boolean(r.can_verify_vendors),
+        canManageConnectors: Boolean(r.can_manage_connectors),
+      });
+      map.set(uid, list);
+    }
+    return map;
   }
 
   private async getCategoriesTx(client?: PoolClient): Promise<Category[]> {
@@ -193,19 +311,24 @@ export class PostgresRepository implements MarketHubRepository {
     const sql = `
       SELECT COALESCE(l.external_id, l.id::text) AS ext_id,
              COALESCE(p.external_id, p.id::text) AS product_ext_id,
+             COALESCE(v.external_id, v.id::text) AS seller_ext_id,
              COALESCE(mc.external_id, m.slug, 'mkt-vendor-portal') AS marketplace_ext_id,
              COALESCE(s.external_id, s.id::text) AS store_ext_id,
              l.external_listing_id, l.seller_name, l.seller_location, l.country_code,
+             COALESCE(l.seller_country_code, l.country_code, 'RW') AS seller_country_code,
+             l.available_countries, l.delivery_destinations, l.listing_type,
              l.raw_title, l.product_url, l.image_url, l.condition, l.availability,
              l.stock_quantity, l.current_price::float8 AS current_price,
              l.original_price::float8 AS original_price, l.currency_code, l.data_provenance,
              l.purchase_channel, l.is_sponsored, l.is_approved, l.is_reported, l.report_reason,
+             COALESCE(l.last_verified_at, l.last_scanned_at) AS last_verified_at,
              l.last_scanned_at, l.created_at
       FROM product_listings l
       JOIN products p ON p.id = l.product_id
       LEFT JOIN marketplaces m ON m.id = l.marketplace_id
       LEFT JOIN marketplace_connectors mc ON mc.marketplace_id = m.id
       LEFT JOIN stores s ON s.id = l.store_id
+      LEFT JOIN vendors v ON v.id = COALESCE(l.seller_id, s.vendor_id)
       WHERE l.deleted_at IS NULL ${onlyApproved ? 'AND l.is_approved = TRUE' : ''}
       ORDER BY l.created_at DESC
     `;
@@ -213,12 +336,19 @@ export class PostgresRepository implements MarketHubRepository {
     return res.rows.map((r) => ({
       id: String(r.ext_id),
       productId: String(r.product_ext_id),
+      sellerId: r.seller_ext_id ? String(r.seller_ext_id) : undefined,
       marketplaceId: String(r.marketplace_ext_id),
       storeId: r.store_ext_id ? String(r.store_ext_id) : undefined,
       externalListingId: r.external_listing_id ? String(r.external_listing_id) : undefined,
       sellerName: String(r.seller_name),
       sellerLocation: String(r.seller_location),
       countryCode: r.country_code as CountryCode,
+      sellerCountryCode: String(r.seller_country_code) as CountryCode,
+      availableCountries: Array.isArray(r.available_countries) && r.available_countries.length
+        ? (r.available_countries as CountryCode[])
+        : [r.country_code as CountryCode],
+      deliveryDestinations: Array.isArray(r.delivery_destinations) ? (r.delivery_destinations as string[]) : [],
+      listingType: (r.listing_type as ListingType) || 'local_stock',
       rawTitle: String(r.raw_title),
       productUrl: String(r.product_url),
       imageUrl: r.image_url ? String(r.image_url) : undefined,
@@ -234,6 +364,7 @@ export class PostgresRepository implements MarketHubRepository {
       isApproved: Boolean(r.is_approved),
       isReported: Boolean(r.is_reported),
       reportReason: r.report_reason ? String(r.report_reason) : undefined,
+      lastVerifiedAt: iso(r.last_verified_at),
       lastScannedAt: iso(r.last_scanned_at),
       createdAt: iso(r.created_at),
     }));
@@ -244,6 +375,7 @@ export class PostgresRepository implements MarketHubRepository {
       SELECT COALESCE(ph.external_id, ph.id::text) AS ext_id,
              COALESCE(l.external_id, l.id::text) AS listing_ext_id,
              COALESCE(p.external_id, p.id::text) AS product_ext_id,
+             COALESCE(ph.country_code, l.seller_country_code, l.country_code, 'RW') AS country_code,
              ph.previous_price::float8 AS previous_price,
              COALESCE(ph.new_price, ph.price)::float8 AS new_price,
              ph.price::float8 AS price,
@@ -251,6 +383,8 @@ export class PostgresRepository implements MarketHubRepository {
              ph.currency_code,
              COALESCE(ph.normalized_currency, 'RWF') AS normalized_currency,
              ph.normalized_rwf::float8 AS normalized_rwf,
+             ph.normalized_usd::float8 AS normalized_usd,
+             ph.fx_rate_snapshot::float8 AS fx_rate_snapshot,
              COALESCE(ph.source, l.seller_name) AS source,
              ph.availability_before,
              ph.availability_after,
@@ -267,6 +401,7 @@ export class PostgresRepository implements MarketHubRepository {
       id: String(r.ext_id),
       listingId: String(r.listing_ext_id),
       productId: String(r.product_ext_id),
+      countryCode: r.country_code as CountryCode,
       previousPrice: r.previous_price !== null ? Number(r.previous_price) : null,
       newPrice: Number(r.new_price),
       price: Number(r.price),
@@ -274,6 +409,8 @@ export class PostgresRepository implements MarketHubRepository {
       currencyCode: r.currency_code as CurrencyCode,
       normalizedCurrency: r.normalized_currency as CurrencyCode,
       normalizedRwf: Number(r.normalized_rwf),
+      normalizedUsd: r.normalized_usd !== null ? Number(r.normalized_usd) : undefined,
+      fxRateSnapshot: r.fx_rate_snapshot !== null ? Number(r.fx_rate_snapshot) : undefined,
       source: String(r.source),
       availabilityBefore: (r.availability_before as AvailabilityStatus) ?? null,
       availabilityAfter: (r.availability_after as AvailabilityStatus) ?? null,
@@ -297,10 +434,12 @@ export class PostgresRepository implements MarketHubRepository {
   }
 
   async getBootstrapData(): Promise<BootstrapPayload> {
-    const [countries, currencies, categories, products, listings, connectors, settings, storesRes, vendorsRes, plansRes] =
+    const [countries, currencies, deliveryDestinations, fxProviderConfig, categories, products, listings, connectors, settings, storesRes, vendorsRes, plansRes] =
       await Promise.all([
         this.getCountriesTx(),
         this.getCurrenciesTx(),
+        this.getDeliveryDestinationsTx(),
+        this.getFxProviderConfigTx(),
         this.getCategoriesTx(),
         this.getProductsTx(true),
         this.getListingsTx(true),
@@ -309,11 +448,12 @@ export class PostgresRepository implements MarketHubRepository {
         pgQuery(`
           SELECT COALESCE(s.external_id, s.id::text) AS ext_id, COALESCE(v.external_id, v.id::text) AS vendor_ext_id,
                  s.name, s.slug, COALESCE(s.description, '') AS description, COALESCE(s.website_url, '') AS website_url,
-                 s.location_label, s.country_code, s.is_active, s.created_at
+                 s.location_label, s.country_code, s.default_currency, s.delivery_destinations, s.is_active, s.created_at
           FROM stores s JOIN vendors v ON v.id = s.vendor_id WHERE s.is_active = TRUE AND s.deleted_at IS NULL
         `),
         pgQuery(`
-          SELECT COALESCE(external_id, id::text) AS ext_id, business_name, city, country_code, verification_status, internal_checkout_enabled
+          SELECT COALESCE(external_id, id::text) AS ext_id, business_name, city, country_code, supported_countries,
+                 COALESCE(cross_border_enabled, FALSE) AS cross_border_enabled, verification_status, internal_checkout_enabled
           FROM vendors WHERE verification_status = 'approved' AND deleted_at IS NULL
         `),
         pgQuery(`SELECT id, name, target_audience, monthly_price_rwf::float8 AS monthly_price_rwf, max_listings, csv_bulk_import, market_intel_access, commission_rate_percent::float8 AS commission_rate_percent FROM subscription_plans ORDER BY monthly_price_rwf ASC`),
@@ -328,6 +468,8 @@ export class PostgresRepository implements MarketHubRepository {
       websiteUrl: String(r.website_url),
       locationLabel: String(r.location_label),
       countryCode: r.country_code as CountryCode,
+      defaultCurrency: r.default_currency ? (String(r.default_currency) as CurrencyCode) : undefined,
+      deliveryDestinations: Array.isArray(r.delivery_destinations) ? (r.delivery_destinations as string[]) : [],
       isActive: Boolean(r.is_active),
       createdAt: iso(r.created_at),
     }));
@@ -337,6 +479,10 @@ export class PostgresRepository implements MarketHubRepository {
       businessName: String(r.business_name),
       city: String(r.city),
       countryCode: r.country_code as CountryCode,
+      supportedCountries: Array.isArray(r.supported_countries)
+        ? (r.supported_countries as CountryCode[])
+        : [r.country_code as CountryCode],
+      crossBorderEnabled: Boolean(r.cross_border_enabled),
       verificationStatus: r.verification_status as Vendor['verificationStatus'],
       internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
     }));
@@ -355,6 +501,8 @@ export class PostgresRepository implements MarketHubRepository {
     return {
       countries,
       currencies,
+      deliveryDestinations,
+      fxProviderConfig,
       categories,
       products,
       listings,
@@ -383,13 +531,19 @@ export class PostgresRepository implements MarketHubRepository {
       .map((product) => {
         const listings = allListings.filter((l) => {
           if (l.productId !== product.id) return false;
-          if (query.country && l.countryCode !== query.country) return false;
+          if (query.country) {
+            if (query.localOnly) {
+              if ((l.sellerCountryCode || l.countryCode) !== query.country) return false;
+            } else if (!isListingAvailableInCountry(l, query.country)) {
+              return false;
+            }
+          }
           if (query.condition && l.condition !== query.condition) return false;
           if (query.availability && l.availability !== query.availability) return false;
           if (seller && !l.sellerName.toLowerCase().includes(seller)) return false;
           return true;
         });
-        const analytics = computePriceAnalytics(listings, query.currency, currencies);
+        const analytics = computePriceAnalytics(listings, query.currency, currencies, query.country);
         return { product, listings, analytics };
       })
       .filter(({ product, listings, analytics }) => {
@@ -433,22 +587,44 @@ export class PostgresRepository implements MarketHubRepository {
     return results;
   }
 
-  async getProductDetail(idOrSlug: string, currency: CurrencyCode): Promise<ProductDetailResult | null> {
+  async getProductDetail(
+    idOrSlug: string,
+    currency: CurrencyCode,
+    country?: CountryCode | '',
+  ): Promise<ProductDetailResult | null> {
     const products = await this.getProductsTx(false);
     const product = products.find((p) => p.id === idOrSlug || p.canonicalSlug === idOrSlug);
     if (!product) return null;
 
     await pgQuery(`UPDATE products SET view_count = view_count + 1 WHERE external_id = $1 OR canonical_slug = $1`, [idOrSlug]);
-    const [currencies, categories, listings, history] = await Promise.all([
+    const [countries, currencies, categories, listings, history, allDestinations] = await Promise.all([
+      this.getCountriesTx(),
       this.getCurrenciesTx(),
       this.getCategoriesTx(),
       this.getListingsTx(true),
       this.getPriceHistoryTx(product.id),
+      this.getDeliveryDestinationsTx(),
     ]);
-    const productListings = listings.filter((l) => l.productId === product.id);
-    const analytics = computePriceAnalytics(productListings, currency, currencies);
+    const allProductListings = listings.filter((l) => l.productId === product.id);
+    const productListings = country
+      ? allProductListings.filter((l) => isListingAvailableInCountry(l, country))
+      : allProductListings;
+    const analytics = computePriceAnalytics(productListings, currency, currencies, country);
+    const filteredHistory = history.filter(
+      (h) => !country || !h.countryCode || h.countryCode === country || productListings.some((l) => l.id === h.listingId),
+    );
     const category = categories.find((c) => c.id === product.categoryId);
-    return { product, category, listings: productListings, analytics, history };
+    const selectedCountry = country ? countries.find((c) => c.code === country) : countries.find((c) => c.code === 'RW');
+    const deliveryDestinations = allDestinations.filter((d) => d.isActive && (!country || d.countryCode === country));
+    return {
+      product,
+      category,
+      listings: productListings,
+      analytics,
+      history: filteredHistory,
+      deliveryDestinations,
+      selectedCountry,
+    };
   }
 
   async getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult> {
@@ -463,9 +639,11 @@ export class PostgresRepository implements MarketHubRepository {
     ]);
 
     const productSummaries = products.map((p) => {
-      const pListings = listings.filter((l) => l.productId === p.id && (!country || l.countryCode === country));
-      const analytics = computePriceAnalytics(pListings, currency, currencies);
-      const pHist = history.filter((h) => h.productId === p.id);
+      const pListings = listings.filter((l) => l.productId === p.id && isListingAvailableInCountry(l, country));
+      const analytics = computePriceAnalytics(pListings, currency, currencies, country);
+      const pHist = history.filter(
+        (h) => h.productId === p.id && (!country || h.countryCode === country || pListings.some((l) => l.id === h.listingId)),
+      );
       let priceChangePercent = 0;
       if (pHist.length >= 2) {
         const oldest = pHist[0].normalizedRwf;
@@ -479,7 +657,7 @@ export class PostgresRepository implements MarketHubRepository {
       const count = products.filter((p) => p.categoryId === cat.id).length;
       const listingsCount = listings.filter((l) => {
         const prod = products.find((p) => p.id === l.productId);
-        return prod?.categoryId === cat.id && (!country || l.countryCode === country);
+        return prod?.categoryId === cat.id && isListingAvailableInCountry(l, country);
       }).length;
       return { category: cat.name, slug: cat.slug, products: count, listings: listingsCount };
     });
@@ -503,7 +681,7 @@ export class PostgresRepository implements MarketHubRepository {
       recentSearches,
       totals: {
         products: products.length,
-        listings: listings.filter((l) => !country || l.countryCode === country).length,
+        listings: listings.filter((l) => isListingAvailableInCountry(l, country)).length,
         activeConnectors: connectors.filter((c) => c.status === 'active').length,
         totalSearches: products.reduce((acc, p) => acc + p.searchCount, 0),
       },
@@ -536,16 +714,32 @@ export class PostgresRepository implements MarketHubRepository {
          RETURNING *, 'super_admin' AS role_slug`,
         [extId, input.email.toLowerCase(), input.passwordHash, input.fullName, roleId],
       );
-      await this.insertAuditTx(client, input.email, 'CLAIM_SUPER_ADMIN', 'user', extId, 'First-run Super Admin access claimed.');
       const r = uRes.rows[0];
+      const uId = String(r.external_id || r.id);
+      await client.query(
+        `INSERT INTO admin_country_scopes (user_id, country_code, can_manage_settings, can_moderate_listings, can_verify_vendors, can_manage_connectors)
+         VALUES ($1, '*', TRUE, TRUE, TRUE, TRUE) ON CONFLICT (user_id, country_code) DO NOTHING`,
+        [r.id],
+      );
+      await this.insertAuditTx(client, input.email, 'CLAIM_SUPER_ADMIN', 'user', extId, 'First-run Super Admin access claimed.');
       return {
-        id: String(r.external_id || r.id),
+        id: uId,
         email: String(r.email),
         passwordHash: String(r.password_hash),
         fullName: String(r.full_name),
         role: 'super_admin',
         countryCode: r.country_code as CountryCode,
         preferredCurrency: r.preferred_currency as CurrencyCode,
+        countryScopes: [
+          {
+            userId: uId,
+            countryCode: '*',
+            canManageSettings: true,
+            canModerateListings: true,
+            canVerifyVendors: true,
+            canManageConnectors: true,
+          },
+        ],
         isActive: Boolean(r.is_active),
         createdAt: iso(r.created_at),
       };
@@ -559,14 +753,25 @@ export class PostgresRepository implements MarketHubRepository {
       );
       if (existing.rowCount && existing.rows[0]) {
         const r = existing.rows[0];
+        const uId = String(r.external_id || r.id);
         return {
-          id: String(r.external_id || r.id),
+          id: uId,
           email: String(r.email),
           passwordHash: String(r.password_hash),
           fullName: String(r.full_name),
           role: 'super_admin',
           countryCode: r.country_code as CountryCode,
           preferredCurrency: r.preferred_currency as CurrencyCode,
+          countryScopes: [
+            {
+              userId: uId,
+              countryCode: '*',
+              canManageSettings: true,
+              canModerateListings: true,
+              canVerifyVendors: true,
+              canManageConnectors: true,
+            },
+          ],
           isActive: Boolean(r.is_active),
           createdAt: iso(r.created_at),
         };
@@ -581,14 +786,25 @@ export class PostgresRepository implements MarketHubRepository {
         [email.toLowerCase(), passwordHash, roleId],
       );
       const r = res.rows[0];
+      const uId = String(r.external_id || r.id);
       return {
-        id: String(r.external_id || r.id),
+        id: uId,
         email: String(r.email),
         passwordHash: String(r.password_hash),
         fullName: String(r.full_name),
         role: 'super_admin',
         countryCode: r.country_code as CountryCode,
         preferredCurrency: r.preferred_currency as CurrencyCode,
+        countryScopes: [
+          {
+            userId: uId,
+            countryCode: '*',
+            canManageSettings: true,
+            canModerateListings: true,
+            canVerifyVendors: true,
+            canManageConnectors: true,
+          },
+        ],
         isActive: Boolean(r.is_active),
         createdAt: iso(r.created_at),
       };
@@ -602,14 +818,17 @@ export class PostgresRepository implements MarketHubRepository {
     );
     if (!res.rowCount) return null;
     const r = res.rows[0];
+    const uId = String(r.external_id || r.id);
+    const scopesMap = await this.getUserCountryScopesMapTx();
     return {
-      id: String(r.external_id || r.id),
+      id: uId,
       email: String(r.email),
       passwordHash: String(r.password_hash),
       fullName: String(r.full_name),
       role: r.role_slug as UserRole,
       countryCode: r.country_code as CountryCode,
       preferredCurrency: r.preferred_currency as CurrencyCode,
+      countryScopes: scopesMap.get(uId) ?? [],
       isActive: Boolean(r.is_active),
       createdAt: iso(r.created_at),
     };
@@ -622,14 +841,17 @@ export class PostgresRepository implements MarketHubRepository {
     );
     if (!res.rowCount) return null;
     const r = res.rows[0];
+    const uId = String(r.external_id || r.id);
+    const scopesMap = await this.getUserCountryScopesMapTx();
     return {
-      id: String(r.external_id || r.id),
+      id: uId,
       email: String(r.email),
       passwordHash: String(r.password_hash),
       fullName: String(r.full_name),
       role: r.role_slug as UserRole,
       countryCode: r.country_code as CountryCode,
       preferredCurrency: r.preferred_currency as CurrencyCode,
+      countryScopes: scopesMap.get(uId) ?? [],
       isActive: Boolean(r.is_active),
       createdAt: iso(r.created_at),
     };
@@ -646,11 +868,13 @@ export class PostgresRepository implements MarketHubRepository {
     const roleRes = await pgQuery<{ id: number }>(`SELECT id FROM roles WHERE slug = $1`, [input.role]);
     const roleId = roleRes.rows[0]?.id;
     if (!roleId) throw new Error(`Role "${input.role}" is missing in roles table.`);
+    const countries = await this.getCountriesTx();
+    const defaultCurr = countries.find((c) => c.code === input.countryCode)?.defaultCurrency ?? 'RWF';
     const res = await pgQuery(
       `INSERT INTO users (external_id, email, password_hash, full_name, role_id, country_code, preferred_currency, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, 'RWF', TRUE)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
        RETURNING *`,
-      [extId, input.email.toLowerCase(), input.passwordHash, input.fullName, roleId, input.countryCode],
+      [extId, input.email.toLowerCase(), input.passwordHash, input.fullName, roleId, input.countryCode, defaultCurr],
     );
     const r = res.rows[0];
     return {
@@ -661,6 +885,7 @@ export class PostgresRepository implements MarketHubRepository {
       role: input.role,
       countryCode: r.country_code as CountryCode,
       preferredCurrency: r.preferred_currency as CurrencyCode,
+      countryScopes: [],
       isActive: Boolean(r.is_active),
       createdAt: iso(r.created_at),
     };
@@ -674,14 +899,17 @@ export class PostgresRepository implements MarketHubRepository {
     if (!userRes.rowCount) return null;
     const uRow = userRes.rows[0];
     const pgUserId = Number(uRow.id);
+    const uExtId = String(uRow.external_id || uRow.id);
+    const scopesMap = await this.getUserCountryScopesMapTx();
     const user: UserAccount = {
-      id: String(uRow.external_id || uRow.id),
+      id: uExtId,
       email: String(uRow.email),
       passwordHash: String(uRow.password_hash),
       fullName: String(uRow.full_name),
       role: uRow.role_slug as UserRole,
       countryCode: uRow.country_code as CountryCode,
       preferredCurrency: uRow.preferred_currency as CurrencyCode,
+      countryScopes: scopesMap.get(uExtId) ?? [],
       isActive: Boolean(uRow.is_active),
       createdAt: iso(uRow.created_at),
     };
@@ -749,6 +977,10 @@ export class PostgresRepository implements MarketHubRepository {
         contactEmail: String(vr.contact_email),
         contactPhone: String(vr.contact_phone || ''),
         countryCode: vr.country_code as CountryCode,
+        supportedCountries: Array.isArray(vr.supported_countries)
+          ? (vr.supported_countries as CountryCode[])
+          : [vr.country_code as CountryCode],
+        crossBorderEnabled: Boolean(vr.cross_border_enabled),
         city: String(vr.city),
         verificationStatus: vr.verification_status,
         internalCheckoutEnabled: Boolean(vr.internal_checkout_enabled),
@@ -767,6 +999,8 @@ export class PostgresRepository implements MarketHubRepository {
           websiteUrl: String(sr.website_url || ''),
           locationLabel: String(sr.location_label),
           countryCode: sr.country_code as CountryCode,
+          defaultCurrency: sr.default_currency ? (String(sr.default_currency) as CurrencyCode) : undefined,
+          deliveryDestinations: Array.isArray(sr.delivery_destinations) ? (sr.delivery_destinations as string[]) : [],
           isActive: Boolean(sr.is_active),
           createdAt: iso(sr.created_at),
         };
@@ -878,6 +1112,7 @@ export class PostgresRepository implements MarketHubRepository {
     items: { listingId: string; quantity: number }[];
     shippingAddress: string;
     paymentProvider: string;
+    countryCode?: CountryCode;
   }): Promise<OrderRecord> {
     return withTransaction(async (client) => {
       const settings = await this.getSettingsTx(client);
@@ -976,6 +1211,7 @@ export class PostgresRepository implements MarketHubRepository {
         orderNumber,
         customerUserId: input.customerUserId,
         vendorId: primaryVendorExtId,
+        countryCode: input.countryCode,
         status: 'pending',
         subtotalAmount: subtotalRwf,
         commissionAmount,
@@ -1013,6 +1249,14 @@ export class PostgresRepository implements MarketHubRepository {
       if (!uRes.rowCount) throw new Error('User account not found.');
       const pgUserId = uRes.rows[0].id;
 
+      const supportedCountries =
+        input.supportedCountries && input.supportedCountries.length
+          ? input.supportedCountries
+          : input.crossBorderEnabled
+            ? ([input.countryCode, 'RW', 'KE', 'UG', 'TZ', 'BI', 'CD'].filter((v, i, a) => a.indexOf(v) === i) as CountryCode[])
+            : [input.countryCode];
+      const deliveryDestinations = input.deliveryDestinations ?? [`${input.city}, ${input.countryCode}`];
+
       const vExist = await client.query(`SELECT * FROM vendors WHERE owner_user_id = $1 AND deleted_at IS NULL LIMIT 1`, [pgUserId]);
       let pgVendorId: number;
       let vendor: Vendor;
@@ -1020,9 +1264,20 @@ export class PostgresRepository implements MarketHubRepository {
       if (!vExist.rowCount) {
         const extId = `vnd-${Date.now()}`;
         const ins = await client.query(
-          `INSERT INTO vendors (external_id, owner_user_id, business_name, registration_number, contact_email, contact_phone, country_code, city, verification_status, internal_checkout_enabled, subscription_plan_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', FALSE, 'plan-starter') RETURNING *`,
-          [extId, pgUserId, input.businessName, input.registrationNumber || 'PENDING-RDB', input.ownerEmail, input.contactPhone, input.countryCode, input.city],
+          `INSERT INTO vendors (external_id, owner_user_id, business_name, registration_number, contact_email, contact_phone, country_code, supported_countries, cross_border_enabled, city, verification_status, internal_checkout_enabled, subscription_plan_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, 'pending', FALSE, 'plan-starter') RETURNING *`,
+          [
+            extId,
+            pgUserId,
+            input.businessName,
+            input.registrationNumber || 'PENDING-RDB',
+            input.ownerEmail,
+            input.contactPhone,
+            input.countryCode,
+            JSON.stringify(supportedCountries),
+            Boolean(input.crossBorderEnabled),
+            input.city,
+          ],
         );
         const r = ins.rows[0];
         pgVendorId = Number(r.id);
@@ -1034,6 +1289,8 @@ export class PostgresRepository implements MarketHubRepository {
           contactEmail: String(r.contact_email),
           contactPhone: String(r.contact_phone || ''),
           countryCode: r.country_code as CountryCode,
+          supportedCountries,
+          crossBorderEnabled: Boolean(r.cross_border_enabled),
           city: String(r.city),
           verificationStatus: r.verification_status,
           internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
@@ -1044,8 +1301,17 @@ export class PostgresRepository implements MarketHubRepository {
         const cur = vExist.rows[0];
         pgVendorId = Number(cur.id);
         const upd = await client.query(
-          `UPDATE vendors SET business_name = $2, registration_number = COALESCE(NULLIF($3, ''), registration_number), contact_phone = COALESCE(NULLIF($4, ''), contact_phone), city = $5, country_code = $6, updated_at = NOW() WHERE id = $1 RETURNING *`,
-          [pgVendorId, input.businessName, input.registrationNumber, input.contactPhone, input.city, input.countryCode],
+          `UPDATE vendors SET business_name = $2, registration_number = COALESCE(NULLIF($3, ''), registration_number), contact_phone = COALESCE(NULLIF($4, ''), contact_phone), city = $5, country_code = $6, supported_countries = $7::jsonb, cross_border_enabled = COALESCE($8, cross_border_enabled), updated_at = NOW() WHERE id = $1 RETURNING *`,
+          [
+            pgVendorId,
+            input.businessName,
+            input.registrationNumber,
+            input.contactPhone,
+            input.city,
+            input.countryCode,
+            JSON.stringify(supportedCountries),
+            typeof input.crossBorderEnabled === 'boolean' ? input.crossBorderEnabled : null,
+          ],
         );
         const r = upd.rows[0];
         vendor = {
@@ -1056,6 +1322,8 @@ export class PostgresRepository implements MarketHubRepository {
           contactEmail: String(r.contact_email),
           contactPhone: String(r.contact_phone || ''),
           countryCode: r.country_code as CountryCode,
+          supportedCountries: Array.isArray(r.supported_countries) ? (r.supported_countries as CountryCode[]) : supportedCountries,
+          crossBorderEnabled: Boolean(r.cross_border_enabled),
           city: String(r.city),
           verificationStatus: r.verification_status,
           internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
@@ -1070,9 +1338,9 @@ export class PostgresRepository implements MarketHubRepository {
         const extId = `str-${Date.now()}`;
         const slug = `${input.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-4)}`;
         const ins = await client.query(
-          `INSERT INTO stores (external_id, vendor_id, name, slug, description, website_url, location_label, country_code, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE) RETURNING *`,
-          [extId, pgVendorId, input.storeName, slug, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode],
+          `INSERT INTO stores (external_id, vendor_id, name, slug, description, website_url, location_label, country_code, delivery_destinations, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, TRUE) RETURNING *`,
+          [extId, pgVendorId, input.storeName, slug, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode, JSON.stringify(deliveryDestinations)],
         );
         const r = ins.rows[0];
         store = {
@@ -1084,14 +1352,15 @@ export class PostgresRepository implements MarketHubRepository {
           websiteUrl: String(r.website_url || ''),
           locationLabel: String(r.location_label),
           countryCode: r.country_code as CountryCode,
+          deliveryDestinations,
           isActive: Boolean(r.is_active),
           createdAt: iso(r.created_at),
         };
       } else {
         const cur = sExist.rows[0];
         const upd = await client.query(
-          `UPDATE stores SET name = $2, description = $3, website_url = $4, location_label = $5, country_code = $6, updated_at = NOW() WHERE id = $1 RETURNING *`,
-          [cur.id, input.storeName, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode],
+          `UPDATE stores SET name = $2, description = $3, website_url = $4, location_label = $5, country_code = $6, delivery_destinations = $7::jsonb, updated_at = NOW() WHERE id = $1 RETURNING *`,
+          [cur.id, input.storeName, input.description, input.websiteUrl, `${input.city}, ${input.countryCode}`, input.countryCode, JSON.stringify(deliveryDestinations)],
         );
         const r = upd.rows[0];
         store = {
@@ -1103,6 +1372,7 @@ export class PostgresRepository implements MarketHubRepository {
           websiteUrl: String(r.website_url || ''),
           locationLabel: String(r.location_label),
           countryCode: r.country_code as CountryCode,
+          deliveryDestinations: Array.isArray(r.delivery_destinations) ? (r.delivery_destinations as string[]) : deliveryDestinations,
           isActive: Boolean(r.is_active),
           createdAt: iso(r.created_at),
         };
@@ -1120,7 +1390,7 @@ export class PostgresRepository implements MarketHubRepository {
       const pgUserId = uRes.rows[0]?.id;
 
       const vRes = pgUserId
-        ? await client.query(`SELECT v.*, s.id AS store_pg_id, COALESCE(s.external_id, s.id::text) AS store_ext_id, s.name AS store_name, s.location_label FROM vendors v LEFT JOIN stores s ON s.vendor_id = v.id WHERE v.owner_user_id = $1 LIMIT 1`, [pgUserId])
+        ? await client.query(`SELECT v.*, COALESCE(v.external_id, v.id::text) AS vendor_ext_id, s.id AS store_pg_id, COALESCE(s.external_id, s.id::text) AS store_ext_id, s.name AS store_name, s.location_label, s.delivery_destinations AS store_delivery FROM vendors v LEFT JOIN stores s ON s.vendor_id = v.id WHERE v.owner_user_id = $1 LIMIT 1`, [pgUserId])
         : null;
       const vRow = vRes?.rows[0];
 
@@ -1177,18 +1447,51 @@ export class PostgresRepository implements MarketHubRepository {
       const sellerLocation = String(vRow?.location_label || 'Kigali, Rwanda');
       const countryCode = (vRow?.country_code || 'RW') as CountryCode;
       const purchaseChannel = vRow?.internal_checkout_enabled ? 'internal_checkout' : 'external_seller';
+      const availableCountries =
+        input.availableCountries && input.availableCountries.length
+          ? input.availableCountries
+          : Array.isArray(vRow?.supported_countries) && vRow.supported_countries.length
+            ? (vRow.supported_countries as CountryCode[])
+            : [countryCode];
+      const deliveryDestinations =
+        input.deliveryDestinations && input.deliveryDestinations.length
+          ? input.deliveryDestinations
+          : Array.isArray(vRow?.store_delivery)
+            ? (vRow.store_delivery as string[])
+            : [sellerLocation];
+      const listingType: ListingType = input.listingType ?? (availableCountries.length > 1 ? 'cross_border' : 'local_stock');
 
       const insL = await client.query<{ id: number }>(
-        `INSERT INTO product_listings (external_id, product_id, marketplace_id, store_id, seller_name, seller_location, country_code, raw_title, product_url, condition, availability, stock_quantity, current_price, currency_code, data_provenance, purchase_channel, is_approved)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'verified_vendor', $15, TRUE) RETURNING id`,
-        [lstExtId, pgProdId, pgMktId, vRow?.store_pg_id ?? null, sellerName, sellerLocation, countryCode, input.name, input.productUrl, input.condition, availability, Math.max(0, Math.floor(input.stockQuantity)), input.price, input.currencyCode, purchaseChannel],
+        `INSERT INTO product_listings (external_id, product_id, marketplace_id, store_id, seller_id, seller_country_code, available_countries, delivery_destinations, listing_type, seller_name, seller_location, country_code, raw_title, product_url, condition, availability, stock_quantity, current_price, currency_code, data_provenance, purchase_channel, is_approved, last_verified_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $6, $12, $13, $14, $15, $16, $17, $18, 'verified_vendor', $19, TRUE, NOW()) RETURNING id`,
+        [
+          lstExtId,
+          pgProdId,
+          pgMktId,
+          vRow?.store_pg_id ?? null,
+          vRow?.id ?? null,
+          countryCode,
+          JSON.stringify(availableCountries),
+          JSON.stringify(deliveryDestinations),
+          listingType,
+          sellerName,
+          sellerLocation,
+          input.name,
+          input.productUrl,
+          input.condition,
+          availability,
+          Math.max(0, Math.floor(input.stockQuantity)),
+          input.price,
+          input.currencyCode,
+          purchaseChannel,
+        ],
       );
       const pgListingId = insL.rows[0].id;
 
       await client.query(
-        `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
-         VALUES ($1, $2, $3, NULL, $4, $4, $5, $5, 'RWF', $6, $7, $8)`,
-        [`ph-${Date.now()}`, pgListingId, pgProdId, input.price, input.currencyCode, convertCurrency(input.price, input.currencyCode, 'RWF', currencies), `${sellerName} (Vendor Portal)`, availability],
+        `INSERT INTO price_history (external_id, listing_id, product_id, country_code, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
+         VALUES ($1, $2, $3, $4, NULL, $5, $5, $6, $6, 'RWF', $7, $8, $9)`,
+        [`ph-${Date.now()}`, pgListingId, pgProdId, countryCode, input.price, input.currencyCode, convertCurrency(input.price, input.currencyCode, 'RWF', currencies), `${sellerName} (Vendor Portal)`, availability],
       );
 
       let matchQueued = false;
@@ -1208,11 +1511,16 @@ export class PostgresRepository implements MarketHubRepository {
       const listing: ProductListing = {
         id: lstExtId,
         productId: product.id,
+        sellerId: vRow?.vendor_ext_id ? String(vRow.vendor_ext_id) : undefined,
         marketplaceId: 'con-vendor-portal',
         storeId: vRow?.store_ext_id ? String(vRow.store_ext_id) : undefined,
         sellerName,
         sellerLocation,
         countryCode,
+        sellerCountryCode: countryCode,
+        availableCountries,
+        deliveryDestinations,
+        listingType,
         rawTitle: input.name,
         productUrl: input.productUrl,
         condition: input.condition,
@@ -1225,6 +1533,7 @@ export class PostgresRepository implements MarketHubRepository {
         purchaseChannel,
         isSponsored: false,
         isApproved: true,
+        lastVerifiedAt: now,
         lastScannedAt: now,
         createdAt: now,
       };
@@ -1261,6 +1570,9 @@ export class PostgresRepository implements MarketHubRepository {
         condition: row.condition,
         stockQuantity: row.stockQuantity,
         productUrl: row.productUrl,
+        listingType: row.listingType,
+        availableCountries: row.availableCountries,
+        deliveryDestinations: row.deliveryDestinations,
       });
       importedCount += 1;
     }
@@ -1580,7 +1892,7 @@ export class PostgresRepository implements MarketHubRepository {
           const priceChanged = prevPrice !== item.price;
           const stockChanged = prevAvail !== item.availability;
           await client.query(
-            `UPDATE product_listings SET current_price = $2, original_price = CASE WHEN $3 THEN current_price ELSE original_price END, availability = $4, image_url = COALESCE($5, image_url), last_scanned_at = NOW(), updated_at = NOW() WHERE external_id = $1 OR id::text = $1`,
+            `UPDATE product_listings SET current_price = $2, original_price = CASE WHEN $3 THEN current_price ELSE original_price END, availability = $4, image_url = COALESCE($5, image_url), last_verified_at = NOW(), last_scanned_at = NOW(), updated_at = NOW() WHERE external_id = $1 OR id::text = $1`,
             [existingListing.id, item.price, priceChanged, item.availability, item.imageUrl ?? null],
           );
           if (priceChanged) priceChangesDetected += 1;
@@ -1589,9 +1901,9 @@ export class PostgresRepository implements MarketHubRepository {
             const lPg = await client.query<{ id: number; product_id: number }>(`SELECT id, product_id FROM product_listings WHERE external_id = $1 OR id::text = $1`, [existingListing.id]);
             if (lPg.rowCount) {
               await client.query(
-                `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_before, availability_after)
-                 VALUES ($1,$2,$3,$4,$5,$5,$6,$6,'RWF',$7,$8,$9,$10)`,
-                [`ph-${Date.now()}-${i}`, lPg.rows[0].id, lPg.rows[0].product_id, prevPrice, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, prevAvail, item.availability],
+                `INSERT INTO price_history (external_id, listing_id, product_id, country_code, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_before, availability_after)
+                 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$7,'RWF',$8,$9,$10,$11)`,
+                [`ph-${Date.now()}-${i}`, lPg.rows[0].id, lPg.rows[0].product_id, existingListing.sellerCountryCode || item.countryCode, prevPrice, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, prevAvail, item.availability],
               );
             }
           }
@@ -1637,15 +1949,19 @@ export class PostgresRepository implements MarketHubRepository {
         }
 
         const lstExtId = `lst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const availableCountries = item.availableCountries?.length ? item.availableCountries : [item.countryCode];
+        const deliveryDestinations = item.deliveryDestinations ?? [];
+        const listingType: ListingType = item.listingType ?? 'authorized_feed';
+
         const lIns = await client.query<{ id: number }>(
-          `INSERT INTO product_listings (external_id, product_id, marketplace_id, external_listing_id, seller_name, seller_location, country_code, raw_title, product_url, image_url, condition, availability, current_price, currency_code, data_provenance, purchase_channel, is_approved)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'authorized_feed','external_seller',TRUE) RETURNING id`,
-          [lstExtId, pgProdId, pgMarketplaceId, item.externalId, item.sellerName, item.sellerLocation, item.countryCode, item.title, item.productUrl, item.imageUrl ?? null, item.condition, item.availability, item.price, item.currency],
+          `INSERT INTO product_listings (external_id, product_id, marketplace_id, external_listing_id, seller_name, seller_location, country_code, seller_country_code, available_countries, delivery_destinations, listing_type, raw_title, product_url, image_url, condition, availability, current_price, currency_code, data_provenance, purchase_channel, is_approved, last_verified_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,'authorized_feed','external_seller',TRUE,NOW()) RETURNING id`,
+          [lstExtId, pgProdId, pgMarketplaceId, item.externalId, item.sellerName, item.sellerLocation, item.countryCode, JSON.stringify(availableCountries), JSON.stringify(deliveryDestinations), listingType, item.title, item.productUrl, item.imageUrl ?? null, item.condition, item.availability, item.price, item.currency],
         );
         await client.query(
-          `INSERT INTO price_history (external_id, listing_id, product_id, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
-           VALUES ($1,$2,$3,NULL,$4,$4,$5,$5,'RWF',$6,$7,$8)`,
-          [`ph-${Date.now()}-${i}`, lIns.rows[0].id, pgProdId, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, item.availability],
+          `INSERT INTO price_history (external_id, listing_id, product_id, country_code, previous_price, new_price, price, original_currency, currency_code, normalized_currency, normalized_rwf, source, availability_after)
+           VALUES ($1,$2,$3,$4,NULL,$5,$5,$6,$6,'RWF',$7,$8,$9)`,
+          [`ph-${Date.now()}-${i}`, lIns.rows[0].id, pgProdId, item.countryCode, item.price, item.currency, convertCurrency(item.price, item.currency, 'RWF', currencies), input.connector.name, item.availability],
         );
       }
 
@@ -1665,38 +1981,63 @@ export class PostgresRepository implements MarketHubRepository {
   }
 
   async getAdminOverview(): Promise<AdminOverviewData> {
-    const [usersRes, vendorsRes, storesRes, products, listings, connectors, scanJobs, matchesRes, ordersRes, auditRes, categories, currencies, countries, plansRes, settings] =
-      await Promise.all([
-        pgQuery(`SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL ORDER BY u.created_at DESC`),
-        pgQuery(`SELECT v.*, COALESCE(u.external_id, u.id::text) AS owner_ext_id FROM vendors v JOIN users u ON u.id = v.owner_user_id WHERE v.deleted_at IS NULL ORDER BY v.created_at DESC`),
-        pgQuery(`SELECT s.*, COALESCE(v.external_id, v.id::text) AS vendor_ext_id FROM stores s JOIN vendors v ON v.id = s.vendor_id WHERE s.deleted_at IS NULL`),
-        this.getProductsTx(false),
-        this.getListingsTx(false),
-        this.getConnectorsTx(),
-        this.getScanJobsTx(60),
-        pgQuery(`SELECT pm.*, COALESCE(pm.external_id, pm.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, COALESCE(l.external_id, l.id::text) AS lst_ext_id, COALESCE(pm.candidate_title, l.raw_title) AS title FROM product_matches pm JOIN products p ON p.id = pm.canonical_product_id JOIN product_listings l ON l.id = pm.listing_id ORDER BY pm.created_at DESC`),
-        pgQuery(`SELECT o.*, COALESCE(o.external_id, o.id::text) AS ext_id, COALESCE(u.external_id, u.id::text) AS cust_ext_id, COALESCE(v.external_id, v.id::text) AS vnd_ext_id FROM orders o JOIN users u ON u.id = o.customer_user_id JOIN vendors v ON v.id = o.vendor_id ORDER BY o.created_at DESC`),
-        pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, actor_email, action, target_type, target_id, details_json, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 200`),
-        this.getCategoriesTx(),
-        this.getCurrenciesTx(),
-        this.getCountriesTx(),
-        pgQuery(`SELECT * FROM subscription_plans ORDER BY monthly_price_rwf ASC`),
-        this.getSettingsTx(),
-      ]);
+    const [
+      usersRes,
+      scopesMap,
+      vendorsRes,
+      storesRes,
+      products,
+      listings,
+      connectors,
+      scanJobs,
+      matchesRes,
+      ordersRes,
+      auditRes,
+      categories,
+      currencies,
+      countries,
+      deliveryDestinations,
+      fxProviderConfig,
+      fxRateHistory,
+      plansRes,
+      settings,
+    ] = await Promise.all([
+      pgQuery(`SELECT u.*, r.slug AS role_slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL ORDER BY u.created_at DESC`),
+      this.getUserCountryScopesMapTx(),
+      pgQuery(`SELECT v.*, COALESCE(u.external_id, u.id::text) AS owner_ext_id FROM vendors v JOIN users u ON u.id = v.owner_user_id WHERE v.deleted_at IS NULL ORDER BY v.created_at DESC`),
+      pgQuery(`SELECT s.*, COALESCE(v.external_id, v.id::text) AS vendor_ext_id FROM stores s JOIN vendors v ON v.id = s.vendor_id WHERE s.deleted_at IS NULL`),
+      this.getProductsTx(false),
+      this.getListingsTx(false),
+      this.getConnectorsTx(),
+      this.getScanJobsTx(60),
+      pgQuery(`SELECT pm.*, COALESCE(pm.external_id, pm.id::text) AS ext_id, COALESCE(p.external_id, p.id::text) AS prod_ext_id, COALESCE(l.external_id, l.id::text) AS lst_ext_id, COALESCE(pm.candidate_title, l.raw_title) AS title FROM product_matches pm JOIN products p ON p.id = pm.canonical_product_id JOIN product_listings l ON l.id = pm.listing_id ORDER BY pm.created_at DESC`),
+      pgQuery(`SELECT o.*, COALESCE(o.external_id, o.id::text) AS ext_id, COALESCE(u.external_id, u.id::text) AS cust_ext_id, COALESCE(v.external_id, v.id::text) AS vnd_ext_id FROM orders o JOIN users u ON u.id = o.customer_user_id JOIN vendors v ON v.id = o.vendor_id ORDER BY o.created_at DESC`),
+      pgQuery(`SELECT COALESCE(external_id, id::text) AS ext_id, actor_email, action, target_type, target_id, details_json, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 200`),
+      this.getCategoriesTx(),
+      this.getCurrenciesTx(),
+      this.getCountriesTx(),
+      this.getDeliveryDestinationsTx(),
+      this.getFxProviderConfigTx(),
+      this.getFxRateHistoryTx(),
+      pgQuery(`SELECT * FROM subscription_plans ORDER BY monthly_price_rwf ASC`),
+      this.getSettingsTx(),
+    ]);
 
-    const users = usersRes.rows.map((r) =>
-      toPublicUser({
-        id: String(r.external_id || r.id),
+    const users = usersRes.rows.map((r) => {
+      const uid = String(r.external_id || r.id);
+      return toPublicUser({
+        id: uid,
         email: String(r.email),
         passwordHash: '',
         fullName: String(r.full_name),
         role: r.role_slug as UserRole,
         countryCode: r.country_code as CountryCode,
         preferredCurrency: r.preferred_currency as CurrencyCode,
+        countryScopes: scopesMap.get(uid) ?? [],
         isActive: Boolean(r.is_active),
         createdAt: iso(r.created_at),
-      }),
-    );
+      });
+    });
 
     const vendors: Vendor[] = vendorsRes.rows.map((r) => ({
       id: String(r.external_id || r.id),
@@ -1706,6 +2047,10 @@ export class PostgresRepository implements MarketHubRepository {
       contactEmail: String(r.contact_email),
       contactPhone: String(r.contact_phone || ''),
       countryCode: r.country_code as CountryCode,
+      supportedCountries: Array.isArray(r.supported_countries)
+        ? (r.supported_countries as CountryCode[])
+        : [r.country_code as CountryCode],
+      crossBorderEnabled: Boolean(r.cross_border_enabled),
       city: String(r.city),
       verificationStatus: r.verification_status,
       internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
@@ -1722,6 +2067,8 @@ export class PostgresRepository implements MarketHubRepository {
       websiteUrl: String(r.website_url || ''),
       locationLabel: String(r.location_label),
       countryCode: r.country_code as CountryCode,
+      defaultCurrency: r.default_currency ? (String(r.default_currency) as CurrencyCode) : undefined,
+      deliveryDestinations: Array.isArray(r.delivery_destinations) ? (r.delivery_destinations as string[]) : [],
       isActive: Boolean(r.is_active),
       createdAt: iso(r.created_at),
     }));
@@ -1792,9 +2139,44 @@ export class PostgresRepository implements MarketHubRepository {
       categories,
       currencies,
       countries,
+      deliveryDestinations,
+      fxProviderConfig,
+      fxRateHistory,
       subscriptionPlans,
       settings,
     };
+  }
+
+  async getVendorById(vendorId: string): Promise<Vendor | null> {
+    const res = await pgQuery(
+      `SELECT v.*, COALESCE(u.external_id, u.id::text) AS owner_ext_id FROM vendors v JOIN users u ON u.id = v.owner_user_id WHERE (v.external_id = $1 OR v.id::text = $1) AND v.deleted_at IS NULL LIMIT 1`,
+      [vendorId],
+    );
+    if (!res.rowCount) return null;
+    const r = res.rows[0];
+    return {
+      id: String(r.external_id || r.id),
+      ownerUserId: String(r.owner_ext_id),
+      businessName: String(r.business_name),
+      registrationNumber: String(r.registration_number || ''),
+      contactEmail: String(r.contact_email),
+      contactPhone: String(r.contact_phone || ''),
+      countryCode: r.country_code as CountryCode,
+      supportedCountries: Array.isArray(r.supported_countries)
+        ? (r.supported_countries as CountryCode[])
+        : [r.country_code as CountryCode],
+      crossBorderEnabled: Boolean(r.cross_border_enabled),
+      city: String(r.city),
+      verificationStatus: r.verification_status,
+      internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
+      subscriptionPlanId: String(r.subscription_plan_id || 'plan-starter'),
+      createdAt: iso(r.created_at),
+    };
+  }
+
+  async getListingById(listingId: string): Promise<ProductListing | null> {
+    const listings = await this.getListingsTx(false);
+    return listings.find((l) => l.id === listingId) ?? null;
   }
 
   async updateVendorStatus(vendorId: string, actorEmail: string, status: Vendor['verificationStatus'], internalCheckoutEnabled?: boolean) {
@@ -1815,6 +2197,10 @@ export class PostgresRepository implements MarketHubRepository {
         contactEmail: String(r.contact_email),
         contactPhone: String(r.contact_phone || ''),
         countryCode: r.country_code as CountryCode,
+        supportedCountries: Array.isArray(r.supported_countries)
+          ? (r.supported_countries as CountryCode[])
+          : [r.country_code as CountryCode],
+        crossBorderEnabled: Boolean(r.cross_border_enabled),
         city: String(r.city),
         verificationStatus: r.verification_status,
         internalCheckoutEnabled: Boolean(r.internal_checkout_enabled),
@@ -1882,6 +2268,32 @@ export class PostgresRepository implements MarketHubRepository {
     });
   }
 
+  async setUserCountryScopes(
+    userId: string,
+    actorEmail: string,
+    scopes: Omit<AdminCountryScope, 'userId'>[],
+  ) {
+    return withTransaction(async (client) => {
+      const uRes = await client.query<{ id: number; external_id: string }>(`SELECT id, COALESCE(external_id, id::text) AS external_id FROM users WHERE external_id = $1 OR id::text = $1`, [userId]);
+      if (!uRes.rowCount) return null;
+      const pgUserId = uRes.rows[0].id;
+      const uExtId = uRes.rows[0].external_id;
+
+      await client.query(`DELETE FROM admin_country_scopes WHERE user_id = $1`, [pgUserId]);
+      for (const s of scopes) {
+        const code = s.countryCode === '*' ? '*' : String(s.countryCode).toUpperCase();
+        await client.query(
+          `INSERT INTO admin_country_scopes (user_id, country_code, can_manage_settings, can_moderate_listings, can_verify_vendors, can_manage_connectors)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [pgUserId, code, Boolean(s.canManageSettings), Boolean(s.canModerateListings), Boolean(s.canVerifyVendors), Boolean(s.canManageConnectors)],
+        );
+      }
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_ADMIN_COUNTRY_SCOPES', 'user', uExtId, `Assigned country scopes: ${scopes.map((s) => s.countryCode).join(', ') || 'none'}.`);
+      const user = await this.getUserById(uExtId);
+      return user ? toPublicUser(user) : null;
+    });
+  }
+
   async createCategory(actorEmail: string, name: string): Promise<Category> {
     return withTransaction(async (client) => {
       const extId = `cat-${Date.now()}`;
@@ -1891,6 +2303,295 @@ export class PostgresRepository implements MarketHubRepository {
       await client.query(`INSERT INTO product_categories (external_id, slug, name, sort_order) VALUES ($1,$2,$3,$4)`, [extId, slug, name, sortOrder]);
       await this.insertAuditTx(client, actorEmail, 'CREATE_CATEGORY', 'category', extId, `Created category "${name}".`);
       return { id: extId, slug, name, sortOrder };
+    });
+  }
+
+  async updateCountryConfig(
+    actorEmail: string,
+    countryCode: CountryCode,
+    patch: CountryConfigPatch,
+  ): Promise<CountryRegion> {
+    return withTransaction(async (client) => {
+      const code = String(countryCode).toUpperCase() as CountryCode;
+      const existingList = await this.getCountriesTx(client);
+      const existing = existingList.find((c) => c.code === code);
+      const nextDefaultCurr = patch.defaultCurrency ?? existing?.defaultCurrency ?? 'USD';
+      const nextSupported = patch.supportedCurrencies?.length
+        ? patch.supportedCurrencies
+        : existing?.supportedCurrencies?.length
+          ? existing.supportedCurrencies
+          : [nextDefaultCurr, 'USD'];
+      if (!nextSupported.includes(nextDefaultCurr)) {
+        nextSupported.unshift(nextDefaultCurr);
+      }
+
+      // Ensure currency exists in currencies table if FK is present
+      await client.query(
+        `INSERT INTO currencies (code, name, symbol, decimal_places, is_active) VALUES ($1, $1, $1, 2, TRUE) ON CONFLICT (code) DO NOTHING`,
+        [nextDefaultCurr],
+      );
+
+      if (!existing) {
+        await client.query(
+          `INSERT INTO countries (code, name, default_currency, supported_currencies, is_enabled, launch_phase, dial_code, sort_order, vat_rate_percent, import_duty_percent, clearing_fee_usd, tax_label, delivery_notes)
+           VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          [
+            code,
+            patch.name?.trim() || code,
+            nextDefaultCurr,
+            JSON.stringify(nextSupported),
+            patch.isEnabled ?? true,
+            patch.launchPhase?.trim() || 'Africa Market Expansion',
+            patch.dialCode?.trim() || '+250',
+            existingList.length + 1,
+            patch.taxConfig?.vatRatePercent ?? 18,
+            patch.taxConfig?.importDutyPercent ?? 25,
+            patch.taxConfig?.clearingFeeUsd ?? 15,
+            patch.taxConfig?.taxLabel ?? 'VAT',
+            patch.deliveryNotes ?? '',
+          ],
+        );
+        await this.insertAuditTx(client, actorEmail, 'CREATE_COUNTRY', 'country', code, `Added new market ${patch.name || code} (${nextDefaultCurr}).`);
+      } else {
+        const nextEnabled = code === 'RW' ? true : (patch.isEnabled ?? existing.isEnabled);
+        await client.query(
+          `UPDATE countries
+           SET name = $2, default_currency = $3, supported_currencies = $4::jsonb, is_enabled = $5,
+               launch_phase = $6, dial_code = $7, vat_rate_percent = $8, import_duty_percent = $9,
+               clearing_fee_usd = $10, tax_label = $11, delivery_notes = $12
+           WHERE code = $1`,
+          [
+            code,
+            patch.name?.trim() || existing.name,
+            nextDefaultCurr,
+            JSON.stringify(nextSupported),
+            nextEnabled,
+            patch.launchPhase?.trim() || existing.launchPhase,
+            patch.dialCode?.trim() || existing.dialCode,
+            patch.taxConfig?.vatRatePercent ?? existing.taxConfig.vatRatePercent,
+            patch.taxConfig?.importDutyPercent ?? existing.taxConfig.importDutyPercent,
+            patch.taxConfig?.clearingFeeUsd ?? existing.taxConfig.clearingFeeUsd,
+            patch.taxConfig?.taxLabel ?? existing.taxConfig.taxLabel,
+            typeof patch.deliveryNotes === 'string' ? patch.deliveryNotes : existing.deliveryNotes,
+          ],
+        );
+        await this.insertAuditTx(client, actorEmail, 'UPDATE_COUNTRY', 'country', code, `Updated market ${patch.name || existing.name}.`);
+      }
+
+      await client.query(`DELETE FROM country_currencies WHERE country_code = $1`, [code]);
+      for (const currCode of nextSupported) {
+        await client.query(
+          `INSERT INTO currencies (code, name, symbol, decimal_places, is_active) VALUES ($1, $1, $1, 2, TRUE) ON CONFLICT (code) DO NOTHING`,
+          [currCode],
+        );
+        await client.query(
+          `INSERT INTO country_currencies (country_code, currency_code, is_default, is_active) VALUES ($1, $2, $3, TRUE)
+           ON CONFLICT (country_code, currency_code) DO UPDATE SET is_default = EXCLUDED.is_default, is_active = TRUE`,
+          [code, currCode, currCode === nextDefaultCurr],
+        );
+      }
+
+      return (await this.getCountriesTx(client)).find((c) => c.code === code)!;
+    });
+  }
+
+  async upsertDeliveryDestination(
+    actorEmail: string,
+    input: Partial<DeliveryDestination> & { countryCode: CountryCode; cityOrZone: string },
+  ): Promise<DeliveryDestination> {
+    return withTransaction(async (client) => {
+      const existing = input.id
+        ? await client.query(`SELECT id, external_id FROM delivery_destinations WHERE external_id = $1 OR id::text = $1`, [input.id])
+        : null;
+
+      if (!existing || !existing.rowCount) {
+        const extId = `dst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const countries = await this.getCountriesTx(client);
+        const curr = input.currencyCode ?? countries.find((c) => c.code === input.countryCode)?.defaultCurrency ?? 'USD';
+        await client.query(
+          `INSERT INTO delivery_destinations (external_id, country_code, city_or_zone, region_type, base_shipping_fee, currency_code, estimated_days_min, estimated_days_max, carrier_name, cash_on_delivery, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [
+            extId,
+            input.countryCode,
+            input.cityOrZone.trim(),
+            input.regionType ?? 'domestic',
+            Number.isFinite(input.baseShippingFee) ? Number(input.baseShippingFee) : 0,
+            curr,
+            Number.isFinite(input.estimatedDaysMin) ? Number(input.estimatedDaysMin) : 1,
+            Number.isFinite(input.estimatedDaysMax) ? Number(input.estimatedDaysMax) : 3,
+            input.carrierName?.trim() || 'Regional Express Logistics',
+            Boolean(input.cashOnDelivery),
+            input.isActive ?? true,
+          ],
+        );
+        await this.insertAuditTx(client, actorEmail, 'CREATE_DELIVERY_DESTINATION', 'delivery_destination', extId, `Added zone "${input.cityOrZone}" (${input.countryCode}).`);
+        return (await this.getDeliveryDestinationsTx(client)).find((d) => d.id === extId)!;
+      }
+
+      const pgId = existing.rows[0].id;
+      const extId = String(existing.rows[0].external_id || pgId);
+      await client.query(
+        `UPDATE delivery_destinations
+         SET country_code = COALESCE($2, country_code),
+             city_or_zone = COALESCE($3, city_or_zone),
+             region_type = COALESCE($4, region_type),
+             base_shipping_fee = COALESCE($5, base_shipping_fee),
+             currency_code = COALESCE($6, currency_code),
+             estimated_days_min = COALESCE($7, estimated_days_min),
+             estimated_days_max = COALESCE($8, estimated_days_max),
+             carrier_name = COALESCE($9, carrier_name),
+             cash_on_delivery = COALESCE($10, cash_on_delivery),
+             is_active = COALESCE($11, is_active),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          pgId,
+          input.countryCode ?? null,
+          input.cityOrZone?.trim() || null,
+          input.regionType ?? null,
+          input.baseShippingFee !== undefined ? Number(input.baseShippingFee) : null,
+          input.currencyCode ?? null,
+          input.estimatedDaysMin !== undefined ? Number(input.estimatedDaysMin) : null,
+          input.estimatedDaysMax !== undefined ? Number(input.estimatedDaysMax) : null,
+          input.carrierName !== undefined ? input.carrierName.trim() : null,
+          typeof input.cashOnDelivery === 'boolean' ? input.cashOnDelivery : null,
+          typeof input.isActive === 'boolean' ? input.isActive : null,
+        ],
+      );
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_DELIVERY_DESTINATION', 'delivery_destination', extId, `Updated zone "${input.cityOrZone}".`);
+      return (await this.getDeliveryDestinationsTx(client)).find((d) => d.id === extId)!;
+    });
+  }
+
+  async deleteDeliveryDestination(actorEmail: string, destinationId: string): Promise<boolean> {
+    return withTransaction(async (client) => {
+      const res = await client.query(
+        `DELETE FROM delivery_destinations WHERE external_id = $1 OR id::text = $1 RETURNING city_or_zone`,
+        [destinationId],
+      );
+      if (!res.rowCount) return false;
+      await this.insertAuditTx(client, actorEmail, 'DELETE_DELIVERY_DESTINATION', 'delivery_destination', destinationId, `Removed zone "${res.rows[0].city_or_zone}".`);
+      return true;
+    });
+  }
+
+  async getFxState() {
+    const [fxProviderConfig, currencies, fxRateHistory] = await Promise.all([
+      this.getFxProviderConfigTx(),
+      this.getCurrenciesTx(),
+      this.getFxRateHistoryTx(),
+    ]);
+    return { fxProviderConfig, currencies, fxRateHistory };
+  }
+
+  async updateFxProviderConfig(
+    actorEmail: string,
+    patch: Parameters<MarketHubRepository['updateFxProviderConfig']>[1],
+  ): Promise<FxProviderConfig> {
+    return withTransaction(async (client) => {
+      const cur = await this.getFxProviderConfigTx(client);
+      const next: FxProviderConfig = {
+        ...cur,
+        providerName: patch.providerName?.trim() || cur.providerName,
+        endpointUrl: patch.endpointUrl?.trim() || cur.endpointUrl,
+        baseCurrency: patch.baseCurrency ?? cur.baseCurrency,
+        refreshIntervalMinutes:
+          patch.refreshIntervalMinutes !== undefined && Number.isFinite(patch.refreshIntervalMinutes)
+            ? Math.max(5, Math.floor(patch.refreshIntervalMinutes))
+            : cur.refreshIntervalMinutes,
+        authHeaderEnv: patch.authHeaderEnv !== undefined ? (patch.authHeaderEnv.trim() || undefined) : cur.authHeaderEnv,
+        isEnabled: typeof patch.isEnabled === 'boolean' ? patch.isEnabled : cur.isEnabled,
+      };
+      await client.query(
+        `INSERT INTO fx_provider_configs (id, provider_name, endpoint_url, base_currency, refresh_interval_minutes, auth_header_env, is_enabled, last_sync_at, last_status, last_error, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           provider_name = EXCLUDED.provider_name,
+           endpoint_url = EXCLUDED.endpoint_url,
+           base_currency = EXCLUDED.base_currency,
+           refresh_interval_minutes = EXCLUDED.refresh_interval_minutes,
+           auth_header_env = EXCLUDED.auth_header_env,
+           is_enabled = EXCLUDED.is_enabled,
+           updated_at = NOW()`,
+        [
+          next.id,
+          next.providerName,
+          next.endpointUrl,
+          next.baseCurrency,
+          next.refreshIntervalMinutes,
+          next.authHeaderEnv ?? null,
+          next.isEnabled,
+          next.lastSyncAt,
+          next.lastStatus,
+          next.lastError,
+        ],
+      );
+      await this.insertAuditTx(client, actorEmail, 'UPDATE_FX_PROVIDER', 'fx_provider', next.id, `Configured FX provider "${next.providerName}".`);
+      return this.getFxProviderConfigTx(client);
+    });
+  }
+
+  async applySyncedFxRates(
+    actorEmail: string,
+    input: Parameters<MarketHubRepository['applySyncedFxRates']>[1],
+  ) {
+    return withTransaction(async (client) => {
+      if (input.currencies?.length) {
+        for (const c of input.currencies) {
+          await client.query(
+            `INSERT INTO exchange_rates (base_currency, quote_currency, rate, source, fetched_at)
+             VALUES ('RWF', $1, $2, $3, $4)
+             ON CONFLICT (base_currency, quote_currency) DO UPDATE
+             SET rate = EXCLUDED.rate, source = EXCLUDED.source, fetched_at = EXCLUDED.fetched_at`,
+            [c.code, c.rateFromRwf, c.source || 'Live FX Provider', c.updatedAt || new Date().toISOString()],
+          );
+        }
+      }
+      if (input.historyEntries?.length) {
+        for (const h of input.historyEntries) {
+          await client.query(
+            `INSERT INTO fx_rate_history (base_currency, quote_currency, rate, provider_name, fetched_at) VALUES ($1, $2, $3, $4, $5)`,
+            [h.baseCurrency, h.quoteCurrency, h.rate, h.providerName, h.fetchedAt],
+          );
+        }
+      }
+      const cur = await this.getFxProviderConfigTx(client);
+      await client.query(
+        `INSERT INTO fx_provider_configs (id, provider_name, endpoint_url, base_currency, refresh_interval_minutes, auth_header_env, is_enabled, last_sync_at, last_status, last_error, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           last_status = EXCLUDED.last_status,
+           last_error = EXCLUDED.last_error,
+           last_sync_at = COALESCE(EXCLUDED.last_sync_at, fx_provider_configs.last_sync_at),
+           updated_at = NOW()`,
+        [
+          cur.id,
+          cur.providerName,
+          cur.endpointUrl,
+          cur.baseCurrency,
+          cur.refreshIntervalMinutes,
+          cur.authHeaderEnv ?? null,
+          cur.isEnabled,
+          input.syncedAt ?? cur.lastSyncAt,
+          input.status,
+          input.error,
+        ],
+      );
+      await this.insertAuditTx(
+        client,
+        actorEmail,
+        'SYNC_FX_RATES',
+        'fx_provider',
+        cur.id,
+        input.error ? `FX sync failed: ${input.error}` : `Synced ${input.historyEntries?.length ?? 0} FX rates.`,
+      );
+      const [fxProviderConfig, currencies, fxRateHistory] = await Promise.all([
+        this.getFxProviderConfigTx(client),
+        this.getCurrenciesTx(client),
+        this.getFxRateHistoryTx(client),
+      ]);
+      return { fxProviderConfig, currencies, fxRateHistory };
     });
   }
 
@@ -1914,7 +2615,7 @@ export class PostgresRepository implements MarketHubRepository {
       }
       if (patch.currencyRateUpdate && Number.isFinite(patch.currencyRateUpdate.rateFromRwf) && patch.currencyRateUpdate.rateFromRwf > 0) {
         await client.query(
-          `UPDATE exchange_rates SET rate = $2, fetched_at = NOW() WHERE base_currency = 'RWF' AND quote_currency = $1`,
+          `UPDATE exchange_rates SET rate = $2, source = 'Admin Override', fetched_at = NOW() WHERE base_currency = 'RWF' AND quote_currency = $1`,
           [patch.currencyRateUpdate.code, patch.currencyRateUpdate.rateFromRwf],
         );
       }

@@ -1,8 +1,13 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type {
+  CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
+  LandedCostEstimate,
+  ListingType,
   PriceAnalyticsSummary,
   ProductListing,
 } from '../shared/types.ts';
@@ -405,10 +410,90 @@ export function detectDuplicateListing(
   );
 }
 
+export function isListingAvailableInCountry(
+  listing: Pick<ProductListing, 'countryCode' | 'sellerCountryCode' | 'availableCountries'>,
+  countryCode?: CountryCode | '',
+): boolean {
+  if (!countryCode) return true;
+  if (listing.sellerCountryCode === countryCode || listing.countryCode === countryCode) {
+    return true;
+  }
+  return Array.isArray(listing.availableCountries) && listing.availableCountries.includes(countryCode);
+}
+
+export function computeLandedCostEstimate(
+  listing: ProductListing,
+  targetCountry: CountryRegion | undefined,
+  targetCurrency: CurrencyCode,
+  currencies: CurrencyInfo[],
+  deliveryDestinations: DeliveryDestination[],
+): LandedCostEstimate {
+  const decimals = currencies.find((c) => c.code === targetCurrency)?.decimalPlaces ?? 0;
+  const round = (n: number) => Number(n.toFixed(decimals));
+  const itemPriceDisplay = convertCurrency(listing.currentPrice, listing.currencyCode, targetCurrency, currencies);
+
+  const destinationCode = targetCountry?.code ?? listing.countryCode;
+  const sellerCountry = listing.sellerCountryCode || listing.countryCode;
+  const isCrossBorder = Boolean(
+    sellerCountry !== destinationCode ||
+      listing.listingType === 'cross_border' ||
+      listing.listingType === 'international_import',
+  );
+
+  const matchingZones = deliveryDestinations.filter(
+    (d) => d.isActive && d.countryCode === destinationCode,
+  );
+  const preferredZone =
+    matchingZones.find((z) =>
+      isCrossBorder ? z.regionType === 'cross_border' || z.regionType === 'international_hub' : z.regionType === 'domestic',
+    ) ?? matchingZones[0];
+
+  const shippingFeeDisplay = preferredZone
+    ? convertCurrency(preferredZone.baseShippingFee, preferredZone.currencyCode, targetCurrency, currencies)
+    : 0;
+
+  let importDutyDisplay = 0;
+  let vatDisplay = 0;
+  let clearingFeeDisplay = 0;
+  const taxConfig = targetCountry?.taxConfig ?? {
+    vatRatePercent: 18,
+    importDutyPercent: 25,
+    clearingFeeUsd: 15,
+    taxLabel: 'VAT',
+  };
+
+  if (isCrossBorder) {
+    importDutyDisplay = round(itemPriceDisplay * (taxConfig.importDutyPercent / 100));
+    clearingFeeDisplay =
+      taxConfig.clearingFeeUsd > 0
+        ? convertCurrency(taxConfig.clearingFeeUsd, 'USD', targetCurrency, currencies)
+        : 0;
+    const dutiableBase = itemPriceDisplay + importDutyDisplay + clearingFeeDisplay;
+    vatDisplay = round(dutiableBase * (taxConfig.vatRatePercent / 100));
+  }
+
+  const totalLandedDisplay = round(
+    itemPriceDisplay + shippingFeeDisplay + importDutyDisplay + vatDisplay + clearingFeeDisplay,
+  );
+
+  return {
+    itemPriceDisplay,
+    shippingFeeDisplay,
+    importDutyDisplay,
+    vatDisplay,
+    clearingFeeDisplay,
+    totalLandedDisplay,
+    currencyCode: targetCurrency,
+    isCrossBorder,
+    taxLabel: taxConfig.taxLabel,
+  };
+}
+
 export function computePriceAnalytics(
   listings: ProductListing[],
   targetCurrency: CurrencyCode,
   currencies: CurrencyInfo[],
+  targetCountryCode?: CountryCode | '',
 ): PriceAnalyticsSummary {
   const activeListings = listings.filter(
     (l) => l.isApproved && l.availability !== 'unavailable' && l.availability !== 'out_of_stock',
@@ -423,6 +508,8 @@ export function computePriceAnalytics(
       priceSpreadPercent: 0,
       outlierListingIds: [],
       targetCurrency,
+      localOfferCount: 0,
+      deliverableOfferCount: 0,
     };
   }
 
@@ -448,6 +535,14 @@ export function computePriceAnalytics(
       ? converted.filter((item) => item.price > averagePrice * 1.3).map((item) => item.id)
       : [];
 
+  const localOfferCount = targetCountryCode
+    ? activeListings.filter((l) => (l.sellerCountryCode || l.countryCode) === targetCountryCode).length
+    : activeListings.length;
+
+  const deliverableOfferCount = targetCountryCode
+    ? activeListings.filter((l) => isListingAvailableInCountry(l, targetCountryCode)).length
+    : activeListings.length;
+
   return {
     cheapestListingId: cheapest.id,
     cheapestPrice: cheapest.price,
@@ -456,6 +551,8 @@ export function computePriceAnalytics(
     priceSpreadPercent,
     outlierListingIds,
     targetCurrency,
+    localOfferCount,
+    deliverableOfferCount,
   };
 }
 
@@ -469,6 +566,9 @@ export interface ParsedCsvRow {
   stockQuantity: number;
   productUrl: string;
   description: string;
+  listingType?: ListingType;
+  availableCountries?: CountryCode[];
+  deliveryDestinations?: string[];
 }
 
 export interface CsvParseResult {
@@ -522,8 +622,14 @@ export function parseCsvListings(csvText: string): CsvParseResult {
 
   const rows: ParsedCsvRow[] = [];
   const errors: string[] = [];
-  const allowedCurrencies: CurrencyCode[] = ['RWF', 'USD', 'KES', 'UGX', 'TZS'];
+  const allowedCurrencies: CurrencyCode[] = ['RWF', 'USD', 'KES', 'UGX', 'TZS', 'BIF', 'CDF'];
   const allowedConditions = ['new', 'refurbished', 'used'] as const;
+  const allowedListingTypes: ListingType[] = [
+    'local_stock',
+    'cross_border',
+    'international_import',
+    'authorized_feed',
+  ];
 
   for (let lineIdx = 1; lineIdx < lines.length; lineIdx++) {
     const cols = splitCsvLine(lines[lineIdx]);
@@ -558,6 +664,25 @@ export function parseCsvListings(csvText: string): CsvParseResult {
       continue;
     }
 
+    const rawListingType = (cols[idx('listing_type')] ?? '').toLowerCase() as ListingType;
+    const listingType = allowedListingTypes.includes(rawListingType) ? rawListingType : undefined;
+
+    const rawAvailCountries = cols[idx('available_countries')] ?? '';
+    const availableCountries = rawAvailCountries
+      ? rawAvailCountries
+          .split(/[;|]/)
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => c.length >= 2 && c.length <= 3)
+      : undefined;
+
+    const rawDelivery = cols[idx('delivery_destinations')] ?? '';
+    const deliveryDestinations = rawDelivery
+      ? rawDelivery
+          .split(/[;|]/)
+          .map((d) => d.trim())
+          .filter(Boolean)
+      : undefined;
+
     rows.push({
       title,
       brand: cols[idx('brand')] || 'Generic',
@@ -568,6 +693,9 @@ export function parseCsvListings(csvText: string): CsvParseResult {
       stockQuantity,
       productUrl: rawUrl,
       description: cols[idx('description')] || `${title} verified vendor listing.`,
+      listingType,
+      availableCountries,
+      deliveryDestinations,
     });
   }
 

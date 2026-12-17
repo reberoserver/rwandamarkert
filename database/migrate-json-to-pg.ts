@@ -61,12 +61,80 @@ async function migrateJsonToPostgres() {
 
     for (const country of legacy.countries?.length ? legacy.countries : defaults.countries) {
       await client.query(
-        `INSERT INTO countries (code, name, default_currency, is_enabled, launch_phase)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (code) DO UPDATE SET is_enabled = EXCLUDED.is_enabled, launch_phase = EXCLUDED.launch_phase`,
-        [country.code, country.name, country.defaultCurrency, country.isEnabled, country.launchPhase],
+        `INSERT INTO countries (
+           code, name, default_currency, is_enabled, launch_phase,
+           supported_currencies, vat_rate_percent, import_duty_percent, clearing_fee_usd,
+           tax_label, delivery_notes, dial_code, sort_order
+         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (code) DO UPDATE SET
+           is_enabled = EXCLUDED.is_enabled,
+           launch_phase = EXCLUDED.launch_phase,
+           default_currency = EXCLUDED.default_currency,
+           supported_currencies = EXCLUDED.supported_currencies,
+           vat_rate_percent = EXCLUDED.vat_rate_percent,
+           import_duty_percent = EXCLUDED.import_duty_percent,
+           clearing_fee_usd = EXCLUDED.clearing_fee_usd`,
+        [
+          country.code,
+          country.name,
+          country.defaultCurrency,
+          country.isEnabled,
+          country.launchPhase,
+          JSON.stringify(country.supportedCurrencies ?? [country.defaultCurrency, 'USD']),
+          country.taxConfig?.vatRatePercent ?? 18,
+          country.taxConfig?.importDutyPercent ?? 25,
+          country.taxConfig?.clearingFeeUsd ?? 15,
+          country.taxConfig?.taxLabel ?? 'VAT',
+          country.deliveryNotes ?? '',
+          country.dialCode ?? '+250',
+          country.sortOrder ?? 10,
+        ],
       );
     }
+
+    for (const dest of legacy.deliveryDestinations?.length ? legacy.deliveryDestinations : defaults.deliveryDestinations) {
+      await client.query(
+        `INSERT INTO delivery_destinations (
+           external_id, country_code, city_or_zone, region_type, base_shipping_fee,
+           currency_code, estimated_days_min, estimated_days_max, carrier_name, cash_on_delivery, is_active
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (country_code, city_or_zone) DO NOTHING`,
+        [
+          dest.id,
+          dest.countryCode,
+          dest.cityOrZone,
+          dest.regionType,
+          dest.baseShippingFee,
+          dest.currencyCode,
+          dest.estimatedDaysMin,
+          dest.estimatedDaysMax,
+          dest.carrierName,
+          dest.cashOnDelivery,
+          dest.isActive,
+        ],
+      );
+    }
+
+    const fxCfg = legacy.fxProviderConfig ?? defaults.fxProviderConfig;
+    await client.query(
+      `INSERT INTO fx_provider_configs (
+         id, provider_name, endpoint_url, base_currency, refresh_interval_minutes,
+         auth_header_env, is_enabled, last_sync_at, last_status, last_error
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        fxCfg.id,
+        fxCfg.providerName,
+        fxCfg.endpointUrl,
+        fxCfg.baseCurrency,
+        fxCfg.refreshIntervalMinutes,
+        fxCfg.authHeaderEnv ?? null,
+        fxCfg.isEnabled,
+        fxCfg.lastSyncAt,
+        fxCfg.lastStatus,
+        fxCfg.lastError,
+      ],
+    );
 
     for (const plan of legacy.subscriptionPlans?.length ? legacy.subscriptionPlans : defaults.subscriptionPlans) {
       await client.query(
@@ -148,18 +216,27 @@ async function migrateJsonToPostgres() {
       const ownerPgId = userMap.get(v.ownerUserId);
       if (!ownerPgId) continue;
       const res = await client.query<{ id: number }>(
-        `INSERT INTO vendors (external_id, owner_user_id, business_name, registration_number, contact_email, contact_phone, country_code, city, verification_status, internal_checkout_enabled, subscription_plan_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         ON CONFLICT (external_id) DO UPDATE SET verification_status = EXCLUDED.verification_status
+        `INSERT INTO vendors (
+           external_id, owner_user_id, business_name, registration_number, tax_id, contact_email, contact_phone,
+           country_code, supported_countries, cross_border_enabled, city, verification_status,
+           internal_checkout_enabled, subscription_plan_id, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (external_id) DO UPDATE SET
+           verification_status = EXCLUDED.verification_status,
+           supported_countries = EXCLUDED.supported_countries,
+           cross_border_enabled = EXCLUDED.cross_border_enabled
          RETURNING id`,
         [
           v.id,
           ownerPgId,
           v.businessName,
           v.registrationNumber,
+          v.taxId ?? null,
           v.contactEmail,
           v.contactPhone,
           v.countryCode,
+          JSON.stringify(v.supportedCountries ?? [v.countryCode]),
+          Boolean(v.crossBorderEnabled),
           v.city,
           v.verificationStatus,
           v.internalCheckoutEnabled,
@@ -175,13 +252,54 @@ async function migrateJsonToPostgres() {
       const vPgId = vendorMap.get(s.vendorId);
       if (!vPgId) continue;
       const res = await client.query<{ id: number }>(
-        `INSERT INTO stores (external_id, vendor_id, name, slug, description, website_url, location_label, country_code, is_active, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (slug) DO UPDATE SET external_id = COALESCE(stores.external_id, EXCLUDED.external_id)
+        `INSERT INTO stores (
+           external_id, vendor_id, name, slug, description, website_url, location_label,
+           country_code, default_currency, delivery_destinations, is_active, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
+         ON CONFLICT (slug) DO UPDATE SET
+           external_id = COALESCE(stores.external_id, EXCLUDED.external_id),
+           delivery_destinations = EXCLUDED.delivery_destinations,
+           default_currency = COALESCE(EXCLUDED.default_currency, stores.default_currency)
          RETURNING id`,
-        [s.id, vPgId, s.name, s.slug, s.description, s.websiteUrl, s.locationLabel, s.countryCode, s.isActive, s.createdAt],
+        [
+          s.id,
+          vPgId,
+          s.name,
+          s.slug,
+          s.description,
+          s.websiteUrl,
+          s.locationLabel,
+          s.countryCode,
+          s.defaultCurrency ?? null,
+          JSON.stringify(s.deliveryDestinations ?? []),
+          s.isActive,
+          s.createdAt,
+        ],
       );
       storeMap.set(s.id, res.rows[0].id);
+    }
+
+    for (const scope of legacy.adminCountryScopes || []) {
+      const targetUserId = userMap.get(scope.userId);
+      if (!targetUserId) continue;
+      await client.query(
+        `INSERT INTO admin_country_scopes (
+           user_id, country_code, can_manage_settings, can_moderate_listings, can_verify_vendors, can_manage_connectors
+         ) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (user_id, country_code) DO UPDATE SET
+           can_manage_settings = EXCLUDED.can_manage_settings,
+           can_moderate_listings = EXCLUDED.can_moderate_listings,
+           can_verify_vendors = EXCLUDED.can_verify_vendors,
+           can_manage_connectors = EXCLUDED.can_manage_connectors`,
+        [
+          targetUserId,
+          scope.countryCode,
+          scope.canManageSettings,
+          scope.canModerateListings,
+          scope.canVerifyVendors,
+          scope.canManageConnectors,
+        ],
+      );
     }
 
     const marketplaceMap = new Map<string, number>();
@@ -272,26 +390,43 @@ async function migrateJsonToPostgres() {
       if (!prodPgId) continue;
       const mktPgId = marketplaceMap.get(l.marketplaceId) ?? null;
       const storePgId = l.storeId ? storeMap.get(l.storeId) ?? null : null;
+      const sellerPgId = l.sellerId ? vendorMap.get(l.sellerId) ?? null : null;
+      const sellerCountry = l.sellerCountryCode || l.countryCode || 'RW';
+      const availableCountries = l.availableCountries?.length ? l.availableCountries : [sellerCountry];
+      const deliveryDestinations = l.deliveryDestinations ?? [];
 
       const res = await client.query<{ id: number }>(
         `INSERT INTO product_listings (
-           external_id, product_id, marketplace_id, store_id, external_listing_id,
-           seller_name, seller_location, country_code, raw_title, product_url, image_url,
-           condition, availability, stock_quantity, current_price, original_price, currency_code,
-           data_provenance, purchase_channel, is_sponsored, is_approved, is_reported, report_reason,
-           last_scanned_at, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
-         ON CONFLICT (external_id) DO UPDATE SET current_price = EXCLUDED.current_price, last_scanned_at = EXCLUDED.last_scanned_at
+           external_id, product_id, marketplace_id, store_id, seller_id, external_listing_id,
+           seller_name, seller_location, country_code, seller_country_code,
+           available_countries, delivery_destinations, listing_type,
+           raw_title, product_url, image_url, condition, availability, stock_quantity,
+           current_price, original_price, currency_code, data_provenance, purchase_channel,
+           is_sponsored, is_approved, is_reported, report_reason,
+           last_verified_at, last_scanned_at, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+         ON CONFLICT (external_id) DO UPDATE SET
+           current_price = EXCLUDED.current_price,
+           last_verified_at = EXCLUDED.last_verified_at,
+           last_scanned_at = EXCLUDED.last_scanned_at,
+           available_countries = EXCLUDED.available_countries,
+           delivery_destinations = EXCLUDED.delivery_destinations,
+           listing_type = EXCLUDED.listing_type
          RETURNING id`,
         [
           l.id,
           prodPgId,
           mktPgId,
           storePgId,
+          sellerPgId,
           l.externalListingId ?? null,
           l.sellerName,
           l.sellerLocation,
           l.countryCode,
+          sellerCountry,
+          JSON.stringify(availableCountries),
+          JSON.stringify(deliveryDestinations),
+          l.listingType ?? 'local_stock',
           l.rawTitle,
           l.productUrl,
           l.imageUrl ?? null,
@@ -307,6 +442,7 @@ async function migrateJsonToPostgres() {
           l.isApproved,
           Boolean(l.isReported),
           l.reportReason ?? null,
+          l.lastVerifiedAt ?? l.lastScannedAt,
           l.lastScannedAt,
           l.createdAt,
         ],
@@ -320,15 +456,16 @@ async function migrateJsonToPostgres() {
       if (!lstPgId || !prodPgId) continue;
       await client.query(
         `INSERT INTO price_history (
-           external_id, listing_id, product_id, previous_price, new_price, price,
-           original_currency, currency_code, normalized_currency, normalized_rwf, source,
+           external_id, listing_id, product_id, country_code, previous_price, new_price, price,
+           original_currency, currency_code, normalized_currency, normalized_rwf, normalized_usd, fx_rate_snapshot, source,
            availability_before, availability_after, recorded_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          ON CONFLICT (external_id) DO NOTHING`,
         [
           h.id,
           lstPgId,
           prodPgId,
+          h.countryCode ?? 'RW',
           h.previousPrice ?? null,
           h.newPrice ?? h.price,
           h.price,
@@ -336,6 +473,8 @@ async function migrateJsonToPostgres() {
           h.currencyCode,
           h.normalizedCurrency ?? 'RWF',
           h.normalizedRwf,
+          h.normalizedUsd ?? null,
+          h.fxRateSnapshot ?? null,
           h.source ?? 'legacy_json_migration',
           h.availabilityBefore ?? null,
           h.availabilityAfter ?? null,

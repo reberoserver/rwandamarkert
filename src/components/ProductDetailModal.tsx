@@ -11,8 +11,11 @@ import {
 } from 'lucide-react';
 import type {
   Category,
+  CountryCode,
+  CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
   PriceAnalyticsSummary,
   PriceHistoryEntry,
   Product,
@@ -20,9 +23,11 @@ import type {
 } from '../../shared/types.ts';
 import {
   convertAmount,
+  estimateLandedCostClient,
   formatDateShort,
+  formatListingTypeLabel,
   formatMoney,
-  formatProvenance,
+  getCountryName,
   safeExternalHref,
 } from '../utils/format.ts';
 import { ProductVisual } from './ProductVisual.tsx';
@@ -30,8 +35,11 @@ import { PriceHistoryChart } from './Charts.tsx';
 
 interface ProductDetailViewProps {
   productId: string;
+  selectedCountry: CountryCode | '';
   selectedCurrency: CurrencyCode;
+  countries: CountryRegion[];
   currencies: CurrencyInfo[];
+  deliveryDestinations: DeliveryDestination[];
   isFavorited: boolean;
   isCompared: boolean;
   isAuthenticated: boolean;
@@ -50,12 +58,17 @@ interface ProductDetailPayload {
   listings: ProductListing[];
   analytics: PriceAnalyticsSummary;
   history: PriceHistoryEntry[];
+  deliveryDestinations?: DeliveryDestination[];
+  selectedCountry?: CountryRegion;
 }
 
 export function ProductDetailView({
   productId,
+  selectedCountry,
   selectedCurrency,
+  countries,
   currencies,
+  deliveryDestinations,
   isFavorited,
   isCompared,
   isAuthenticated,
@@ -80,7 +93,9 @@ export function ProductDetailView({
     let active = true;
     setLoading(true);
     setError(null);
-    fetch(`/api/products/${encodeURIComponent(productId)}?currency=${encodeURIComponent(selectedCurrency)}`)
+    const params = new URLSearchParams({ currency: selectedCurrency });
+    if (selectedCountry) params.set('country', selectedCountry);
+    fetch(`/api/products/${encodeURIComponent(productId)}?${params.toString()}`)
       .then(async (r) => {
         const json = await r.json();
         if (!r.ok) throw new Error(json.error || 'Failed to load product details.');
@@ -103,7 +118,7 @@ export function ProductDetailView({
     return () => {
       active = false;
     };
-  }, [productId, selectedCurrency]);
+  }, [productId, selectedCurrency, selectedCountry]);
 
   if (loading) {
     return (
@@ -134,6 +149,17 @@ export function ProductDetailView({
   }
 
   const { product, category, listings, analytics, history } = data;
+  const activeCountry =
+    data.selectedCountry ??
+    countries.find((c) => c.code === (selectedCountry || 'RW')) ??
+    countries[0];
+  const activeZones =
+    data.deliveryDestinations && data.deliveryDestinations.length > 0
+      ? data.deliveryDestinations
+      : deliveryDestinations.filter(
+          (d) => d.countryCode === (selectedCountry || activeCountry?.code || 'RW') && d.isActive,
+        );
+  const activeCountryName = getCountryName(selectedCountry || activeCountry?.code, countries);
   const sortedListings = [...listings].sort(
     (a, b) =>
       convertAmount(a.currentPrice, a.currencyCode, selectedCurrency, currencies) -
@@ -323,15 +349,54 @@ export function ProductDetailView({
         </div>
       </div>
 
+      {/* Delivery Zones & Tax Context for Selected Country */}
+      <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Delivery Availability & Customs Context — {activeCountryName}
+          </h2>
+          {activeCountry?.taxConfig ? (
+            <span className="text-xs text-slate-600 tabular-nums">
+              {activeCountry.taxConfig.taxLabel}: VAT {activeCountry.taxConfig.vatRatePercent}% · Cross-border Duty{' '}
+              {activeCountry.taxConfig.importDutyPercent}% · Clearing ~
+              {formatMoney(
+                convertAmount(activeCountry.taxConfig.clearingFeeUsd, 'USD', selectedCurrency, currencies),
+                selectedCurrency,
+                currencies,
+              )}
+            </span>
+          ) : null}
+        </div>
+        <p className="text-xs text-slate-600">
+          {activeCountry?.deliveryNotes ?? 'Standard domestic and East African courier delivery windows apply.'}
+        </p>
+        {activeZones.length > 0 ? (
+          <div className="pt-2 flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-slate-700 tabular-nums border-t border-slate-100">
+            {activeZones.map((zone) => (
+              <span key={zone.id}>
+                <strong className="font-medium text-slate-900">{zone.cityOrZone}</strong> ({zone.estimatedDaysMin}-
+                {zone.estimatedDaysMax}d · ~
+                {formatMoney(
+                  convertAmount(zone.baseShippingFee, zone.currencyCode, selectedCurrency, currencies),
+                  selectedCurrency,
+                  currencies,
+                )}
+                )
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
       {/* Multi-Seller Comparison Table */}
       <section className="border border-slate-200 bg-white rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Seller Price Comparison ({sortedListings.length})
+              Seller Price Comparison ({sortedListings.length} for {activeCountryName})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Original seller currencies are preserved alongside converted {selectedCurrency} comparison values.
+              Original seller currencies are preserved alongside converted {selectedCurrency} values and estimated landed cost.
             </p>
           </div>
           <span className="text-xs text-slate-500">
@@ -343,11 +408,11 @@ export function ProductDetailView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Seller & Location</th>
-                <th className="py-3 px-4">Provenance & Condition</th>
+                <th className="py-3 px-4">Seller & Origin</th>
+                <th className="py-3 px-4">Type & Delivery</th>
                 <th className="py-3 px-4">Availability</th>
                 <th className="py-3 px-4 text-right">Original Price</th>
-                <th className="py-3 px-4 text-right">Converted ({selectedCurrency})</th>
+                <th className="py-3 px-4 text-right">Converted / Est. Landed ({selectedCurrency})</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>
@@ -359,20 +424,36 @@ export function ProductDetailView({
                   selectedCurrency,
                   currencies,
                 );
+                const landed = estimateLandedCostClient(
+                  listing,
+                  activeCountry,
+                  selectedCurrency,
+                  currencies,
+                  activeZones,
+                );
                 const isCheapest = listing.id === analytics.cheapestListingId;
                 const isOutlier = analytics.outlierListingIds.includes(listing.id);
+                const sellerCountry = listing.sellerCountryCode || listing.countryCode;
 
                 return (
                   <tr key={listing.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-900">{listing.sellerName}</div>
+                      <div className="font-medium text-slate-900">
+                        {listing.sellerName} · {sellerCountry}
+                      </div>
                       <div className="text-xs text-slate-500">
-                        {listing.sellerLocation} · Updated {formatDateShort(listing.lastScannedAt)}
+                        {listing.sellerLocation} · Verified {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600">
-                      <div>{formatProvenance(listing.dataProvenance)}</div>
-                      <div className="text-slate-500 capitalize">{listing.condition}</div>
+                      <div className="font-medium text-slate-800">
+                        {formatListingTypeLabel(listing.listingType)} · <span className="capitalize">{listing.condition}</span>
+                      </div>
+                      <div className="text-slate-500">
+                        {listing.deliveryDestinations?.length
+                          ? `Ships to: ${listing.deliveryDestinations.join(', ')}`
+                          : `ETA ${landed.estimatedDaysLabel}`}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs">
                       <span
@@ -404,6 +485,10 @@ export function ProductDetailView({
                       <span className={`font-semibold ${isCheapest ? 'text-emerald-700' : 'text-slate-900'}`}>
                         {formatMoney(converted, selectedCurrency, currencies)}
                       </span>
+                      <div className="text-[11px] text-slate-500">
+                        Est. Landed: {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
+                        {landed.isCrossBorder ? ' (incl. duty/VAT)' : ' (local courier)'}
+                      </div>
                       {isCheapest ? (
                         <div className="text-[11px] font-medium text-emerald-700">Lowest Price</div>
                       ) : null}

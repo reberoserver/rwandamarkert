@@ -1,10 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AdminCountryScope,
   AvailabilityStatus,
   Category,
   CountryCode,
+  CountryRegion,
   CurrencyCode,
+  DeliveryDestination,
+  FxProviderConfig,
+  ListingType,
   MarketplaceConnector,
   OrderRecord,
   PriceHistoryEntry,
@@ -23,6 +28,7 @@ import {
   computeProductMatchScore,
   convertCurrency,
   detectDuplicateListing,
+  isListingAvailableInCountry,
   normalizeBrandName,
   parseCsvListings,
   validateSafeExternalUrl,
@@ -31,6 +37,7 @@ import { buildCoreReferenceData } from '../../database/seed.ts';
 import type {
   AdminOverviewData,
   BootstrapPayload,
+  CountryConfigPatch,
   MarketHubDatabase,
   MarketHubRepository,
   ProductDetailResult,
@@ -108,9 +115,12 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         ownerUserId: demoVendorUser.id,
         businessName: 'Kigali Heights Tech Ltd',
         registrationNumber: 'RDB-10488291',
+        taxId: 'TIN-104882910',
         contactEmail: 'vendor@kigalitech.rw',
         contactPhone: '+250 788 301 440',
         countryCode: 'RW',
+        supportedCountries: ['RW', 'BI', 'CD'],
+        crossBorderEnabled: true,
         city: 'Kigali',
         verificationStatus: 'approved',
         internalCheckoutEnabled: true,
@@ -122,9 +132,12 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         ownerUserId: demoVendorUser2.id,
         businessName: 'Kivu Specialty Roasters Co.',
         registrationNumber: 'RDB-10934118',
+        taxId: 'TIN-109341182',
         contactEmail: 'hello@kivuroasters.rw',
         contactPhone: '+250 788 519 204',
         countryCode: 'RW',
+        supportedCountries: ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'],
+        crossBorderEnabled: true,
         city: 'Rubavu',
         verificationStatus: 'approved',
         internalCheckoutEnabled: true,
@@ -139,6 +152,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         contactEmail: 'sales@nyamirambosolar.rw',
         contactPhone: '+250 783 412 880',
         countryCode: 'RW',
+        supportedCountries: ['RW', 'BI'],
+        crossBorderEnabled: false,
         city: 'Kigali',
         verificationStatus: 'pending',
         internalCheckoutEnabled: false,
@@ -157,6 +172,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         websiteUrl: 'https://kigaliheightstech.rw',
         locationLabel: 'Kigali, Gasabo',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
+        deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Bujumbura Mairie', 'Goma Border Hub'],
         isActive: true,
         createdAt: d(25),
       },
@@ -165,10 +182,12 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         vendorId: 'vnd-2',
         name: 'Kivu Roasters Direct',
         slug: 'kivu-roasters-direct',
-        description: 'Single-origin Bourbon coffee roasted weekly in Rubavu and stocked in Kigali.',
+        description: 'Single-origin Bourbon coffee roasted weekly in Rubavu and stocked across Kigali & EAC.',
         websiteUrl: 'https://kivuroasters.rw',
         locationLabel: 'Rubavu & Kigali',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
+        deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Nairobi Metro', 'Kampala Central'],
         isActive: true,
         createdAt: d(20),
       },
@@ -181,6 +200,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         websiteUrl: 'https://nyamirambosolar.rw',
         locationLabel: 'Kigali, Nyarugenge',
         countryCode: 'RW',
+        defaultCurrency: 'RWF',
+        deliveryDestinations: ['Kigali City'],
         isActive: true,
         createdAt: d(3),
       },
@@ -377,11 +398,16 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     {
       id: 'lst-1',
       productId: 'prd-s24-ultra-256',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Bujumbura Mairie', 'Goma Border Hub'],
+      listingType: 'local_stock',
       rawTitle: 'Samsung Galaxy S24 Ultra 256GB Titanium Gray',
       productUrl: 'https://kigaliheightstech.rw/products/s24-ultra-256',
       condition: 'new',
@@ -394,6 +420,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(20),
     },
@@ -404,6 +431,10 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       sellerName: 'Chic Mall Electronics Kigali',
       sellerLocation: 'Kigali, Nyarugenge',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW'],
+      deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor'],
+      listingType: 'local_stock',
       rawTitle: 'Samsung S24 Ultra 256 GB Smartphone Dual SIM',
       productUrl: 'https://chicmallelectronics.rw/s24-ultra-256gb',
       condition: 'new',
@@ -416,6 +447,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(19),
     },
@@ -426,18 +458,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       sellerName: 'Nairobi Mobile Hub (EAC Cross-Border)',
       sellerLocation: 'Nairobi, Westlands',
       countryCode: 'KE',
+      sellerCountryCode: 'KE',
+      availableCountries: ['KE', 'UG', 'TZ', 'RW'],
+      deliveryDestinations: ['Nairobi Metro', 'Mombasa Port Hub', 'Kampala Central', 'Kigali City'],
+      listingType: 'cross_border',
       rawTitle: 'Galaxy S24 Ultra 256GB Official Warranty',
       productUrl: 'https://nairobimobilehub.co.ke/galaxy-s24-ultra-256',
       condition: 'new',
       availability: 'low_stock',
       stockQuantity: 3,
-      currentPrice: 158500,
-      originalPrice: 168000,
+      currentPrice: 146500,
+      originalPrice: 158000,
       currencyCode: 'KES',
       dataProvenance: 'demo_catalog',
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(1),
       createdAt: d(17),
     },
@@ -448,6 +485,10 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       sellerName: 'Remera Express Gadgets',
       sellerLocation: 'Kigali, Remera',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW'],
+      deliveryDestinations: ['Kigali City'],
+      listingType: 'local_stock',
       rawTitle: 'Samsung Galaxy S24 Ultra 256GB Sealed Box',
       productUrl: 'https://remeraexpress.rw/s24-ultra-256',
       condition: 'new',
@@ -460,17 +501,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(1),
       lastScannedAt: d(1),
       createdAt: d(12),
     },
     {
       id: 'lst-5',
       productId: 'prd-s24-ultra-512',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Bujumbura Mairie', 'Goma Border Hub'],
+      listingType: 'local_stock',
       rawTitle: 'Samsung Galaxy S24 Ultra 512GB Titanium Black',
       productUrl: 'https://kigaliheightstech.rw/products/s24-ultra-512',
       condition: 'new',
@@ -483,17 +530,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(18),
     },
     {
       id: 'lst-6',
       productId: 'prd-macbook-pro-14-m3',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'BI', 'CD', 'UG'],
+      deliveryDestinations: ['Kigali City', 'Bujumbura Mairie', 'Goma Border Hub', 'Kampala Central'],
+      listingType: 'local_stock',
       rawTitle: 'Apple MacBook Pro 14 M3 16GB/512GB Space Black',
       productUrl: 'https://kigaliheightstech.rw/products/mbp-14-m3',
       condition: 'new',
@@ -506,6 +559,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: true,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(20),
     },
@@ -516,29 +570,39 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       sellerName: 'Kampala Pro Workstations',
       sellerLocation: 'Kampala, Nakasero',
       countryCode: 'UG',
+      sellerCountryCode: 'UG',
+      availableCountries: ['UG', 'KE', 'RW'],
+      deliveryDestinations: ['Kampala Central', 'Nairobi Metro', 'Kigali City'],
+      listingType: 'cross_border',
       rawTitle: 'MacBook Pro 14 M3 16GB RAM 512GB SSD',
       productUrl: 'https://kampalapro.ug/macbook-pro-14-m3',
       condition: 'new',
       availability: 'in_stock',
       stockQuantity: 4,
-      currentPrice: 6950000,
-      originalPrice: null,
+      currentPrice: 6450000,
+      originalPrice: 6800000,
       currencyCode: 'UGX',
       dataProvenance: 'demo_catalog',
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(1),
       createdAt: d(14),
     },
     {
       id: 'lst-8',
       productId: 'prd-sony-xm5',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'BI'],
+      deliveryDestinations: ['Kigali City', 'Rubavu & Western Corridor', 'Bujumbura Mairie'],
+      listingType: 'local_stock',
       rawTitle: 'Sony WH-1000XM5 Wireless ANC Black',
       productUrl: 'https://kigaliheightstech.rw/products/sony-xm5',
       condition: 'new',
@@ -551,6 +615,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(19),
     },
@@ -561,6 +626,10 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       sellerName: 'Kimironko Sound Studio',
       sellerLocation: 'Kigali, Kimironko',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW'],
+      deliveryDestinations: ['Kigali City'],
+      listingType: 'local_stock',
       rawTitle: 'Sony WH-1000XM5 Refurbished Certified',
       productUrl: 'https://kimironkosound.rw/xm5-refurb',
       condition: 'refurbished',
@@ -573,17 +642,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(1),
       lastScannedAt: d(1),
       createdAt: d(11),
     },
     {
       id: 'lst-10',
       productId: 'prd-kivu-coffee-250',
+      sellerId: 'vnd-2',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-2',
       sellerName: 'Kivu Roasters Direct',
       sellerLocation: 'Rubavu & Kigali',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Nairobi Metro', 'Kampala Central', 'Bujumbura Mairie', 'Goma Border Hub'],
+      listingType: 'local_stock',
       rawTitle: 'Kivu Single-Origin Rwanda Bourbon 250g Whole Bean',
       productUrl: 'https://kivuroasters.rw/shop/nyamasheke-250g',
       condition: 'new',
@@ -596,17 +671,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(16),
     },
     {
       id: 'lst-11',
       productId: 'prd-solar-station-1024',
+      sellerId: 'vnd-3',
       marketplaceId: 'mkt-demo-outlier',
       storeId: 'str-3',
       sellerName: 'Nyamirambo Solar Hub',
       sellerLocation: 'Kigali, Nyarugenge',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Bujumbura Mairie', 'Goma Border Hub'],
+      listingType: 'local_stock',
       rawTitle: 'EcoFlow DELTA 2 1024Wh Portable Power Station',
       productUrl: 'https://nyamirambosolar.rw/delta-2-1024',
       condition: 'new',
@@ -619,17 +700,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(15),
     },
     {
       id: 'lst-12',
       productId: 'prd-starlink-kit-rw',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'KE', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Nairobi Metro', 'Bujumbura Mairie', 'Goma Border Hub'],
+      listingType: 'local_stock',
       rawTitle: 'Starlink Standard V4 Hardware Kit (Rwanda)',
       productUrl: 'https://kigaliheightstech.rw/products/starlink-v4',
       condition: 'new',
@@ -642,17 +729,23 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(14),
     },
     {
       id: 'lst-13',
       productId: 'prd-logitech-mx3s',
+      sellerId: 'vnd-1',
       marketplaceId: 'mkt-vendor-portal',
       storeId: 'str-1',
       sellerName: 'Kigali Heights Tech',
       sellerLocation: 'Kigali, Gasabo',
       countryCode: 'RW',
+      sellerCountryCode: 'RW',
+      availableCountries: ['RW', 'KE', 'UG'],
+      deliveryDestinations: ['Kigali City', 'Nairobi Metro', 'Kampala Central'],
+      listingType: 'local_stock',
       rawTitle: 'Logitech MX Master 3S Graphite Wireless',
       productUrl: 'https://kigaliheightstech.rw/products/mx-master-3s',
       condition: 'new',
@@ -665,8 +758,172 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       purchaseChannel: 'internal_checkout',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: d(0),
       lastScannedAt: d(0),
       createdAt: d(10),
+    },
+    // Multi-country East & Central Africa listings (TZ, BI, CD, International Import)
+    {
+      id: 'lst-14',
+      productId: 'prd-solar-station-1024',
+      marketplaceId: 'mkt-eac-dar',
+      sellerName: 'Kariakoo Energy Systems Dar',
+      sellerLocation: 'Dar es Salaam, Ilala',
+      countryCode: 'TZ',
+      sellerCountryCode: 'TZ',
+      availableCountries: ['TZ', 'KE', 'RW', 'BI'],
+      deliveryDestinations: ['Dar es Salaam & Kariakoo Hub', 'Kigali City', 'Bujumbura Mairie'],
+      listingType: 'local_stock',
+      rawTitle: 'EcoFlow DELTA 2 1024Wh Solar Generator Tanzania',
+      productUrl: 'https://kariakooenergy.co.tz/ecoflow-delta-2',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 9,
+      currentPrice: 2420000,
+      originalPrice: 2590000,
+      currencyCode: 'TZS',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(9),
+    },
+    {
+      id: 'lst-15',
+      productId: 'prd-starlink-kit-rw',
+      marketplaceId: 'mkt-greatlakes-bi',
+      sellerName: 'Tanganyika Sat & Telecom Bujumbura',
+      sellerLocation: 'Bujumbura Mairie',
+      countryCode: 'BI',
+      sellerCountryCode: 'BI',
+      availableCountries: ['BI', 'CD'],
+      deliveryDestinations: ['Bujumbura Mairie', 'Goma & Nord-Kivu Border Hub'],
+      listingType: 'local_stock',
+      rawTitle: 'Starlink Standard V4 Hardware Kit Burundi',
+      productUrl: 'https://tanganyikasat.bi/starlink-v4',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 5,
+      currentPrice: 1420000,
+      originalPrice: 1550000,
+      currencyCode: 'BIF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(8),
+    },
+    {
+      id: 'lst-16',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-greatlakes-cd',
+      sellerName: 'Goma Digital Comptoir DRC',
+      sellerLocation: 'Goma, Nord-Kivu',
+      countryCode: 'CD',
+      sellerCountryCode: 'CD',
+      availableCountries: ['CD', 'RW'],
+      deliveryDestinations: ['Goma & Nord-Kivu Border Hub', 'Kinshasa Metro Air Cargo'],
+      listingType: 'local_stock',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB Dual SIM (Goma)',
+      productUrl: 'https://gomadigital.cd/s24-ultra-256',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 7,
+      currentPrice: 1185,
+      originalPrice: 1260,
+      currencyCode: 'USD',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(7),
+    },
+    {
+      id: 'lst-17',
+      productId: 'prd-sony-xm5',
+      marketplaceId: 'mkt-greatlakes-cd',
+      sellerName: 'Kinshasa Audio & Tech Hub',
+      sellerLocation: 'Kinshasa, Gombe',
+      countryCode: 'CD',
+      sellerCountryCode: 'CD',
+      availableCountries: ['CD'],
+      deliveryDestinations: ['Kinshasa Metro Air Cargo', 'Goma & Nord-Kivu Border Hub'],
+      listingType: 'local_stock',
+      rawTitle: 'Sony WH-1000XM5 Casque Sans Fil Kinshasa',
+      productUrl: 'https://kinshasaaudio.cd/sony-wh-1000xm5',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 8,
+      currentPrice: 995000,
+      originalPrice: 1090000,
+      currencyCode: 'CDF',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(6),
+    },
+    {
+      id: 'lst-18',
+      productId: 'prd-macbook-pro-14-m3',
+      marketplaceId: 'mkt-intl-imports',
+      sellerName: 'Dubai Direct Freight Hub (Air Cargo)',
+      sellerLocation: 'Dubai JAFZA -> EAC Clearance',
+      countryCode: 'RW',
+      sellerCountryCode: 'AE',
+      availableCountries: ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Nairobi Metro', 'Kampala Central', 'Dar es Salaam', 'Bujumbura', 'Kinshasa Metro'],
+      listingType: 'international_import',
+      rawTitle: 'Apple MacBook Pro 14 M3 16GB/512GB Direct Import',
+      productUrl: 'https://eacimports.markethub.rw/mbp-14-m3-direct',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 15,
+      currentPrice: 1620,
+      originalPrice: 1750,
+      currencyCode: 'USD',
+      dataProvenance: 'authorized_feed',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(5),
+    },
+    {
+      id: 'lst-19',
+      productId: 'prd-logitech-mx3s',
+      marketplaceId: 'mkt-eac-nairobi',
+      sellerName: 'Nairobi Peripherals Direct',
+      sellerLocation: 'Nairobi, CBD',
+      countryCode: 'KE',
+      sellerCountryCode: 'KE',
+      availableCountries: ['KE', 'UG', 'TZ'],
+      deliveryDestinations: ['Nairobi Metro', 'Mombasa Port Hub', 'Kampala Central'],
+      listingType: 'local_stock',
+      rawTitle: 'Logitech MX Master 3S Wireless Mouse Kenya',
+      productUrl: 'https://nairobiperipherals.co.ke/mx-master-3s',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 18,
+      currentPrice: 13400,
+      originalPrice: 14500,
+      currencyCode: 'KES',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(5),
     },
   ];
 
@@ -674,21 +931,25 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     id: string,
     listingId: string,
     productId: string,
+    countryCode: CountryCode,
+    currencyCode: CurrencyCode,
     prev: number | null,
     next: number,
+    normalizedRwf: number,
     source: string,
     recordedAt: string,
   ): PriceHistoryEntry => ({
     id,
     listingId,
     productId,
+    countryCode,
     previousPrice: prev,
     newPrice: next,
     price: next,
-    originalCurrency: 'RWF',
-    currencyCode: 'RWF',
+    originalCurrency: currencyCode,
+    currencyCode,
     normalizedCurrency: 'RWF',
-    normalizedRwf: next,
+    normalizedRwf,
     source,
     availabilityBefore: 'in_stock',
     availabilityAfter: 'in_stock',
@@ -696,24 +957,30 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
   });
 
   const priceHistory: PriceHistoryEntry[] = [
-    makeHistory('ph-1', 'lst-1', 'prd-s24-ultra-256', null, 1710000, 'Kigali Heights Tech (Vendor Portal)', d(30)),
-    makeHistory('ph-2', 'lst-1', 'prd-s24-ultra-256', 1710000, 1690000, 'Kigali Heights Tech (Vendor Portal)', d(22)),
-    makeHistory('ph-3', 'lst-1', 'prd-s24-ultra-256', 1690000, 1650000, 'Kigali Heights Tech (Vendor Portal)', d(14)),
-    makeHistory('ph-4', 'lst-1', 'prd-s24-ultra-256', 1650000, 1615000, 'Kigali Heights Tech (Vendor Portal)', d(7)),
-    makeHistory('ph-5', 'lst-1', 'prd-s24-ultra-256', 1615000, 1580000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
-    makeHistory('ph-6', 'lst-6', 'prd-macbook-pro-14-m3', null, 2650000, 'Kigali Heights Tech (Vendor Portal)', d(25)),
-    makeHistory('ph-7', 'lst-6', 'prd-macbook-pro-14-m3', 2650000, 2590000, 'Kigali Heights Tech (Vendor Portal)', d(15)),
-    makeHistory('ph-8', 'lst-6', 'prd-macbook-pro-14-m3', 2590000, 2510000, 'Kigali Heights Tech (Vendor Portal)', d(6)),
-    makeHistory('ph-9', 'lst-6', 'prd-macbook-pro-14-m3', 2510000, 2450000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
-    makeHistory('ph-10', 'lst-8', 'prd-sony-xm5', null, 515000, 'Kigali Heights Tech (Vendor Portal)', d(20)),
-    makeHistory('ph-11', 'lst-8', 'prd-sony-xm5', 515000, 495000, 'Kigali Heights Tech (Vendor Portal)', d(10)),
-    makeHistory('ph-12', 'lst-8', 'prd-sony-xm5', 495000, 465000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
-    makeHistory('ph-13', 'lst-11', 'prd-solar-station-1024', null, 1390000, 'Demo Catalog Baseline', d(20)),
-    makeHistory('ph-14', 'lst-11', 'prd-solar-station-1024', 1390000, 1340000, 'Demo Catalog Baseline', d(10)),
-    makeHistory('ph-15', 'lst-11', 'prd-solar-station-1024', 1340000, 1290000, 'Demo Catalog Baseline', d(0)),
-    makeHistory('ph-16', 'lst-12', 'prd-starlink-kit-rw', null, 630000, 'Kigali Heights Tech (Vendor Portal)', d(18)),
-    makeHistory('ph-17', 'lst-12', 'prd-starlink-kit-rw', 630000, 605000, 'Kigali Heights Tech (Vendor Portal)', d(8)),
-    makeHistory('ph-18', 'lst-12', 'prd-starlink-kit-rw', 605000, 585000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-1', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', null, 1710000, 1710000, 'Kigali Heights Tech (Vendor Portal)', d(30)),
+    makeHistory('ph-2', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1710000, 1690000, 1690000, 'Kigali Heights Tech (Vendor Portal)', d(22)),
+    makeHistory('ph-3', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1690000, 1650000, 1650000, 'Kigali Heights Tech (Vendor Portal)', d(14)),
+    makeHistory('ph-4', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1650000, 1615000, 1615000, 'Kigali Heights Tech (Vendor Portal)', d(7)),
+    makeHistory('ph-5', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1615000, 1580000, 1580000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-5k', 'lst-3', 'prd-s24-ultra-256', 'KE', 'KES', 158000, 146500, 1567209, 'Nairobi Mobile Hub', d(3)),
+    makeHistory('ph-5d', 'lst-16', 'prd-s24-ultra-256', 'CD', 'USD', 1260, 1185, 1635300, 'Goma Digital Comptoir DRC', d(2)),
+    makeHistory('ph-6', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', null, 2650000, 2650000, 'Kigali Heights Tech (Vendor Portal)', d(25)),
+    makeHistory('ph-7', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', 2650000, 2590000, 2590000, 'Kigali Heights Tech (Vendor Portal)', d(15)),
+    makeHistory('ph-8', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', 2590000, 2510000, 2510000, 'Kigali Heights Tech (Vendor Portal)', d(6)),
+    makeHistory('ph-9', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', 2510000, 2450000, 2450000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-9u', 'lst-7', 'prd-macbook-pro-14-m3', 'UG', 'UGX', 6800000, 6450000, 2418750, 'Kampala Pro Workstations', d(2)),
+    makeHistory('ph-10', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', null, 515000, 515000, 'Kigali Heights Tech (Vendor Portal)', d(20)),
+    makeHistory('ph-11', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', 515000, 495000, 495000, 'Kigali Heights Tech (Vendor Portal)', d(10)),
+    makeHistory('ph-12', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', 495000, 465000, 465000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-12c', 'lst-17', 'prd-sony-xm5', 'CD', 'CDF', 1090000, 995000, 481789, 'Kinshasa Audio & Tech Hub', d(1)),
+    makeHistory('ph-13', 'lst-11', 'prd-solar-station-1024', 'RW', 'RWF', null, 1390000, 1390000, 'Demo Catalog Baseline', d(20)),
+    makeHistory('ph-14', 'lst-11', 'prd-solar-station-1024', 'RW', 'RWF', 1390000, 1340000, 1340000, 'Demo Catalog Baseline', d(10)),
+    makeHistory('ph-15', 'lst-11', 'prd-solar-station-1024', 'RW', 'RWF', 1340000, 1290000, 1290000, 'Demo Catalog Baseline', d(0)),
+    makeHistory('ph-15t', 'lst-14', 'prd-solar-station-1024', 'TZ', 'TZS', 2590000, 2420000, 1265000, 'Kariakoo Energy Systems Dar', d(1)),
+    makeHistory('ph-16', 'lst-12', 'prd-starlink-kit-rw', 'RW', 'RWF', null, 630000, 630000, 'Kigali Heights Tech (Vendor Portal)', d(18)),
+    makeHistory('ph-17', 'lst-12', 'prd-starlink-kit-rw', 'RW', 'RWF', 630000, 605000, 605000, 'Kigali Heights Tech (Vendor Portal)', d(8)),
+    makeHistory('ph-18', 'lst-12', 'prd-starlink-kit-rw', 'RW', 'RWF', 605000, 585000, 585000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-18b', 'lst-15', 'prd-starlink-kit-rw', 'BI', 'BIF', 1550000, 1420000, 671095, 'Tanganyika Sat & Telecom Bujumbura', d(1)),
   ];
 
   const productMatches: ProductMatchRecord[] = [
@@ -806,6 +1073,10 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     adminCredentialHash: null,
     countries: core.countries,
     currencies: core.currencies,
+    deliveryDestinations: core.deliveryDestinations,
+    fxProviderConfig: core.fxProviderConfig,
+    fxRateHistory: [],
+    adminCountryScopes: [],
     categories: core.categories,
     users,
     vendors,
@@ -821,8 +1092,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     searches: [
       { id: 'src-1', queryText: 'Starlink Rwanda', countryCode: 'RW', resultsCount: 1, searchedAt: d(1) },
       { id: 'src-2', queryText: 'Galaxy S24 Ultra 256GB', countryCode: 'RW', resultsCount: 1, searchedAt: d(1) },
-      { id: 'src-3', queryText: 'EcoFlow DELTA 2', countryCode: 'RW', resultsCount: 1, searchedAt: d(0) },
-      { id: 'src-4', queryText: 'MacBook Pro M3', countryCode: 'RW', resultsCount: 1, searchedAt: d(0) },
+      { id: 'src-3', queryText: 'EcoFlow DELTA 2', countryCode: 'TZ', resultsCount: 1, searchedAt: d(0) },
+      { id: 'src-4', queryText: 'MacBook Pro M3', countryCode: 'CD', resultsCount: 1, searchedAt: d(0) },
     ],
     notifications,
     subscriptionPlans: core.subscriptionPlans,
@@ -834,7 +1105,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
         action: 'INITIALIZE_CATALOG',
         targetType: 'system',
         targetId: 'bootstrap',
-        details: `Initialized Rwanda MarketHub preview catalog (${now}).`,
+        details: `Initialized Rwanda MarketHub multi-country catalog (${now}).`,
         createdAt: d(30),
       },
     ],
@@ -845,6 +1116,85 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
 function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
   const core = buildCoreReferenceData();
   const coreConnById = new Map(core.connectors.map((c) => [c.id, c]));
+  const coreCountriesByCode = new Map(core.countries.map((c) => [c.code, c]));
+  const coreCurrenciesByCode = new Map(core.currencies.map((c) => [c.code, c]));
+
+  // Upgrade currencies cleanly (adds BIF, CDF without dropping saved FX rates)
+  const existingCurrCodes = new Set((db.currencies || []).map((c) => c.code));
+  db.currencies = [
+    ...(db.currencies || []),
+    ...core.currencies.filter((c) => !existingCurrCodes.has(c.code)),
+  ];
+
+  // Upgrade countries cleanly (adds BI, CD and missing tax/currency config)
+  const existingCountryCodes = new Set((db.countries || []).map((c) => c.code));
+  db.countries = [
+    ...(db.countries || []).map((c) => {
+      const def = coreCountriesByCode.get(c.code);
+      return {
+        ...c,
+        supportedCurrencies: c.supportedCurrencies ?? def?.supportedCurrencies ?? [c.defaultCurrency, 'USD'],
+        dialCode: c.dialCode ?? def?.dialCode ?? '+250',
+        sortOrder: c.sortOrder ?? def?.sortOrder ?? 10,
+        taxConfig: c.taxConfig ?? def?.taxConfig ?? {
+          vatRatePercent: 18,
+          importDutyPercent: 25,
+          clearingFeeUsd: 15,
+          taxLabel: 'VAT',
+        },
+        deliveryNotes: c.deliveryNotes ?? def?.deliveryNotes ?? '',
+        // Ensure all 6 launch markets are enabled on initial Phase 3 upgrade if BI/CD wasn't configured yet
+        isEnabled: c.isEnabled,
+      };
+    }),
+    ...core.countries.filter((c) => !existingCountryCodes.has(c.code)),
+  ].sort((a, b) => (a.sortOrder ?? 99) - (b.sortOrder ?? 99));
+
+  // If upgrading from Phase 2 where KE/UG/TZ were seeded disabled and BI/CD are newly added, enable launch markets cleanly
+  if (!existingCountryCodes.has('BI') || !existingCountryCodes.has('CD')) {
+    for (const c of db.countries) {
+      if (['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'].includes(c.code)) {
+        c.isEnabled = true;
+      }
+    }
+  }
+
+  db.deliveryDestinations = db.deliveryDestinations?.length
+    ? db.deliveryDestinations
+    : core.deliveryDestinations;
+  db.fxProviderConfig = db.fxProviderConfig ?? core.fxProviderConfig;
+  db.fxRateHistory = db.fxRateHistory ?? [];
+  db.adminCountryScopes = db.adminCountryScopes ?? [];
+
+  // Reconcile any missing currency metadata
+  db.currencies = db.currencies.map((c) => coreCurrenciesByCode.get(c.code) ? { ...coreCurrenciesByCode.get(c.code)!, ...c } : c);
+
+  db.vendors = (db.vendors || []).map((v) => ({
+    ...v,
+    supportedCountries: v.supportedCountries ?? [v.countryCode],
+    crossBorderEnabled: v.crossBorderEnabled ?? false,
+  }));
+
+  db.stores = (db.stores || []).map((s) => ({
+    ...s,
+    deliveryDestinations: s.deliveryDestinations ?? [],
+  }));
+
+  db.listings = (db.listings || []).map((l) => ({
+    ...l,
+    sellerCountryCode: l.sellerCountryCode ?? l.countryCode ?? 'RW',
+    availableCountries: l.availableCountries?.length
+      ? l.availableCountries
+      : [l.sellerCountryCode ?? l.countryCode ?? 'RW'],
+    deliveryDestinations: l.deliveryDestinations ?? [],
+    listingType: l.listingType ?? (l.dataProvenance === 'authorized_feed' ? 'authorized_feed' : 'local_stock'),
+    lastVerifiedAt: l.lastVerifiedAt ?? l.lastScannedAt,
+  }));
+
+  db.users = (db.users || []).map((u) => ({
+    ...u,
+    countryScopes: db.adminCountryScopes.filter((s) => s.userId === u.id),
+  }));
 
   db.connectors = (db.connectors || []).map((c) => {
     const def = coreConnById.get(c.id);
@@ -860,6 +1210,7 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
 
   db.priceHistory = (db.priceHistory || []).map((h) => ({
     ...h,
+    countryCode: h.countryCode ?? 'RW',
     previousPrice: h.previousPrice ?? null,
     newPrice: h.newPrice ?? h.price,
     originalCurrency: h.originalCurrency ?? h.currencyCode,
@@ -935,6 +1286,8 @@ export class DevPreviewRepository implements MarketHubRepository {
     return {
       countries: db.countries,
       currencies: db.currencies,
+      deliveryDestinations: db.deliveryDestinations,
+      fxProviderConfig: db.fxProviderConfig,
       categories: db.categories,
       products: db.products.filter((p) => p.isApproved),
       listings: db.listings.filter((l) => l.isApproved),
@@ -946,6 +1299,8 @@ export class DevPreviewRepository implements MarketHubRepository {
           businessName: v.businessName,
           city: v.city,
           countryCode: v.countryCode,
+          supportedCountries: v.supportedCountries ?? [v.countryCode],
+          crossBorderEnabled: Boolean(v.crossBorderEnabled),
           verificationStatus: v.verificationStatus,
           internalCheckoutEnabled: v.internalCheckoutEnabled,
         })),
@@ -967,13 +1322,19 @@ export class DevPreviewRepository implements MarketHubRepository {
       .map((product) => {
         const productListings = db.listings.filter((l) => {
           if (!l.isApproved || l.productId !== product.id) return false;
-          if (query.country && l.countryCode !== query.country) return false;
+          if (query.country) {
+            if (query.localOnly) {
+              if ((l.sellerCountryCode || l.countryCode) !== query.country) return false;
+            } else if (!isListingAvailableInCountry(l, query.country)) {
+              return false;
+            }
+          }
           if (query.condition && l.condition !== query.condition) return false;
           if (query.availability && l.availability !== query.availability) return false;
           if (seller && !l.sellerName.toLowerCase().includes(seller)) return false;
           return true;
         });
-        const analytics = computePriceAnalytics(productListings, query.currency, db.currencies);
+        const analytics = computePriceAnalytics(productListings, query.currency, db.currencies, query.country);
         return { product, listings: productListings, analytics };
       })
       .filter(({ product, listings, analytics }) => {
@@ -1016,7 +1377,11 @@ export class DevPreviewRepository implements MarketHubRepository {
     return results;
   }
 
-  async getProductDetail(idOrSlug: string, currency: CurrencyCode): Promise<ProductDetailResult | null> {
+  async getProductDetail(
+    idOrSlug: string,
+    currency: CurrencyCode,
+    country?: CountryCode | '',
+  ): Promise<ProductDetailResult | null> {
     const db = this.getDb();
     const product = db.products.find((p) => p.id === idOrSlug || p.canonicalSlug === idOrSlug);
     if (!product) return null;
@@ -1024,13 +1389,20 @@ export class DevPreviewRepository implements MarketHubRepository {
     product.viewCount += 1;
     this.saveDb(db);
 
-    const listings = db.listings.filter((l) => l.productId === product.id && l.isApproved);
-    const analytics = computePriceAnalytics(listings, currency, db.currencies);
+    const allListings = db.listings.filter((l) => l.productId === product.id && l.isApproved);
+    const listings = country
+      ? allListings.filter((l) => isListingAvailableInCountry(l, country))
+      : allListings;
+    const analytics = computePriceAnalytics(listings, currency, db.currencies, country);
     const history = db.priceHistory
-      .filter((h) => h.productId === product.id)
+      .filter((h) => h.productId === product.id && (!country || !h.countryCode || h.countryCode === country || listings.some((l) => l.id === h.listingId)))
       .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
     const category = db.categories.find((c) => c.id === product.categoryId);
-    return { product, category, listings, analytics, history };
+    const selectedCountry = country ? db.countries.find((c) => c.code === country) : db.countries.find((c) => c.code === 'RW');
+    const deliveryDestinations = db.deliveryDestinations.filter(
+      (d) => d.isActive && (!country || d.countryCode === country),
+    );
+    return { product, category, listings, analytics, history, deliveryDestinations, selectedCountry };
   }
 
   async getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult> {
@@ -1038,11 +1410,11 @@ export class DevPreviewRepository implements MarketHubRepository {
     const approvedProducts = db.products.filter((p) => p.isApproved);
     const productSummaries = approvedProducts.map((p) => {
       const pListings = db.listings.filter(
-        (l) => l.productId === p.id && l.isApproved && (!country || l.countryCode === country),
+        (l) => l.productId === p.id && l.isApproved && isListingAvailableInCountry(l, country),
       );
-      const analytics = computePriceAnalytics(pListings, currency, db.currencies);
+      const analytics = computePriceAnalytics(pListings, currency, db.currencies, country);
       const history = db.priceHistory
-        .filter((h) => h.productId === p.id)
+        .filter((h) => h.productId === p.id && (!country || h.countryCode === country || pListings.some((l) => l.id === h.listingId)))
         .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
       let priceChangePercent = 0;
       if (history.length >= 2) {
@@ -1057,7 +1429,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       const count = approvedProducts.filter((p) => p.categoryId === cat.id).length;
       const listingsCount = db.listings.filter((l) => {
         const prod = approvedProducts.find((p) => p.id === l.productId);
-        return prod?.categoryId === cat.id && (!country || l.countryCode === country);
+        return prod?.categoryId === cat.id && isListingAvailableInCountry(l, country);
       }).length;
       return { category: cat.name, slug: cat.slug, products: count, listings: listingsCount };
     });
@@ -1073,7 +1445,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       recentSearches: db.searches.slice(0, 10),
       totals: {
         products: approvedProducts.length,
-        listings: db.listings.filter((l) => l.isApproved && (!country || l.countryCode === country)).length,
+        listings: db.listings.filter((l) => l.isApproved && isListingAvailableInCountry(l, country)).length,
         activeConnectors: db.connectors.filter((c) => c.status === 'active').length,
         totalSearches: approvedProducts.reduce((acc, p) => acc + p.searchCount, 0),
       },
@@ -1241,6 +1613,7 @@ export class DevPreviewRepository implements MarketHubRepository {
     items: { listingId: string; quantity: number }[];
     shippingAddress: string;
     paymentProvider: string;
+    countryCode?: CountryCode;
   }): Promise<OrderRecord> {
     const db = this.getDb();
     if (!db.settings.internalCheckoutEnabled) throw new Error('Internal marketplace checkout is currently disabled.');
@@ -1283,6 +1656,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       orderNumber: `RMH-${new Date().getFullYear()}-${String(db.orders.length + 1001)}`,
       customerUserId: input.customerUserId,
       vendorId: primaryVendorId || 'vnd-1',
+      countryCode: input.countryCode ?? 'RW',
       status: 'pending',
       subtotalAmount: subtotalRwf,
       commissionAmount,
@@ -1318,30 +1692,24 @@ export class DevPreviewRepository implements MarketHubRepository {
     return true;
   }
 
-  async upsertVendorStore(input: {
-    ownerUserId: string;
-    ownerEmail: string;
-    businessName: string;
-    storeName: string;
-    registrationNumber: string;
-    contactPhone: string;
-    city: string;
-    countryCode: CountryCode;
-    description: string;
-    websiteUrl: string;
-  }) {
+  async upsertVendorStore(input: Parameters<MarketHubRepository['upsertVendorStore']>[0]) {
     const db = this.getDb();
     const now = new Date().toISOString();
+    const supportedCountries = input.supportedCountries?.length ? input.supportedCountries : [input.countryCode];
+    const deliveryDestinations = input.deliveryDestinations ?? [];
+    const defaultCurr = db.countries.find((c) => c.code === input.countryCode)?.defaultCurrency ?? 'RWF';
     let vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
     if (!vendor) {
       vendor = {
         id: `vnd-${Date.now()}`,
         ownerUserId: input.ownerUserId,
         businessName: input.businessName,
-        registrationNumber: input.registrationNumber || 'PENDING-RDB',
+        registrationNumber: input.registrationNumber || 'PENDING-REG',
         contactEmail: input.ownerEmail,
         contactPhone: input.contactPhone,
         countryCode: input.countryCode,
+        supportedCountries,
+        crossBorderEnabled: Boolean(input.crossBorderEnabled),
         city: input.city,
         verificationStatus: 'pending',
         internalCheckoutEnabled: false,
@@ -1355,6 +1723,8 @@ export class DevPreviewRepository implements MarketHubRepository {
       vendor.contactPhone = input.contactPhone || vendor.contactPhone;
       vendor.city = input.city;
       vendor.countryCode = input.countryCode;
+      vendor.supportedCountries = supportedCountries;
+      if (typeof input.crossBorderEnabled === 'boolean') vendor.crossBorderEnabled = input.crossBorderEnabled;
     }
 
     let store = db.stores.find((s) => s.vendorId === vendor!.id);
@@ -1368,6 +1738,8 @@ export class DevPreviewRepository implements MarketHubRepository {
         websiteUrl: input.websiteUrl,
         locationLabel: `${input.city}, ${input.countryCode}`,
         countryCode: input.countryCode,
+        defaultCurrency: defaultCurr,
+        deliveryDestinations,
         isActive: true,
         createdAt: now,
       };
@@ -1378,25 +1750,14 @@ export class DevPreviewRepository implements MarketHubRepository {
       store.websiteUrl = input.websiteUrl;
       store.locationLabel = `${input.city}, ${input.countryCode}`;
       store.countryCode = input.countryCode;
+      store.defaultCurrency = defaultCurr;
+      if (input.deliveryDestinations) store.deliveryDestinations = deliveryDestinations;
     }
     this.saveDb(db);
     return { vendor, store };
   }
 
-  async createVendorProduct(input: {
-    ownerUserId: string;
-    ownerEmail: string;
-    name: string;
-    brand: string;
-    modelCode?: string;
-    categoryId: string;
-    description: string;
-    price: number;
-    currencyCode: CurrencyCode;
-    condition: 'new' | 'refurbished' | 'used';
-    stockQuantity: number;
-    productUrl: string;
-  }) {
+  async createVendorProduct(input: Parameters<MarketHubRepository['createVendorProduct']>[0]) {
     const db = this.getDb();
     const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
     const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
@@ -1432,14 +1793,29 @@ export class DevPreviewRepository implements MarketHubRepository {
       db.products.unshift(product);
     }
 
+    const sellerCountry = vendor?.countryCode ?? store?.countryCode ?? 'RW';
+    const availableCountries = input.availableCountries?.length
+      ? input.availableCountries
+      : vendor?.supportedCountries?.length
+        ? vendor.supportedCountries
+        : [sellerCountry];
+    const deliveryDestinations = input.deliveryDestinations?.length
+      ? input.deliveryDestinations
+      : store?.deliveryDestinations ?? [];
+
     const listing: ProductListing = {
       id: `lst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       productId: product.id,
+      sellerId: vendor?.id,
       marketplaceId: 'mkt-vendor-portal',
       storeId: store?.id,
       sellerName: store?.name ?? vendor?.businessName ?? input.ownerEmail,
       sellerLocation: store?.locationLabel ?? 'Kigali, Rwanda',
-      countryCode: vendor?.countryCode ?? 'RW',
+      countryCode: sellerCountry,
+      sellerCountryCode: sellerCountry,
+      availableCountries,
+      deliveryDestinations,
+      listingType: input.listingType ?? (availableCountries.length > 1 ? 'cross_border' : 'local_stock'),
       rawTitle: input.name,
       productUrl: input.productUrl,
       condition: input.condition,
@@ -1452,6 +1828,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
       isSponsored: false,
       isApproved: true,
+      lastVerifiedAt: now,
       lastScannedAt: now,
       createdAt: now,
     };
@@ -1460,6 +1837,7 @@ export class DevPreviewRepository implements MarketHubRepository {
       id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       listingId: listing.id,
       productId: product.id,
+      countryCode: sellerCountry,
       previousPrice: null,
       newPrice: input.price,
       price: input.price,
@@ -1505,6 +1883,7 @@ export class DevPreviewRepository implements MarketHubRepository {
     const vendor = db.vendors.find((v) => v.ownerUserId === input.ownerUserId);
     const store = vendor ? db.stores.find((s) => s.vendorId === vendor.id) : db.stores[0];
     const sellerName = store?.name ?? vendor?.businessName ?? input.ownerEmail;
+    const sellerCountry = vendor?.countryCode ?? store?.countryCode ?? 'RW';
     const now = new Date().toISOString();
     let importedCount = 0;
     let duplicatesSkipped = 0;
@@ -1555,11 +1934,16 @@ export class DevPreviewRepository implements MarketHubRepository {
       db.listings.unshift({
         id: listingId,
         productId: product.id,
+        sellerId: vendor?.id,
         marketplaceId: 'mkt-vendor-portal',
         storeId: store?.id,
         sellerName,
         sellerLocation: store?.locationLabel ?? 'Kigali, Rwanda',
-        countryCode: vendor?.countryCode ?? 'RW',
+        countryCode: sellerCountry,
+        sellerCountryCode: sellerCountry,
+        availableCountries: row.availableCountries?.length ? row.availableCountries : [sellerCountry],
+        deliveryDestinations: row.deliveryDestinations?.length ? row.deliveryDestinations : store?.deliveryDestinations ?? [],
+        listingType: row.listingType ?? 'local_stock',
         rawTitle: row.title,
         productUrl: row.productUrl,
         condition: row.condition,
@@ -1572,6 +1956,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         purchaseChannel: vendor?.internalCheckoutEnabled ? 'internal_checkout' : 'external_seller',
         isSponsored: false,
         isApproved: true,
+        lastVerifiedAt: now,
         lastScannedAt: now,
         createdAt: now,
       });
@@ -1579,6 +1964,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         id: `ph-${Date.now()}-${importedCount}`,
         listingId,
         productId: product.id,
+        countryCode: sellerCountry,
         previousPrice: null,
         newPrice: row.price,
         price: row.price,
@@ -1642,6 +2028,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         id: `ph-${Date.now()}`,
         listingId: listing.id,
         productId: listing.productId,
+        countryCode: listing.sellerCountryCode || listing.countryCode,
         previousPrice: prevPrice,
         newPrice: nextPrice,
         price: nextPrice,
@@ -1888,6 +2275,7 @@ export class DevPreviewRepository implements MarketHubRepository {
             id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             listingId: existingListing.id,
             productId: existingListing.productId,
+            countryCode: existingListing.sellerCountryCode || item.countryCode,
             previousPrice: prevPrice,
             newPrice: item.price,
             price: item.price,
@@ -1921,6 +2309,7 @@ export class DevPreviewRepository implements MarketHubRepository {
             }
           }
         }
+        existingListing.lastVerifiedAt = now;
         productsUpdated += 1;
         continue;
       }
@@ -1988,6 +2377,10 @@ export class DevPreviewRepository implements MarketHubRepository {
         sellerName: item.sellerName,
         sellerLocation: item.sellerLocation,
         countryCode: item.countryCode,
+        sellerCountryCode: item.countryCode,
+        availableCountries: item.availableCountries?.length ? item.availableCountries : [item.countryCode],
+        deliveryDestinations: item.deliveryDestinations ?? [],
+        listingType: item.listingType ?? 'authorized_feed',
         rawTitle: item.title,
         productUrl: item.productUrl,
         imageUrl: item.imageUrl,
@@ -2001,6 +2394,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         purchaseChannel: 'external_seller',
         isSponsored: false,
         isApproved: true,
+        lastVerifiedAt: now,
         lastScannedAt: now,
         createdAt: now,
       });
@@ -2010,6 +2404,7 @@ export class DevPreviewRepository implements MarketHubRepository {
         id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         listingId: newListingId,
         productId: matchedProduct.id,
+        countryCode: item.countryCode,
         previousPrice: null,
         newPrice: item.price,
         price: item.price,
@@ -2076,7 +2471,7 @@ export class DevPreviewRepository implements MarketHubRepository {
     return {
       country,
       totalProducts: approvedProducts.length,
-      totalListings: db.listings.filter((l) => l.isApproved).length,
+      totalListings: db.listings.filter((l) => l.isApproved && isListingAvailableInCountry(l, country as CountryCode)).length,
       topSearched,
       priceDrops,
     };
@@ -2098,9 +2493,20 @@ export class DevPreviewRepository implements MarketHubRepository {
       categories: db.categories,
       currencies: db.currencies,
       countries: db.countries,
+      deliveryDestinations: db.deliveryDestinations,
+      fxProviderConfig: db.fxProviderConfig,
+      fxRateHistory: db.fxRateHistory,
       subscriptionPlans: db.subscriptionPlans,
       settings: db.settings,
     };
+  }
+
+  async getVendorById(vendorId: string) {
+    return this.getDb().vendors.find((v) => v.id === vendorId) ?? null;
+  }
+
+  async getListingById(listingId: string) {
+    return this.getDb().listings.find((l) => l.id === listingId) ?? null;
   }
 
   async updateVendorStatus(vendorId: string, actorEmail: string, status: Vendor['verificationStatus'], internalCheckoutEnabled?: boolean) {
@@ -2123,6 +2529,39 @@ export class DevPreviewRepository implements MarketHubRepository {
       target.role = patch.role;
     }
     this.addAudit(db, actorEmail, 'UPDATE_USER', 'user', target.id, `Updated role=${target.role}, active=${target.isActive}.`);
+    this.saveDb(db);
+    return toPublicUser(target);
+  }
+
+  async setUserCountryScopes(
+    userId: string,
+    actorEmail: string,
+    scopes: Omit<AdminCountryScope, 'userId'>[],
+  ) {
+    const db = this.getDb();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) return null;
+
+    db.adminCountryScopes = db.adminCountryScopes.filter((s) => s.userId !== target.id);
+    const nextScopes: AdminCountryScope[] = scopes.map((s) => ({
+      userId: target.id,
+      countryCode: s.countryCode === '*' ? '*' : String(s.countryCode).toUpperCase(),
+      canManageSettings: Boolean(s.canManageSettings),
+      canModerateListings: Boolean(s.canModerateListings),
+      canVerifyVendors: Boolean(s.canVerifyVendors),
+      canManageConnectors: Boolean(s.canManageConnectors),
+    }));
+    db.adminCountryScopes.push(...nextScopes);
+    target.countryScopes = nextScopes;
+
+    this.addAudit(
+      db,
+      actorEmail,
+      'UPDATE_ADMIN_COUNTRY_SCOPES',
+      'user',
+      target.id,
+      `Assigned country scopes: ${nextScopes.map((s) => s.countryCode).join(', ') || 'none'}.`,
+    );
     this.saveDb(db);
     return toPublicUser(target);
   }
@@ -2167,6 +2606,173 @@ export class DevPreviewRepository implements MarketHubRepository {
     this.addAudit(db, actorEmail, 'CREATE_CATEGORY', 'category', cat.id, `Created category "${name}".`);
     this.saveDb(db);
     return cat;
+  }
+
+  async updateCountryConfig(
+    actorEmail: string,
+    countryCode: CountryCode,
+    patch: CountryConfigPatch,
+  ): Promise<CountryRegion> {
+    const db = this.getDb();
+    const code = String(countryCode).toUpperCase() as CountryCode;
+    let country = db.countries.find((c) => c.code === code);
+    if (!country) {
+      const defaultCurrency = patch.defaultCurrency ?? 'USD';
+      country = {
+        code,
+        name: patch.name?.trim() || code,
+        defaultCurrency,
+        supportedCurrencies: patch.supportedCurrencies?.length ? patch.supportedCurrencies : [defaultCurrency, 'USD'],
+        isEnabled: patch.isEnabled ?? true,
+        launchPhase: patch.launchPhase?.trim() || 'Africa Market Expansion',
+        dialCode: patch.dialCode?.trim() || '+250',
+        sortOrder: db.countries.length + 1,
+        taxConfig: {
+          vatRatePercent: patch.taxConfig?.vatRatePercent ?? 18,
+          importDutyPercent: patch.taxConfig?.importDutyPercent ?? 25,
+          clearingFeeUsd: patch.taxConfig?.clearingFeeUsd ?? 15,
+          taxLabel: patch.taxConfig?.taxLabel ?? 'VAT',
+        },
+        deliveryNotes: patch.deliveryNotes ?? '',
+      };
+      db.countries.push(country);
+      this.addAudit(db, actorEmail, 'CREATE_COUNTRY', 'country', code, `Added new market ${country.name} (${country.defaultCurrency}).`);
+    } else {
+      if (patch.name?.trim()) country.name = patch.name.trim();
+      if (patch.defaultCurrency) {
+        country.defaultCurrency = patch.defaultCurrency;
+        if (!country.supportedCurrencies.includes(patch.defaultCurrency)) {
+          country.supportedCurrencies = [patch.defaultCurrency, ...country.supportedCurrencies];
+        }
+      }
+      if (patch.supportedCurrencies?.length) country.supportedCurrencies = patch.supportedCurrencies;
+      if (typeof patch.isEnabled === 'boolean' && code !== 'RW') country.isEnabled = patch.isEnabled;
+      if (patch.launchPhase?.trim()) country.launchPhase = patch.launchPhase.trim();
+      if (patch.dialCode?.trim()) country.dialCode = patch.dialCode.trim();
+      if (typeof patch.deliveryNotes === 'string') country.deliveryNotes = patch.deliveryNotes;
+      if (patch.taxConfig) {
+        country.taxConfig = {
+          ...country.taxConfig,
+          ...patch.taxConfig,
+        };
+      }
+      this.addAudit(db, actorEmail, 'UPDATE_COUNTRY', 'country', code, `Updated ${country.name} (${country.defaultCurrency}, enabled=${country.isEnabled}).`);
+    }
+    this.saveDb(db);
+    return country;
+  }
+
+  async upsertDeliveryDestination(
+    actorEmail: string,
+    input: Partial<DeliveryDestination> & { countryCode: CountryCode; cityOrZone: string },
+  ): Promise<DeliveryDestination> {
+    const db = this.getDb();
+    let dest = input.id ? db.deliveryDestinations.find((d) => d.id === input.id) : undefined;
+    if (!dest) {
+      dest = {
+        id: `dst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        countryCode: input.countryCode,
+        cityOrZone: input.cityOrZone.trim(),
+        regionType: input.regionType ?? 'domestic',
+        baseShippingFee: Number.isFinite(input.baseShippingFee) ? Number(input.baseShippingFee) : 0,
+        currencyCode:
+          input.currencyCode ??
+          db.countries.find((c) => c.code === input.countryCode)?.defaultCurrency ??
+          'USD',
+        estimatedDaysMin: Number.isFinite(input.estimatedDaysMin) ? Number(input.estimatedDaysMin) : 1,
+        estimatedDaysMax: Number.isFinite(input.estimatedDaysMax) ? Number(input.estimatedDaysMax) : 3,
+        carrierName: input.carrierName?.trim() || 'Regional Express Logistics',
+        cashOnDelivery: Boolean(input.cashOnDelivery),
+        isActive: input.isActive ?? true,
+      };
+      db.deliveryDestinations.push(dest);
+      this.addAudit(db, actorEmail, 'CREATE_DELIVERY_DESTINATION', 'delivery_destination', dest.id, `Added zone "${dest.cityOrZone}" (${dest.countryCode}).`);
+    } else {
+      if (input.cityOrZone) dest.cityOrZone = input.cityOrZone.trim();
+      if (input.countryCode) dest.countryCode = input.countryCode;
+      if (input.regionType) dest.regionType = input.regionType;
+      if (input.baseShippingFee !== undefined) dest.baseShippingFee = Number(input.baseShippingFee);
+      if (input.currencyCode) dest.currencyCode = input.currencyCode;
+      if (input.estimatedDaysMin !== undefined) dest.estimatedDaysMin = Number(input.estimatedDaysMin);
+      if (input.estimatedDaysMax !== undefined) dest.estimatedDaysMax = Number(input.estimatedDaysMax);
+      if (input.carrierName !== undefined) dest.carrierName = input.carrierName.trim();
+      if (typeof input.cashOnDelivery === 'boolean') dest.cashOnDelivery = input.cashOnDelivery;
+      if (typeof input.isActive === 'boolean') dest.isActive = input.isActive;
+      this.addAudit(db, actorEmail, 'UPDATE_DELIVERY_DESTINATION', 'delivery_destination', dest.id, `Updated zone "${dest.cityOrZone}".`);
+    }
+    this.saveDb(db);
+    return dest;
+  }
+
+  async deleteDeliveryDestination(actorEmail: string, destinationId: string): Promise<boolean> {
+    const db = this.getDb();
+    const idx = db.deliveryDestinations.findIndex((d) => d.id === destinationId);
+    if (idx === -1) return false;
+    const [removed] = db.deliveryDestinations.splice(idx, 1);
+    this.addAudit(db, actorEmail, 'DELETE_DELIVERY_DESTINATION', 'delivery_destination', destinationId, `Removed zone "${removed.cityOrZone}".`);
+    this.saveDb(db);
+    return true;
+  }
+
+  async getFxState() {
+    const db = this.getDb();
+    return {
+      fxProviderConfig: db.fxProviderConfig,
+      currencies: db.currencies,
+      fxRateHistory: db.fxRateHistory,
+    };
+  }
+
+  async updateFxProviderConfig(
+    actorEmail: string,
+    patch: Parameters<MarketHubRepository['updateFxProviderConfig']>[1],
+  ): Promise<FxProviderConfig> {
+    const db = this.getDb();
+    if (patch.providerName?.trim()) db.fxProviderConfig.providerName = patch.providerName.trim();
+    if (patch.endpointUrl?.trim()) db.fxProviderConfig.endpointUrl = patch.endpointUrl.trim();
+    if (patch.baseCurrency) db.fxProviderConfig.baseCurrency = patch.baseCurrency;
+    if (patch.refreshIntervalMinutes !== undefined && Number.isFinite(patch.refreshIntervalMinutes)) {
+      db.fxProviderConfig.refreshIntervalMinutes = Math.max(5, Math.floor(patch.refreshIntervalMinutes));
+    }
+    if (patch.authHeaderEnv !== undefined) {
+      db.fxProviderConfig.authHeaderEnv = patch.authHeaderEnv.trim() || undefined;
+    }
+    if (typeof patch.isEnabled === 'boolean') db.fxProviderConfig.isEnabled = patch.isEnabled;
+    this.addAudit(db, actorEmail, 'UPDATE_FX_PROVIDER', 'fx_provider', db.fxProviderConfig.id, `Configured FX provider "${db.fxProviderConfig.providerName}".`);
+    this.saveDb(db);
+    return db.fxProviderConfig;
+  }
+
+  async applySyncedFxRates(
+    actorEmail: string,
+    input: Parameters<MarketHubRepository['applySyncedFxRates']>[1],
+  ) {
+    const db = this.getDb();
+    if (input.currencies?.length) {
+      db.currencies = input.currencies;
+    }
+    if (input.historyEntries?.length) {
+      db.fxRateHistory = [...input.historyEntries, ...db.fxRateHistory].slice(0, 140);
+    }
+    db.fxProviderConfig.lastStatus = input.status;
+    db.fxProviderConfig.lastError = input.error;
+    if (input.syncedAt) {
+      db.fxProviderConfig.lastSyncAt = input.syncedAt;
+    }
+    this.addAudit(
+      db,
+      actorEmail,
+      'SYNC_FX_RATES',
+      'fx_provider',
+      db.fxProviderConfig.id,
+      input.error ? `FX sync failed: ${input.error}` : `Synced ${input.historyEntries?.length ?? 0} FX rates.`,
+    );
+    this.saveDb(db);
+    return {
+      fxProviderConfig: db.fxProviderConfig,
+      currencies: db.currencies,
+      fxRateHistory: db.fxRateHistory,
+    };
   }
 
   async updateSystemSettings(actorEmail: string, patch: Parameters<MarketHubRepository['updateSystemSettings']>[1]) {

@@ -5,7 +5,9 @@ import type {
   CountryRegion,
   CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
   FavoriteItem,
+  FxProviderConfig,
   MarketplaceConnector,
   NotificationItem,
   OrderRecord,
@@ -34,15 +36,16 @@ export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('customer');
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
 
-  // Regional & currency state (saved as non-sensitive UI preferences)
+  // Regional & currency state (saved as non-sensitive UI preferences, Rwanda RW default)
   const [selectedCountry, setSelectedCountry] = useState<CountryCode | ''>(() => {
     const saved = localStorage.getItem('rmh_country');
-    return (saved as CountryCode | '') ?? 'RW';
+    return saved === null ? 'RW' : (saved as CountryCode | '');
   });
   const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(() => {
     const saved = localStorage.getItem('rmh_currency');
     return (saved as CurrencyCode) || 'RWF';
   });
+  const [localOnly, setLocalOnly] = useState(false);
 
   // Search & catalog filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,6 +60,8 @@ export default function App() {
   // Bootstrap & catalog state
   const [countries, setCountries] = useState<CountryRegion[]>([]);
   const [currencies, setCurrencies] = useState<CurrencyInfo[]>([]);
+  const [deliveryDestinations, setDeliveryDestinations] = useState<DeliveryDestination[]>([]);
+  const [fxProviderConfig, setFxProviderConfig] = useState<FxProviderConfig | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
   const [connectors, setConnectors] = useState<MarketplaceConnector[]>([]);
@@ -120,14 +125,24 @@ export default function App() {
       const resp = await fetch('/api/bootstrap');
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Failed to load marketplace metadata.');
-      setCountries(data.countries ?? []);
+      const nextCountries: CountryRegion[] = data.countries ?? [];
+      setCountries(nextCountries);
       setCurrencies(data.currencies ?? []);
+      setDeliveryDestinations(data.deliveryDestinations ?? []);
+      setFxProviderConfig(data.fxProviderConfig ?? null);
       setCategories(data.categories ?? []);
       setStores(data.stores ?? []);
       setConnectors(data.connectors ?? []);
       setSubscriptionPlans(data.subscriptionPlans ?? []);
       setAllListings(data.listings ?? []);
       setSettings(data.settings ?? null);
+
+      const enabled = nextCountries.filter((c) => c.isEnabled);
+      setSelectedCountry((prev) => {
+        if (prev === '' || enabled.some((c) => c.code === prev)) return prev;
+        setSelectedCurrency('RWF');
+        return 'RW';
+      });
     } catch (err) {
       setBootstrapError(err instanceof Error ? err.message : 'Unable to reach Rwanda MarketHub API.');
     }
@@ -144,6 +159,7 @@ export default function App() {
       if (selectedCategory) params.set('category', selectedCategory);
       if (selectedBrand) params.set('brand', selectedBrand);
       if (selectedCountry) params.set('country', selectedCountry);
+      if (localOnly && selectedCountry) params.set('localOnly', 'true');
       if (selectedCondition) params.set('condition', selectedCondition);
       if (selectedAvailability) params.set('availability', selectedAvailability);
       if (minPrice) params.set('minPrice', minPrice);
@@ -164,6 +180,7 @@ export default function App() {
     selectedCategory,
     selectedBrand,
     selectedCountry,
+    localOnly,
     selectedCondition,
     selectedAvailability,
     minPrice,
@@ -325,6 +342,19 @@ export default function App() {
     }
   }
 
+  function handleCountryChange(nextCode: CountryCode | '') {
+    setSelectedCountry(nextCode);
+    if (!nextCode) {
+      setLocalOnly(false);
+      setSelectedCurrency('RWF');
+      return;
+    }
+    const countryMeta = countries.find((c) => c.code === nextCode);
+    if (countryMeta?.defaultCurrency) {
+      setSelectedCurrency(countryMeta.defaultCurrency);
+    }
+  }
+
   function resetFilters() {
     setSearchQuery('');
     setSelectedCategory('');
@@ -333,6 +363,7 @@ export default function App() {
     setSelectedAvailability('');
     setMinPrice('');
     setMaxPrice('');
+    setLocalOnly(false);
     setSortBy('popular');
   }
 
@@ -383,7 +414,7 @@ export default function App() {
                 onClick={() => { setNav('workspace'); setSelectedProductId(null); }}
                 className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                {user.fullName}
+                {user.fullName || user.email}
               </button>
             ) : (
               <button
@@ -426,14 +457,14 @@ export default function App() {
             {settings?.activeAdBannerText ?? 'Every Marketplace. One Search.'}
           </p>
 
-          <div className="flex items-center gap-3 ml-auto">
-            <div className="flex items-center gap-1.5">
-              <label htmlFor="region-select" className="text-xs text-slate-500">Market</label>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 ml-auto w-full md:w-auto justify-between sm:justify-end">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <label htmlFor="region-select" className="text-xs text-slate-500 shrink-0">Market</label>
               <select
                 id="region-select"
                 value={selectedCountry}
-                onChange={(e) => setSelectedCountry(e.target.value as CountryCode | '')}
-                className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+                onChange={(e) => handleCountryChange(e.target.value as CountryCode | '')}
+                className="max-w-[165px] sm:max-w-none px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700 truncate"
               >
                 <option value="">All Africa</option>
                 {countries.filter((c) => c.isEnabled).map((c) => (
@@ -442,7 +473,7 @@ export default function App() {
               </select>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <label htmlFor="currency-select" className="text-xs text-slate-500">Currency</label>
               <select
                 id="currency-select"
@@ -475,8 +506,11 @@ export default function App() {
         {selectedProductId ? (
           <ProductDetailView
             productId={selectedProductId}
+            selectedCountry={selectedCountry}
             selectedCurrency={selectedCurrency}
+            countries={countries}
             currencies={currencies}
+            deliveryDestinations={deliveryDestinations}
             isFavorited={favorites.some((f) => f.productId === selectedProductId)}
             isCompared={compareIds.includes(selectedProductId)}
             isAuthenticated={Boolean(authToken)}
@@ -492,6 +526,7 @@ export default function App() {
           <TrendsView
             selectedCurrency={selectedCurrency}
             selectedCountry={selectedCountry}
+            countries={countries}
             currencies={currencies}
             authToken={authToken}
             onSelectProduct={openProduct}
@@ -558,7 +593,10 @@ export default function App() {
               <CustomerDashboard
                 user={user}
                 catalog={catalog}
+                countries={countries}
                 currencies={currencies}
+                deliveryDestinations={deliveryDestinations}
+                selectedCountry={selectedCountry}
                 selectedCurrency={selectedCurrency}
                 favorites={favorites}
                 priceAlerts={priceAlerts}
@@ -588,6 +626,7 @@ export default function App() {
                 vendorListings={vendorListings}
                 vendorOrders={vendorOrders}
                 categories={categories}
+                countries={countries}
                 currencies={currencies}
                 subscriptionPlans={subscriptionPlans}
                 authToken={authToken}
@@ -620,9 +659,13 @@ export default function App() {
             categories={categories}
             stores={stores}
             connectors={connectors}
+            countries={countries}
             currencies={currencies}
+            deliveryDestinations={deliveryDestinations}
+            fxProviderConfig={fxProviderConfig}
             selectedCurrency={selectedCurrency}
             selectedCountry={selectedCountry}
+            localOnly={localOnly}
             searchQuery={searchQuery}
             selectedCategory={selectedCategory}
             selectedBrand={selectedBrand}
@@ -634,6 +677,7 @@ export default function App() {
             favoriteIds={favorites.map((f) => f.productId)}
             compareIds={compareIds}
             loading={catalogLoading}
+            onLocalOnlyChange={setLocalOnly}
             onSearchChange={setSearchQuery}
             onCategoryChange={setSelectedCategory}
             onBrandChange={setSelectedBrand}
@@ -670,6 +714,8 @@ export default function App() {
       <AuthModal
         isOpen={authModalOpen}
         initialTab={authModalTab}
+        countries={countries}
+        defaultCountry={selectedCountry}
         onClose={() => {
           setAuthModalOpen(false);
           setAuthModalTab('login');

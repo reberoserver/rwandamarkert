@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { X, ShieldCheck, KeyRound } from 'lucide-react';
-import type { PublicUser, UserRole } from '../../shared/types.ts';
+import type { CountryCode, CountryRegion, PublicUser, UserRole } from '../../shared/types.ts';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialTab?: 'login' | 'register' | 'admin';
+  countries?: CountryRegion[];
+  defaultCountry?: CountryCode | '';
   onClose: () => void;
   onAuthSuccess: (token: string, user: PublicUser) => void;
 }
@@ -16,12 +18,20 @@ interface AdminStatus {
   demoAccountsEnabled?: boolean;
 }
 
-export function AuthModal({ isOpen, initialTab = 'login', onClose, onAuthSuccess }: AuthModalProps) {
+export function AuthModal({
+  isOpen,
+  initialTab = 'login',
+  countries = [],
+  defaultCountry = 'RW',
+  onClose,
+  onAuthSuccess,
+}: AuthModalProps) {
   const [tab, setTab] = useState<'login' | 'register' | 'admin'>(initialTab);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('customer');
+  const [countryCode, setCountryCode] = useState<CountryCode>(defaultCountry || 'RW');
   const [adminStatus, setAdminStatus] = useState<AdminStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -29,12 +39,13 @@ export function AuthModal({ isOpen, initialTab = 'login', onClose, onAuthSuccess
   useEffect(() => {
     if (!isOpen) return;
     setTab(initialTab);
+    setCountryCode(defaultCountry || 'RW');
     setError(null);
     fetch('/api/auth/admin-status')
       .then((r) => r.json())
       .then((data) => setAdminStatus(data))
       .catch(() => setAdminStatus(null));
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, defaultCountry]);
 
   if (!isOpen) return null;
 
@@ -75,7 +86,7 @@ export function AuthModal({ isOpen, initialTab = 'login', onClose, onAuthSuccess
       const resp = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, fullName, role }),
+        body: JSON.stringify({ email, password, fullName, role, countryCode }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Registration failed.');
@@ -289,6 +300,33 @@ export function AuthModal({ isOpen, initialTab = 'login', onClose, onAuthSuccess
                   <option value="customer">Customer (Watchlist & Price Alerts)</option>
                   <option value="vendor">Vendor (Storefront & CSV Uploads)</option>
                   <option value="market_researcher">Market Researcher (Analytics & AI Matching)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="reg-country" className="block text-xs font-medium text-slate-700 mb-1">
+                  Primary Country Market
+                </label>
+                <select
+                  id="reg-country"
+                  value={countryCode}
+                  onChange={(e) => setCountryCode(e.target.value as CountryCode)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                >
+                  {(countries.length > 0
+                    ? countries.filter((c) => c.isEnabled)
+                    : [
+                        { code: 'RW', name: 'Rwanda' },
+                        { code: 'KE', name: 'Kenya' },
+                        { code: 'UG', name: 'Uganda' },
+                        { code: 'TZ', name: 'Tanzania' },
+                        { code: 'BI', name: 'Burundi' },
+                        { code: 'CD', name: 'Democratic Republic of Congo' },
+                      ]
+                  ).map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>

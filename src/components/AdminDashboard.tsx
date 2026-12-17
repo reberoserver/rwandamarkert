@@ -9,13 +9,19 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import type {
+  AdminCountryScope,
   AuditLogEntry,
   Category,
   ConnectorAuthConfig,
   ConnectorExtractionFormat,
   ConnectorTestResult,
+  CountryCode,
   CountryRegion,
+  CurrencyCode,
   CurrencyInfo,
+  DeliveryDestination,
+  FxProviderConfig,
+  FxRateHistoryEntry,
   MarketplaceConnector,
   OrderRecord,
   Product,
@@ -25,6 +31,7 @@ import type {
   ScanJob,
   SubscriptionPlan,
   SystemSettings,
+  UserRole,
   Vendor,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney } from '../utils/format.ts';
@@ -42,6 +49,9 @@ interface AdminOverviewPayload {
   categories: Category[];
   currencies: CurrencyInfo[];
   countries: CountryRegion[];
+  deliveryDestinations: DeliveryDestination[];
+  fxProviderConfig: FxProviderConfig;
+  fxRateHistory: FxRateHistoryEntry[];
   subscriptionPlans: SubscriptionPlan[];
   settings: SystemSettings;
 }
@@ -80,6 +90,7 @@ export function AdminDashboard({
 
   // Add Marketplace Connector form
   const [newConnName, setNewConnName] = useState('');
+  const [newConnCountry, setNewConnCountry] = useState<CountryCode>('RW');
   const [newConnBaseUrl, setNewConnBaseUrl] = useState('');
   const [newConnEndpoint, setNewConnEndpoint] = useState('');
   const [newConnMode, setNewConnMode] = useState<MarketplaceConnector['accessMode']>('authorized_feed');
@@ -106,6 +117,51 @@ export function AdminDashboard({
   // New Category
   const [newCategoryName, setNewCategoryName] = useState('');
 
+  // Country editor & creation
+  const [editingCountryCode, setEditingCountryCode] = useState<CountryCode | null>(null);
+  const [countryDefaultCurrency, setCountryDefaultCurrency] = useState<CurrencyCode>('RWF');
+  const [countrySupportedText, setCountrySupportedText] = useState('RWF, USD');
+  const [countryTaxLabel, setCountryTaxLabel] = useState('');
+  const [countryVatRate, setCountryVatRate] = useState('18');
+  const [countryDutyRate, setCountryDutyRate] = useState('25');
+  const [countryClearingFee, setCountryClearingFee] = useState('12');
+  const [countryDeliveryNotes, setCountryDeliveryNotes] = useState('');
+
+  const [newCountryCode, setNewCountryCode] = useState('');
+  const [newCountryName, setNewCountryName] = useState('');
+  const [newCountryCurrency, setNewCountryCurrency] = useState('');
+  const [newCountryDialCode, setNewCountryDialCode] = useState('+251');
+  const [newCountryTaxLabel, setNewCountryTaxLabel] = useState('');
+  const [newCountryVat, setNewCountryVat] = useState('15');
+  const [newCountryDuty, setNewCountryDuty] = useState('20');
+  const [newCountryDeliveryNotes, setNewCountryDeliveryNotes] = useState('');
+
+  // Delivery destination creation
+  const [destCountryCode, setDestCountryCode] = useState<CountryCode>('RW');
+  const [destCityOrZone, setDestCityOrZone] = useState('');
+  const [destCarrierName, setDestCarrierName] = useState('');
+  const [destDaysMin, setDestDaysMin] = useState('1');
+  const [destDaysMax, setDestDaysMax] = useState('3');
+  const [destShippingFee, setDestShippingFee] = useState('6');
+  const [destCrossBorder, setDestCrossBorder] = useState(true);
+
+  // FX Provider Config
+  const [fxProviderName, setFxProviderName] = useState('');
+  const [fxEndpointUrl, setFxEndpointUrl] = useState('');
+  const [fxBaseCurrency, setFxBaseCurrency] = useState<CurrencyCode>('USD');
+  const [fxRefreshInterval, setFxRefreshInterval] = useState('360');
+  const [fxAuthEnv, setFxAuthEnv] = useState('');
+  const [fxEnabled, setFxEnabled] = useState(true);
+  const [fxSyncing, setFxSyncing] = useState(false);
+
+  // User Country Scope editor
+  const [scopeUserId, setScopeUserId] = useState<string | null>(null);
+  const [scopeCountryCode, setScopeCountryCode] = useState<CountryCode | '*'>('RW');
+  const [scopeSettingsPerm, setScopeSettingsPerm] = useState(true);
+  const [scopeListingsPerm, setScopeListingsPerm] = useState(true);
+  const [scopeVendorsPerm, setScopeVendorsPerm] = useState(true);
+  const [scopeConnectorsPerm, setScopeConnectorsPerm] = useState(false);
+
   const isAdmin = Boolean(user && (user.role === 'admin' || user.role === 'super_admin'));
 
   async function loadOverview() {
@@ -117,7 +173,16 @@ export function AdminDashboard({
       });
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Unable to load admin console.');
-      setData(json as AdminOverviewPayload);
+      const payload = json as AdminOverviewPayload;
+      setData(payload);
+      if (payload.fxProviderConfig) {
+        setFxProviderName(payload.fxProviderConfig.providerName);
+        setFxEndpointUrl(payload.fxProviderConfig.endpointUrl);
+        setFxBaseCurrency(payload.fxProviderConfig.baseCurrency);
+        setFxRefreshInterval(String(payload.fxProviderConfig.refreshIntervalMinutes));
+        setFxAuthEnv(payload.fxProviderConfig.authHeaderEnv ?? '');
+        setFxEnabled(payload.fxProviderConfig.isEnabled);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin data.');
     } finally {
@@ -215,6 +280,7 @@ export function AdminDashboard({
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
         body: JSON.stringify({
           name: newConnName,
+          countryCode: newConnCountry,
           baseUrl: newConnBaseUrl,
           endpointUrl: newConnEndpoint,
           accessMode: newConnMode,
@@ -319,17 +385,276 @@ export function AdminDashboard({
     }
   }
 
-  async function toggleCountry(code: string) {
-    const resp = await fetch('/api/admin/settings', {
+  async function toggleCountry(country: CountryRegion) {
+    setError(null);
+    setFeedback(null);
+    const resp = await fetch(`/api/admin/countries/${encodeURIComponent(country.code)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({ toggleCountryCode: code }),
+      body: JSON.stringify({ isEnabled: !country.isEnabled }),
     });
-    if (resp.ok) {
+    const json = await resp.json();
+    if (!resp.ok) {
+      setError(json.error || 'Failed to update country status.');
+      return;
+    }
+    await loadOverview();
+    await onBootstrapRefresh();
+    setFeedback(`Updated regional availability for ${country.name} (${country.code}).`);
+  }
+
+  function startEditCountry(c: CountryRegion) {
+    setEditingCountryCode(c.code);
+    setCountryDefaultCurrency(c.defaultCurrency);
+    setCountrySupportedText((c.supportedCurrencies ?? [c.defaultCurrency]).join(', '));
+    setCountryTaxLabel(c.taxConfig?.taxLabel ?? `${c.code} VAT & Customs`);
+    setCountryVatRate(String(c.taxConfig?.vatRatePercent ?? 18));
+    setCountryDutyRate(String(c.taxConfig?.importDutyPercent ?? 25));
+    setCountryClearingFee(String(c.taxConfig?.clearingFeeUsd ?? 12));
+    setCountryDeliveryNotes(c.deliveryNotes ?? '');
+  }
+
+  async function saveCountryConfig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCountryCode) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      const supportedCurrencies = countrySupportedText
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const resp = await fetch(`/api/admin/countries/${encodeURIComponent(editingCountryCode)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          defaultCurrency: countryDefaultCurrency,
+          supportedCurrencies: Array.from(new Set([countryDefaultCurrency, ...supportedCurrencies])),
+          deliveryNotes: countryDeliveryNotes,
+          taxConfig: {
+            taxLabel: countryTaxLabel,
+            vatRatePercent: Number(countryVatRate),
+            importDutyPercent: Number(countryDutyRate),
+            clearingFeeUsd: Number(countryClearingFee),
+          },
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to save country configuration.');
+      setEditingCountryCode(null);
       await loadOverview();
       await onBootstrapRefresh();
-      setFeedback(`Updated regional availability for ${code}.`);
+      setFeedback(`Updated tax, currency, and delivery settings for ${json.country.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save country configuration.');
     }
+  }
+
+  async function addNewCountry(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    try {
+      const code = newCountryCode.trim().toUpperCase();
+      const defaultCurrency = newCountryCurrency.trim().toUpperCase() || 'USD';
+      const resp = await fetch('/api/admin/countries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          code,
+          name: newCountryName.trim(),
+          defaultCurrency,
+          supportedCurrencies: [defaultCurrency, 'USD'],
+          dialCode: newCountryDialCode.trim() || '+250',
+          deliveryNotes: newCountryDeliveryNotes.trim() || undefined,
+          taxConfig: {
+            taxLabel: newCountryTaxLabel.trim() || `${code} VAT & Customs`,
+            vatRatePercent: Number(newCountryVat),
+            importDutyPercent: Number(newCountryDuty),
+            clearingFeeUsd: 15,
+          },
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to add country.');
+      setNewCountryCode('');
+      setNewCountryName('');
+      setNewCountryCurrency('');
+      setNewCountryTaxLabel('');
+      setNewCountryDeliveryNotes('');
+      await loadOverview();
+      await onBootstrapRefresh();
+      setFeedback(`Added market ${json.country.name} (${json.country.code}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add country.');
+    }
+  }
+
+  async function addDeliveryDestination(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await fetch('/api/admin/delivery-destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          countryCode: destCountryCode,
+          cityOrZone: destCityOrZone.trim(),
+          regionType: destCrossBorder ? 'cross_border' : 'domestic',
+          carrierName: destCarrierName.trim() || 'Regional Express Logistics',
+          estimatedDaysMin: Number(destDaysMin),
+          estimatedDaysMax: Number(destDaysMax),
+          baseShippingFee: Number(destShippingFee),
+          currencyCode: 'USD',
+          cashOnDelivery: !destCrossBorder,
+          isActive: true,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to create delivery zone.');
+      setDestCityOrZone('');
+      setDestCarrierName('');
+      await loadOverview();
+      await onBootstrapRefresh();
+      setFeedback(`Saved delivery destination "${json.destination.cityOrZone}" (${json.destination.countryCode}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save delivery zone.');
+    }
+  }
+
+  async function toggleDeliveryActive(dest: DeliveryDestination) {
+    setError(null);
+    const resp = await fetch(`/api/admin/delivery-destinations/${encodeURIComponent(dest.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ isActive: !dest.isActive }),
+    });
+    const json = await resp.json();
+    if (!resp.ok) {
+      setError(json.error || 'Failed to update delivery destination.');
+      return;
+    }
+    await loadOverview();
+    await onBootstrapRefresh();
+  }
+
+  async function removeDeliveryDestination(dest: DeliveryDestination) {
+    setError(null);
+    const resp = await fetch(`/api/admin/delivery-destinations/${encodeURIComponent(dest.id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const json = await resp.json();
+    if (!resp.ok) {
+      setError(json.error || 'Failed to remove delivery destination.');
+      return;
+    }
+    await loadOverview();
+    await onBootstrapRefresh();
+    setFeedback(`Removed delivery destination "${dest.cityOrZone}".`);
+  }
+
+  async function saveFxConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await fetch('/api/admin/fx/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          providerName: fxProviderName,
+          endpointUrl: fxEndpointUrl,
+          baseCurrency: fxBaseCurrency,
+          refreshIntervalMinutes: Number(fxRefreshInterval),
+          authHeaderEnv: fxAuthEnv,
+          isEnabled: fxEnabled,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Failed to update FX provider config.');
+      await loadOverview();
+      await onBootstrapRefresh();
+      setFeedback('Saved FX provider configuration.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save FX config.');
+    }
+  }
+
+  async function syncFxRatesNow() {
+    setError(null);
+    setFeedback(null);
+    setFxSyncing(true);
+    try {
+      const resp = await fetch('/api/admin/fx/sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const json = await resp.json();
+      await loadOverview();
+      await onBootstrapRefresh();
+      if (!resp.ok) throw new Error(json.error || 'FX sync failed.');
+      setFeedback(json.message || 'Synchronized live exchange rates.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sync exchange rates.');
+    } finally {
+      setFxSyncing(false);
+    }
+  }
+
+  async function updateUserRole(targetUser: PublicUser, role: UserRole) {
+    setError(null);
+    const resp = await fetch(`/api/admin/users/${encodeURIComponent(targetUser.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ role }),
+    });
+    const json = await resp.json();
+    if (!resp.ok) {
+      setError(json.error || 'Failed to update role.');
+      return;
+    }
+    await loadOverview();
+    setFeedback(`Updated role for ${targetUser.email} to ${role}.`);
+  }
+
+  async function saveUserCountryScope(e: React.FormEvent, targetUser: PublicUser) {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    const existingScopes = (targetUser.countryScopes ?? []).filter(
+      (s) => s.countryCode !== scopeCountryCode,
+    );
+    const nextScopes: Omit<AdminCountryScope, 'userId'>[] = [
+      ...existingScopes.map((s) => ({
+        countryCode: s.countryCode,
+        canManageSettings: s.canManageSettings,
+        canModerateListings: s.canModerateListings,
+        canVerifyVendors: s.canVerifyVendors,
+        canManageConnectors: s.canManageConnectors,
+      })),
+      {
+        countryCode: scopeCountryCode,
+        canManageSettings: scopeSettingsPerm,
+        canModerateListings: scopeListingsPerm,
+        canVerifyVendors: scopeVendorsPerm,
+        canManageConnectors: scopeConnectorsPerm,
+      },
+    ];
+    const resp = await fetch(`/api/admin/users/${encodeURIComponent(targetUser.id)}/country-scopes`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ scopes: nextScopes }),
+    });
+    const json = await resp.json();
+    if (!resp.ok) {
+      setError(json.error || 'Failed to assign country scope.');
+      return;
+    }
+    setScopeUserId(null);
+    await loadOverview();
+    setFeedback(`Updated country permissions for ${targetUser.email}.`);
   }
 
   async function toggleSettingFlag(key: 'internalCheckoutEnabled' | 'schedulerEnabled' | 'sponsoredPlacementEnabled') {
@@ -369,9 +694,9 @@ export function AdminDashboard({
     { id: 'matching', label: 'AI Product Matching' },
     { id: 'vendors', label: 'Vendors & Approvals' },
     { id: 'products', label: 'Listings & Moderation' },
-    { id: 'users', label: 'Users & Roles' },
+    { id: 'users', label: 'Users & Country Roles' },
     { id: 'categories', label: 'Categories' },
-    { id: 'regional', label: 'Currencies & Africa Expansion' },
+    { id: 'regional', label: 'Countries, Delivery & FX' },
     { id: 'settings', label: 'Revenue & System Settings' },
     { id: 'audit', label: 'Audit Logs' },
   ];
@@ -475,6 +800,7 @@ export function AdminDashboard({
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-semibold text-slate-900">{con.name}</span>
+                            <span className="text-xs font-mono text-slate-500">[{con.countryCode}]</span>
                             <span
                               className={`text-xs font-medium ${
                                 con.status === 'active'
@@ -606,6 +932,23 @@ export function AdminDashboard({
                         placeholder="Kigali Partner Store"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                       />
+                    </div>
+                    <div>
+                      <label htmlFor="c-country" className="block text-xs font-medium text-slate-700 mb-1">
+                        Country Market
+                      </label>
+                      <select
+                        id="c-country"
+                        value={newConnCountry}
+                        onChange={(e) => setNewConnCountry(e.target.value as CountryCode)}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      >
+                        {data.countries.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name} ({c.code})
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label htmlFor="c-mode" className="block text-xs font-medium text-slate-700 mb-1">
@@ -963,31 +1306,112 @@ export function AdminDashboard({
             ) : null}
 
             {section === 'users' ? (
-              <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
-                <h2 className="text-base font-semibold text-slate-900">Platform Users & Roles ({data.users.length})</h2>
+              <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+                <h2 className="text-base font-semibold text-slate-900">Platform Users & Country Permissions ({data.users.length})</h2>
                 <div className="divide-y divide-slate-100 text-sm">
                   {data.users.map((u) => (
-                    <div key={u.id} className="py-3 flex items-center justify-between gap-4">
-                      <div>
-                        <p className="font-medium text-slate-900">{u.fullName}</p>
-                        <p className="text-xs text-slate-500">
-                          {u.email} · Role: {u.role}
-                        </p>
+                    <div key={u.id} className="py-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                          <p className="font-medium text-slate-900">{u.fullName}</p>
+                          <p className="text-xs text-slate-500">
+                            {u.email} · Home: {u.countryCode} · Role: {u.role}
+                            {u.countryScopes?.length
+                              ? ` · Scopes: ${u.countryScopes.map((s) => s.countryCode).join(', ')}`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`text-xs font-medium ${u.isActive ? 'text-emerald-700' : 'text-red-600'}`}>
+                            {u.isActive ? 'Active' : 'Suspended'}
+                          </span>
+                          {user.role === 'super_admin' && u.role !== 'super_admin' ? (
+                            <>
+                              <select
+                                aria-label={`Role for ${u.email}`}
+                                value={u.role}
+                                onChange={(e) => updateUserRole(u, e.target.value as UserRole)}
+                                className="px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                <option value="customer">customer</option>
+                                <option value="vendor">vendor</option>
+                                <option value="market_researcher">market_researcher</option>
+                                <option value="admin">admin</option>
+                              </select>
+                              {u.role === 'admin' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setScopeUserId(scopeUserId === u.id ? null : u.id)}
+                                  className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50"
+                                >
+                                  Country Scopes
+                                </button>
+                              ) : null}
+                            </>
+                          ) : null}
+                          {u.role !== 'super_admin' ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleUserActive(u)}
+                              className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50"
+                            >
+                              {u.isActive ? 'Suspend' : 'Reactivate'}
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className={`text-xs font-medium ${u.isActive ? 'text-emerald-700' : 'text-red-600'}`}>
-                          {u.isActive ? 'Active' : 'Suspended'}
-                        </span>
-                        {u.role !== 'super_admin' ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleUserActive(u)}
-                            className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50"
-                          >
-                            {u.isActive ? 'Suspend' : 'Reactivate'}
-                          </button>
-                        ) : null}
-                      </div>
+
+                      {scopeUserId === u.id && user.role === 'super_admin' ? (
+                        <form
+                          onSubmit={(e) => saveUserCountryScope(e, u)}
+                          className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label htmlFor={`scope-c-${u.id}`} className="font-medium text-slate-700">
+                              Assign Country Scope:
+                            </label>
+                            <select
+                              id={`scope-c-${u.id}`}
+                              value={scopeCountryCode}
+                              onChange={(e) => setScopeCountryCode(e.target.value as CountryCode | '*')}
+                              className="px-2.5 py-1 border border-slate-300 rounded bg-white"
+                            >
+                              <option value="*">All Markets (*)</option>
+                              {data.countries.map((c) => (
+                                <option key={c.code} value={c.code}>
+                                  {c.name} ({c.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap gap-4">
+                            <label className="flex items-center gap-1.5">
+                              <input type="checkbox" checked={scopeSettingsPerm} onChange={(e) => setScopeSettingsPerm(e.target.checked)} />
+                              Country & Delivery Settings
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              <input type="checkbox" checked={scopeListingsPerm} onChange={(e) => setScopeListingsPerm(e.target.checked)} />
+                              Moderate Listings
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              <input type="checkbox" checked={scopeVendorsPerm} onChange={(e) => setScopeVendorsPerm(e.target.checked)} />
+                              Verify Vendors
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              <input type="checkbox" checked={scopeConnectorsPerm} onChange={(e) => setScopeConnectorsPerm(e.target.checked)} />
+                              Manage Connectors
+                            </label>
+                          </div>
+                          <div className="flex gap-2">
+                            <button type="submit" className="px-3 py-1.5 bg-emerald-700 text-white font-medium rounded-lg">
+                              Save Scope
+                            </button>
+                            <button type="button" onClick={() => setScopeUserId(null)} className="px-3 py-1.5 text-slate-600">
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : null}
                     </div>
                   ))}
                 </div>
@@ -1025,44 +1449,414 @@ export function AdminDashboard({
 
             {section === 'regional' ? (
               <div className="space-y-6">
+                {/* 1. Country Market Management */}
                 <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-                  <h2 className="text-base font-semibold text-slate-900">Regional African Market Expansion</h2>
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">Country Market Management</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Enable or disable country markets, set default and supported currencies, and configure tax/import-duty formulas. Rwanda (RW) remains active as the default launch market.
+                    </p>
+                  </div>
+
                   <div className="divide-y divide-slate-100 text-sm">
                     {data.countries.map((c) => (
-                      <div key={c.code} className="py-3 flex items-center justify-between">
-                        <div>
-                          <p className="font-medium text-slate-900">
-                            {c.name} ({c.code})
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            Default Currency: {c.defaultCurrency} · {c.launchPhase}
-                          </p>
+                      <div key={c.code} className="py-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="font-medium text-slate-900">
+                              {c.name} ({c.code}) · {c.dialCode}
+                            </p>
+                            <p className="text-xs text-slate-500 tabular-nums">
+                              Default: {c.defaultCurrency} · Supported: {(c.supportedCurrencies ?? [c.defaultCurrency]).join(', ')} ·{' '}
+                              {c.taxConfig?.taxLabel ?? 'VAT'}: {c.taxConfig?.vatRatePercent ?? 18}% VAT,{' '}
+                              {c.taxConfig?.importDutyPercent ?? 25}% Duty · {c.launchPhase}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                editingCountryCode === c.code ? setEditingCountryCode(null) : startEditCountry(c)
+                              }
+                              className="px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg"
+                            >
+                              {editingCountryCode === c.code ? 'Close Editor' : 'Configure'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={c.code === 'RW'}
+                              onClick={() => toggleCountry(c)}
+                              className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
+                                c.isEnabled ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {c.isEnabled ? 'Enabled' : 'Disabled'}
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={c.code === 'RW'}
-                          onClick={() => toggleCountry(c.code)}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
-                            c.isEnabled ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {c.isEnabled ? 'Enabled' : 'Disabled'}
-                        </button>
+
+                        {editingCountryCode === c.code ? (
+                          <form
+                            onSubmit={saveCountryConfig}
+                            className="p-4 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs"
+                          >
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">Default Currency</label>
+                              <select
+                                value={countryDefaultCurrency}
+                                onChange={(e) => setCountryDefaultCurrency(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                              >
+                                {data.currencies.map((curr) => (
+                                  <option key={curr.code} value={curr.code}>{curr.code}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block font-medium text-slate-700 mb-1">
+                                Supported Currencies (comma-separated, e.g. CDF, USD)
+                              </label>
+                              <input
+                                value={countrySupportedText}
+                                onChange={(e) => setCountrySupportedText(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">Tax Authority Label</label>
+                              <input
+                                value={countryTaxLabel}
+                                onChange={(e) => setCountryTaxLabel(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">VAT (%)</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={countryVatRate}
+                                onChange={(e) => setCountryVatRate(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">Import Duty (%)</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={countryDutyRate}
+                                onChange={(e) => setCountryDutyRate(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-medium text-slate-700 mb-1">Clearing Fee (USD)</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                value={countryClearingFee}
+                                onChange={(e) => setCountryClearingFee(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white tabular-nums"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block font-medium text-slate-700 mb-1">Delivery Notes</label>
+                              <input
+                                value={countryDeliveryNotes}
+                                onChange={(e) => setCountryDeliveryNotes(e.target.value)}
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3 flex gap-2">
+                              <button
+                                type="submit"
+                                className="px-4 py-1.5 bg-emerald-700 text-white font-medium rounded-lg"
+                              >
+                                Save Country Config
+                              </button>
+                            </div>
+                          </form>
+                        ) : null}
                       </div>
                     ))}
                   </div>
+
+                  {/* Add Country Form */}
+                  <form onSubmit={addNewCountry} className="pt-4 border-t border-slate-200 space-y-3">
+                    <h3 className="text-sm font-semibold text-slate-900">Add Expansion Country</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                      <input
+                        required
+                        maxLength={3}
+                        value={newCountryCode}
+                        onChange={(e) => setNewCountryCode(e.target.value.toUpperCase())}
+                        placeholder="ISO Code (e.g. ET)"
+                        className="px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                      />
+                      <input
+                        required
+                        value={newCountryName}
+                        onChange={(e) => setNewCountryName(e.target.value)}
+                        placeholder="Country Name (e.g. Ethiopia)"
+                        className="px-3 py-2 border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        required
+                        maxLength={5}
+                        value={newCountryCurrency}
+                        onChange={(e) => setNewCountryCurrency(e.target.value.toUpperCase())}
+                        placeholder="Default Currency (e.g. ETB)"
+                        className="px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                      />
+                      <input
+                        value={newCountryDialCode}
+                        onChange={(e) => setNewCountryDialCode(e.target.value)}
+                        placeholder="Dial Code (+251)"
+                        className="px-3 py-2 border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        value={newCountryTaxLabel}
+                        onChange={(e) => setNewCountryTaxLabel(e.target.value)}
+                        placeholder="Tax Authority Label"
+                        className="px-3 py-2 border border-slate-300 rounded-lg"
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={newCountryVat}
+                        onChange={(e) => setNewCountryVat(e.target.value)}
+                        placeholder="VAT %"
+                        className="px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={newCountryDuty}
+                        onChange={(e) => setNewCountryDuty(e.target.value)}
+                        placeholder="Duty %"
+                        className="px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+                      />
+                      <button
+                        type="submit"
+                        className="px-4 py-2 font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                      >
+                        Add Country Market
+                      </button>
+                    </div>
+                  </form>
                 </div>
 
-                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-3">
-                  <h3 className="text-sm font-semibold text-slate-900">Exchange Rates (Normalized to RWF)</h3>
+                {/* 2. Delivery Destinations Manager */}
+                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">Delivery Destinations & Shipping Zones</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Configure city hubs, estimated courier timelines, and base USD shipping fees used in landed cost comparisons.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {data.deliveryDestinations.map((dest) => (
+                      <div key={dest.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3 tabular-nums">
+                        <div>
+                          <span className="font-semibold text-slate-900">
+                            {dest.cityOrZone} ({dest.countryCode})
+                          </span>
+                          <span className="text-slate-500 ml-2">
+                            {dest.carrierName} · {dest.estimatedDaysMin}-{dest.estimatedDaysMax} days · {dest.baseShippingFee} {dest.currencyCode} ·{' '}
+                            {dest.regionType === 'cross_border'
+                              ? 'Cross-border corridor'
+                              : dest.regionType === 'international_hub'
+                                ? 'International hub'
+                                : 'Domestic zone'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleDeliveryActive(dest)}
+                            className={`px-2.5 py-1 rounded font-medium ${
+                              dest.isActive ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {dest.isActive ? 'Active' : 'Paused'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeDeliveryDestination(dest)}
+                            className="px-2.5 py-1 rounded text-red-700 bg-red-50 hover:bg-red-100 font-medium"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <form onSubmit={addDeliveryDestination} className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
+                    <select
+                      aria-label="Destination country"
+                      value={destCountryCode}
+                      onChange={(e) => setDestCountryCode(e.target.value as CountryCode)}
+                      className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {data.countries.map((c) => (
+                        <option key={c.code} value={c.code}>{c.name} ({c.code})</option>
+                      ))}
+                    </select>
+                    <input
+                      required
+                      value={destCityOrZone}
+                      onChange={(e) => setDestCityOrZone(e.target.value)}
+                      placeholder="City / Zone (e.g. Gisenyi)"
+                      className="px-2.5 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      value={destCarrierName}
+                      onChange={(e) => setDestCarrierName(e.target.value)}
+                      placeholder="Carrier Name"
+                      className="px-2.5 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        aria-label="Min days"
+                        value={destDaysMin}
+                        onChange={(e) => setDestDaysMin(e.target.value)}
+                        className="w-1/2 px-2 py-2 border border-slate-300 rounded-lg tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        aria-label="Max days"
+                        value={destDaysMax}
+                        onChange={(e) => setDestDaysMax(e.target.value)}
+                        className="w-1/2 px-2 py-2 border border-slate-300 rounded-lg tabular-nums"
+                      />
+                    </div>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      aria-label="Shipping fee USD"
+                      value={destShippingFee}
+                      onChange={(e) => setDestShippingFee(e.target.value)}
+                      placeholder="Fee USD"
+                      className="px-2.5 py-2 border border-slate-300 rounded-lg tabular-nums"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-2 font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                    >
+                      Add Zone
+                    </button>
+                    <label className="sm:col-span-6 flex items-center gap-2 text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={destCrossBorder}
+                        onChange={(e) => setDestCrossBorder(e.target.checked)}
+                      />
+                      Allow cross-border regional deliveries to this zone
+                    </label>
+                  </form>
+                </div>
+
+                {/* 3. Configurable Exchange-Rate Provider & Live Sync */}
+                <div className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        Exchange-Rate Provider & Live FX Sync
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                        Status: {data.fxProviderConfig?.lastStatus ?? 'never_synced'} · Last sync:{' '}
+                        {formatDateShort(data.fxProviderConfig?.lastSyncAt)}
+                        {data.fxProviderConfig?.lastError ? ` · Note: ${data.fxProviderConfig.lastError}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={fxSyncing}
+                      onClick={syncFxRatesNow}
+                      className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg"
+                    >
+                      {fxSyncing ? 'Syncing Rates...' : 'Sync Live FX Rates Now'}
+                    </button>
+                  </div>
+
+                  <form onSubmit={saveFxConfig} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 p-4 rounded-lg border border-slate-200">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Provider Name</label>
+                      <input
+                        value={fxProviderName}
+                        onChange={(e) => setFxProviderName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 mb-1">Provider JSON Endpoint URL</label>
+                      <input
+                        type="url"
+                        value={fxEndpointUrl}
+                        onChange={(e) => setFxEndpointUrl(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Provider Base Currency</label>
+                      <input
+                        value={fxBaseCurrency}
+                        onChange={(e) => setFxBaseCurrency(e.target.value.toUpperCase())}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Refresh Interval (mins)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={fxRefreshInterval}
+                        onChange={(e) => setFxRefreshInterval(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Auth Env Var (optional)</label>
+                      <input
+                        value={fxAuthEnv}
+                        onChange={(e) => setFxAuthEnv(e.target.value.toUpperCase())}
+                        placeholder="FX_API_KEY"
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="flex items-center gap-2 text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={fxEnabled}
+                          onChange={(e) => setFxEnabled(e.target.checked)}
+                        />
+                        Enable automated background/startup FX refresh when stale
+                      </label>
+                      <button
+                        type="submit"
+                        className="px-4 py-1.5 font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                      >
+                        Save FX Provider Config
+                      </button>
+                    </div>
+                  </form>
+
                   <div className="divide-y divide-slate-100 text-xs">
                     {data.currencies.map((curr) => (
-                      <div key={curr.code} className="py-2.5 flex justify-between tabular-nums">
+                      <div key={curr.code} className="py-2.5 flex flex-wrap justify-between gap-2 tabular-nums">
                         <span className="font-medium text-slate-900">
                           {curr.code} — {curr.name}
                         </span>
                         <span className="font-mono text-slate-600">
-                          1 RWF = {curr.rateFromRwf.toFixed(6)} {curr.code} ({curr.source})
+                          1 RWF = {curr.rateFromRwf.toFixed(6)} {curr.code} · {curr.source} · {formatDateShort(curr.updatedAt)}
                         </span>
                       </div>
                     ))}
