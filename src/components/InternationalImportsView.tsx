@@ -58,6 +58,10 @@ export function InternationalImportsView({
   const [destinationCountry, setDestinationCountry] = useState<EastAfricaImportCountry>(() =>
     toEastAfricaCountry(initialCountry),
   );
+
+  useEffect(() => {
+    setDestinationCountry(toEastAfricaCountry(initialCountry));
+  }, [initialCountry]);
   const [countries, setCountries] = useState<InternationalCountryImportConfig[]>([]);
   const [categories, setCategories] = useState<InternationalCategory[]>([]);
   const [suppliers, setSuppliers] = useState<PublicImportSupplier[]>([]);

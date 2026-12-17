@@ -9,6 +9,8 @@
 @layer base {
   body {
     font-family: var(--font-sans);
+    background-color: #eaeded;
+    color: #0f1111;
   }
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
@@ -17,4 +19,23 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle horizontal product rail scrollbar for retail shelves */
+.rmh-rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.rmh-rail-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+
+.rmh-rail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rmh-rail-scroll::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 3px;
 }

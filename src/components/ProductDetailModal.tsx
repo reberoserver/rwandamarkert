@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
+  CheckCircle2,
   ExternalLink,
   Flag,
   Heart,
+  MapPin,
   Scale,
+  ShieldCheck,
   ShoppingCart,
-  AlertTriangle,
+  Truck,
 } from 'lucide-react';
 import type {
   Category,
@@ -88,6 +92,8 @@ export function ProductDetailView({
   const [data, setData] = useState<ProductDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
 
   const [alertPrice, setAlertPrice] = useState('');
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
@@ -98,6 +104,9 @@ export function ProductDetailView({
     let active = true;
     setLoading(true);
     setError(null);
+    setActiveImageIdx(0);
+    setSelectedListingId(null);
+
     const params = new URLSearchParams({ currency: selectedCurrency });
     if (selectedCountry) params.set('country', selectedCountry);
     fetch(`/api/products/${encodeURIComponent(productId)}?${params.toString()}`)
@@ -109,6 +118,9 @@ export function ProductDetailView({
       .then((json) => {
         if (!active) return;
         setData(json);
+        if (json.analytics.cheapestListingId) {
+          setSelectedListingId(json.analytics.cheapestListingId);
+        }
         if (json.analytics.cheapestPrice) {
           setAlertPrice(String(Math.round(json.analytics.cheapestPrice * 0.95)));
         }
@@ -127,11 +139,12 @@ export function ProductDetailView({
 
   if (loading) {
     return (
-      <div className="space-y-6 animate-pulse" aria-busy="true">
-        <div className="h-8 w-40 bg-slate-200 rounded" />
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-5 h-80 bg-slate-200 rounded-xl" />
-          <div className="lg:col-span-7 h-80 bg-slate-200 rounded-xl" />
+      <div className="space-y-4 animate-pulse" aria-busy="true">
+        <div className="h-6 w-48 bg-white rounded" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 bg-white p-6 rounded border border-slate-200">
+          <div className="lg:col-span-4 h-80 bg-slate-100 rounded" />
+          <div className="lg:col-span-5 h-80 bg-slate-100 rounded" />
+          <div className="lg:col-span-3 h-80 bg-slate-100 rounded" />
         </div>
       </div>
     );
@@ -139,13 +152,13 @@ export function ProductDetailView({
 
   if (error || !data) {
     return (
-      <div className="border border-red-200 bg-red-50 text-red-800 rounded-xl p-6">
-        <p className="font-semibold">Unable to display product comparison</p>
+      <div className="border border-red-200 bg-white text-red-800 rounded p-6">
+        <p className="font-bold">Unable to display product details</p>
         <p className="text-sm mt-1">{error ?? 'Product unavailable.'}</p>
         <button
           type="button"
           onClick={onBack}
-          className="mt-4 px-4 py-2 text-sm font-medium bg-white border border-red-200 rounded-lg hover:bg-red-100"
+          className="mt-4 px-4 py-2 text-xs font-bold bg-[#ffd814] text-[#0f1111] border border-[#fcd200] rounded"
         >
           Return to Marketplace
         </button>
@@ -170,6 +183,27 @@ export function ProductDetailView({
       convertAmount(a.currentPrice, a.currencyCode, selectedCurrency, currencies) -
       convertAmount(b.currentPrice, b.currencyCode, selectedCurrency, currencies),
   );
+
+  const activeOffer =
+    sortedListings.find((l) => l.id === selectedListingId) ?? sortedListings[0] ?? null;
+
+  const activeOfferConverted = activeOffer
+    ? convertAmount(activeOffer.currentPrice, activeOffer.currencyCode, selectedCurrency, currencies)
+    : null;
+  const activeOfferOriginalConverted =
+    activeOffer?.originalPrice && activeOffer.originalPrice > activeOffer.currentPrice
+      ? convertAmount(activeOffer.originalPrice, activeOffer.currencyCode, selectedCurrency, currencies)
+      : null;
+  const activeDiscountPct =
+    activeOffer?.originalPrice && activeOffer.originalPrice > activeOffer.currentPrice
+      ? Math.round(((activeOffer.originalPrice - activeOffer.currentPrice) / activeOffer.originalPrice) * 100)
+      : null;
+
+  const activeOfferLanded = activeOffer
+    ? estimateLandedCostClient(activeOffer, activeCountry, selectedCurrency, currencies, activeZones)
+    : null;
+
+  const galleryImages = product.images.length > 0 ? product.images : [undefined];
 
   async function submitAlert(e: React.FormEvent) {
     e.preventDefault();
@@ -203,127 +237,317 @@ export function ProductDetailView({
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between gap-4">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Explore Products
-        </button>
-        <div className="text-xs text-slate-500">
-          {category?.name ?? 'Catalog'} · {product.manufacturer || product.brand} · SKU {product.modelCode}
+    <div className="space-y-5 pb-8">
+      {/* Breadcrumb & Back Bar */}
+      <nav aria-label="Product breadcrumb" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1 font-semibold text-[#007185] hover:text-[#c7511f] hover:underline"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to results
+          </button>
+          <span aria-hidden="true">/</span>
+          <span>{category?.name ?? 'Catalog'}</span>
+          <span aria-hidden="true">/</span>
+          <span>{product.brand}</span>
+          <span aria-hidden="true">/</span>
+          <span className="text-[#0f1111] font-medium truncate max-w-xs sm:max-w-md">{product.name}</span>
+        </div>
+        <span className="font-mono text-[11px] text-slate-500">
+          Model: {product.modelCode}
           {product.gtin ? ` · GTIN ${product.gtin}` : ''}
-        </div>
-      </div>
+        </span>
+      </nav>
 
-      {/* Contiguous Product & Price Intelligence Module */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-5 space-y-4">
-          <div className="aspect-[4/3] bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <ProductVisual
-              src={product.images[0]}
-              alt={product.name}
-              brand={product.brand}
-              modelCode={product.modelCode}
-              className="w-full h-full"
-            />
+      {/* Amazon-Style 3-Column Primary Product Detail Layout */}
+      <div className="bg-white border border-slate-200 rounded p-4 sm:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT COLUMN (4/12): Product Image Gallery */}
+          <div className="lg:col-span-4 space-y-3 lg:sticky lg:top-4">
+            <div className="aspect-[4/3] bg-[#f7f8f8] border border-slate-200 rounded overflow-hidden">
+              <ProductVisual
+                src={galleryImages[activeImageIdx]}
+                alt={product.name}
+                brand={product.brand}
+                modelCode={product.modelCode}
+                className="w-full h-full"
+              />
+            </div>
+
+            {galleryImages.length > 1 ? (
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {galleryImages.map((imgUrl, idx) => (
+                  <button
+                    key={`${imgUrl ?? 'fallback'}-${idx}`}
+                    type="button"
+                    onClick={() => setActiveImageIdx(idx)}
+                    className={`w-16 h-12 rounded border overflow-hidden shrink-0 ${
+                      activeImageIdx === idx ? 'border-[#e77600] ring-2 ring-[#e77600]/30' : 'border-slate-200'
+                    }`}
+                  >
+                    <ProductVisual
+                      src={imgUrl}
+                      alt={`${product.name} thumbnail ${idx + 1}`}
+                      brand={product.brand}
+                      className="w-full h-full"
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            <p className="text-[11px] text-slate-500 text-center">
+              Canonical SKU verified across {listings.length} {listings.length === 1 ? 'seller' : 'competing sellers'}
+            </p>
           </div>
 
-          <div className="border border-slate-200 bg-white rounded-xl p-5">
-            <h2 className="text-sm font-semibold text-slate-900 mb-3">Canonical Specifications</h2>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
-              {Object.entries(product.specs).map(([key, val]) => (
-                <div key={key} className="border-b border-slate-100 pb-2">
-                  <dt className="text-slate-500">{key}</dt>
-                  <dd className="font-medium text-slate-900 mt-0.5">{val}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </div>
-
-        <div className="lg:col-span-7 space-y-6">
-          <div className="border border-slate-200 bg-white rounded-xl p-6 space-y-5">
-            <div>
-              <p className="text-xs font-medium text-emerald-700 mb-1">
-                {product.brand} · {listings.length} {listings.length === 1 ? 'Seller' : 'Competing Sellers'} Indexed
+          {/* CENTER COLUMN (5/12): Title, Brand, Price Summary, Specs, Description & Reviews Status */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="border-b border-slate-200 pb-3 space-y-1.5">
+              <p className="text-xs font-semibold text-[#007185]">
+                Brand: {product.brand}
+                {product.manufacturer && product.manufacturer !== product.brand
+                  ? ` · Manufacturer: ${product.manufacturer}`
+                  : ''}
               </p>
-              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#0f1111] leading-snug">
                 {product.name}
               </h1>
-              <p className="text-sm text-slate-600 mt-2 leading-relaxed">{product.description}</p>
-            </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-slate-200">
-              <div>
-                <p className="text-xs text-slate-500">Cheapest Available</p>
-                <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
-                  {analytics.cheapestPrice !== null
-                    ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
-                    : 'Unavailable'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500">Market Average</p>
-                <p className="text-lg font-semibold text-slate-900 tabular-nums mt-0.5">
-                  {analytics.averagePrice !== null
-                    ? formatMoney(analytics.averagePrice, selectedCurrency, currencies)
-                    : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500">Highest Listed</p>
-                <p className="text-lg font-semibold text-slate-900 tabular-nums mt-0.5">
-                  {analytics.highestPrice !== null
-                    ? formatMoney(analytics.highestPrice, selectedCurrency, currencies)
-                    : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500">Price Spread</p>
-                <p className="text-lg font-semibold text-slate-900 tabular-nums mt-0.5">
-                  {analytics.priceSpreadPercent}%
-                </p>
+              {/* Genuine Reviews Disclosure */}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 pt-0.5">
+                <span className="inline-flex items-center gap-1 text-[#007600] font-medium">
+                  <ShieldCheck className="w-4 h-4" />
+                  {listings.filter((l) => l.dataProvenance === 'verified_vendor' || l.dataProvenance === 'authorized_feed').length} Verified Source Offers
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>No synthetic customer reviews displayed</span>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            {/* Price & Comparison Strip */}
+            <div className="border-b border-slate-200 pb-3 space-y-2">
+              {activeOfferConverted !== null ? (
+                <div className="flex items-baseline flex-wrap gap-2 tabular-nums">
+                  {activeDiscountPct ? (
+                    <span className="text-lg font-medium text-[#CC0C39]">-{activeDiscountPct}%</span>
+                  ) : null}
+                  <span className="text-2xl font-bold text-[#0f1111]">
+                    {formatMoney(activeOfferConverted, selectedCurrency, currencies)}
+                  </span>
+                  {activeOfferOriginalConverted ? (
+                    <span className="text-xs text-slate-500">
+                      Was:{' '}
+                      <span className="line-through">
+                        {formatMoney(activeOfferOriginalConverted, selectedCurrency, currencies)}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-3 gap-2 text-xs bg-[#f7f8f8] border border-slate-200 rounded p-2.5 tabular-nums">
+                <div>
+                  <span className="block text-[11px] text-slate-500">Lowest Offer</span>
+                  <strong className="text-[#007600]">
+                    {analytics.cheapestPrice !== null
+                      ? formatMoney(analytics.cheapestPrice, selectedCurrency, currencies)
+                      : 'Unavailable'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-slate-500">Market Average</span>
+                  <strong className="text-[#0f1111]">
+                    {analytics.averagePrice !== null
+                      ? formatMoney(analytics.averagePrice, selectedCurrency, currencies)
+                      : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-slate-500">Price Spread</span>
+                  <strong className="text-[#0f1111]">{analytics.priceSpreadPercent}%</strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Product Description */}
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-bold text-[#0f1111]">About this item</h2>
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{product.description}</p>
+            </div>
+
+            {/* Canonical Specifications */}
+            <div className="space-y-2 pt-1">
+              <h2 className="text-sm font-bold text-[#0f1111]">Technical Specifications</h2>
+              <dl className="border border-slate-200 rounded divide-y divide-slate-200 text-xs">
+                {Object.entries(product.specs).map(([key, val]) => (
+                  <div key={key} className="grid grid-cols-2 px-3 py-2 bg-white even:bg-[#f7f8f8]">
+                    <dt className="font-medium text-slate-600">{key}</dt>
+                    <dd className="text-[#0f1111] font-medium">{val}</dd>
+                  </div>
+                ))}
+                <div className="grid grid-cols-2 px-3 py-2 bg-white">
+                  <dt className="font-medium text-slate-600">Model Number</dt>
+                  <dd className="font-mono text-[#0f1111]">{product.modelCode}</dd>
+                </div>
+              </dl>
+            </div>
+
+            {/* Selected Seller Context */}
+            {activeOffer ? (
+              <div className="bg-[#f7f8f8] border border-slate-200 rounded p-3 text-xs space-y-1">
+                <p className="font-bold text-[#0f1111]">
+                  Selected Offer: {activeOffer.sellerName} ({activeOffer.sellerCountryCode || activeOffer.countryCode})
+                </p>
+                <p className="text-slate-600">
+                  {activeOffer.sellerLocation} · {formatListingTypeLabel(activeOffer.listingType)} ·{' '}
+                  {formatProvenance(activeOffer.dataProvenance)} · Last verified{' '}
+                  {formatDateShort(activeOffer.lastVerifiedAt || activeOffer.lastScannedAt)}
+                </p>
+              </div>
+            ) : null}
+          </div>
+
+          {/* RIGHT COLUMN (3/12): Buy / Compare Action Module */}
+          <aside className="lg:col-span-3 border border-slate-300 rounded p-4 bg-white space-y-3.5 lg:sticky lg:top-4">
+            {activeOffer && activeOfferConverted !== null && activeOfferLanded ? (
+              <>
+                <div className="space-y-0.5 tabular-nums">
+                  <p className="text-xl font-bold text-[#0f1111]">
+                    {formatMoney(activeOfferConverted, selectedCurrency, currencies)}
+                  </p>
+                  {activeOffer.currencyCode !== selectedCurrency ? (
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Original: {formatMoney(activeOffer.currentPrice, activeOffer.currencyCode, currencies)}
+                    </p>
+                  ) : null}
+                </div>
+
+                {/* Delivery & Shipping Breakdown */}
+                <div className="text-xs space-y-1.5 border-t border-slate-200 pt-2.5">
+                  <p className="flex items-start gap-1.5 text-slate-700">
+                    <MapPin className="w-3.5 h-3.5 text-[#007185] shrink-0 mt-0.5" />
+                    <span>
+                      Deliver to <strong>{activeCountryName}</strong>
+                    </span>
+                  </p>
+                  <p className="flex items-start gap-1.5 text-slate-700 tabular-nums">
+                    <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                    <span>
+                      Est. Delivery: <strong>{activeOfferLanded.estimatedDaysLabel}</strong> · Shipping ~
+                      {formatMoney(activeOfferLanded.shippingFeeDisplay, selectedCurrency, currencies)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 tabular-nums">
+                    Est. Landed Total:{' '}
+                    <strong className="text-[#0f1111]">
+                      {formatMoney(activeOfferLanded.totalLandedDisplay, selectedCurrency, currencies)}
+                    </strong>{' '}
+                    {activeOfferLanded.isCrossBorder ? '(incl. duty/VAT)' : '(local courier)'}
+                  </p>
+                </div>
+
+                {/* Availability */}
+                <p
+                  className={`text-sm font-semibold ${
+                    activeOffer.availability === 'in_stock'
+                      ? 'text-[#007600]'
+                      : activeOffer.availability === 'low_stock'
+                        ? 'text-[#B12704]'
+                        : 'text-red-700'
+                  }`}
+                >
+                  {activeOffer.availability === 'in_stock'
+                    ? 'In Stock'
+                    : activeOffer.availability === 'low_stock'
+                      ? `Low Stock (${activeOffer.stockQuantity ?? 'few'} left)`
+                      : 'Out of Stock'}
+                </p>
+
+                {/* Primary CTA */}
+                {activeOffer.purchaseChannel === 'internal_checkout' ? (
+                  <button
+                    type="button"
+                    disabled={activeOffer.availability === 'out_of_stock'}
+                    onClick={() => {
+                      void fetch(`/api/listings/${encodeURIComponent(activeOffer.id)}/click`, {
+                        method: 'POST',
+                        keepalive: true,
+                      }).catch(() => undefined);
+                      onAddToCart(activeOffer, product);
+                    }}
+                    className="w-full py-2.5 px-3 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] disabled:opacity-40 rounded-full transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <ShoppingCart className="w-4 h-4" />
+                    Add to Cart
+                  </button>
+                ) : (
+                  <a
+                    href={safeExternalHref(activeOffer.productUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      void fetch(`/api/listings/${encodeURIComponent(activeOffer.id)}/click`, {
+                        method: 'POST',
+                        keepalive: true,
+                      }).catch(() => undefined);
+                    }}
+                    className="w-full py-2.5 px-3 text-xs font-bold text-[#0f1111] bg-[#ffa41c] hover:bg-[#fa8900] border border-[#ff8f00] rounded-full transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    Visit Seller Site
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+
+                <div className="text-[11px] text-slate-600 space-y-0.5 pt-1">
+                  <p>
+                    Sold by: <strong className="text-[#0f1111]">{activeOffer.sellerName}</strong>
+                  </p>
+                  <p>Condition: <span className="capitalize font-medium">{activeOffer.condition}</span></p>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-slate-600">No active seller offers for {activeCountryName}.</p>
+            )}
+
+            {/* Save & Compare Secondary Controls */}
+            <div className="pt-2 border-t border-slate-200 space-y-2">
               <button
                 type="button"
                 onClick={() => (isAuthenticated ? onToggleFavorite(product.id) : onRequireAuth())}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                className={`w-full py-2 px-3 text-xs font-medium rounded border flex items-center justify-center gap-1.5 transition-colors ${
                   isFavorited
-                    ? 'bg-emerald-50 border-emerald-700 text-emerald-800'
-                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    ? 'bg-amber-50 border-[#e77600] text-[#c7511f]'
+                    : 'bg-white border-slate-300 text-[#0f1111] hover:bg-slate-50'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${isFavorited ? 'fill-emerald-700' : ''}`} />
-                {isFavorited ? 'Saved in Favorites' : 'Save Product'}
+                <Heart className={`w-3.5 h-3.5 ${isFavorited ? 'fill-[#c7511f]' : ''}`} />
+                {isFavorited ? 'Saved to Favorites' : 'Save Product'}
               </button>
 
               <button
                 type="button"
                 onClick={() => onToggleCompare(product.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                className={`w-full py-2 px-3 text-xs font-medium rounded border flex items-center justify-center gap-1.5 transition-colors ${
                   isCompared
-                    ? 'bg-slate-900 border-slate-900 text-white'
-                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    ? 'bg-[#232f3e] border-[#232f3e] text-white'
+                    : 'bg-white border-slate-300 text-[#0f1111] hover:bg-slate-50'
                 }`}
               >
-                <Scale className="w-4 h-4" />
-                {isCompared ? 'In Comparison List' : 'Add to Compare'}
+                <Scale className="w-3.5 h-3.5" />
+                {isCompared ? 'In Compare Shortlist' : 'Add to Compare'}
               </button>
             </div>
 
             {/* Price Alert Form */}
-            <form onSubmit={submitAlert} className="pt-4 border-t border-slate-200">
-              <label htmlFor="target-alert-price" className="block text-xs font-medium text-slate-700 mb-2">
-                Notify me when price drops to or below ({selectedCurrency})
+            <form onSubmit={submitAlert} className="pt-3 border-t border-slate-200 space-y-2">
+              <label htmlFor="target-alert-price" className="block text-[11px] font-semibold text-slate-700">
+                Price Drop Alert ({selectedCurrency})
               </label>
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex gap-1.5">
                 <input
                   id="target-alert-price"
                   type="number"
@@ -331,166 +555,57 @@ export function ProductDetailView({
                   required
                   value={alertPrice}
                   onChange={(e) => setAlertPrice(e.target.value)}
-                  className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded tabular-nums"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                  aria-label="Set price alert"
+                  className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#232f3e] hover:bg-[#131921] rounded whitespace-nowrap inline-flex items-center gap-1"
                 >
-                  <Bell className="w-4 h-4" />
-                  Set Price Alert
+                  <Bell className="w-3.5 h-3.5" />
+                  Alert
                 </button>
               </div>
               {alertFeedback ? (
-                <p className="text-xs text-emerald-700 mt-2 font-medium">{alertFeedback}</p>
+                <p className="text-[11px] text-[#007600] font-medium flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {alertFeedback}
+                </p>
               ) : null}
             </form>
-          </div>
-
-          <PriceHistoryChart
-            history={history}
-            summary={data.historySummary}
-            displayCurrency={selectedCurrency}
-            currencies={currencies}
-          />
+          </aside>
         </div>
       </div>
 
-      {/* Cross-Border Regional Price Snapshot (RW, KE, UG, TZ, International Imports) */}
-      {data.regionalComparison ? (
-        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                Regional Comparison — Rwanda, Kenya, Uganda, Tanzania &amp; International Imports
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Delivered to {data.regionalComparison.destinationCountryName} ·{' '}
-                {data.regionalComparison.directEquivalentCount} direct local matches ·{' '}
-                {data.regionalComparison.nonEquivalentCount} cross-border or non-equivalent offers
-              </p>
-            </div>
-            {data.regionalComparison.cheapestVerifiedPrice !== null ? (
-              <div className="text-xs text-slate-600 tabular-nums">
-                Verified range:{' '}
-                <strong className="text-emerald-700">
-                  {formatMoney(data.regionalComparison.cheapestVerifiedPrice, selectedCurrency, currencies)}
-                </strong>
-                {data.regionalComparison.highestVerifiedPrice !== null &&
-                data.regionalComparison.highestVerifiedPrice >
-                  data.regionalComparison.cheapestVerifiedPrice ? (
-                  <>
-                    {' '}–{' '}
-                    <strong className="text-slate-900">
-                      {formatMoney(data.regionalComparison.highestVerifiedPrice, selectedCurrency, currencies)}
-                    </strong>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {data.regionalComparison.buckets
-              .filter((b) => ['RW', 'KE', 'UG', 'TZ', 'INTL'].includes(b.bucket))
-              .map((bucket) => (
-                <div
-                  key={bucket.bucket}
-                  className="border border-slate-200 rounded-lg p-3 bg-slate-50/50"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-900">{bucket.label}</span>
-                    <span className="text-slate-500 tabular-nums">{bucket.offerCount}</span>
-                  </div>
-                  <p className="text-sm font-bold text-slate-900 tabular-nums mt-1.5">
-                    {bucket.cheapestItemPriceConverted !== null
-                      ? formatMoney(bucket.cheapestItemPriceConverted, selectedCurrency, currencies)
-                      : 'No offers'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                    {bucket.cheapestLandedPriceConverted !== null
-                      ? `Landed: ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
-                      : 'Not listed'}
-                  </p>
-                </div>
-              ))}
-          </div>
-
-          <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
-            <strong className="font-semibold">Non-Equivalence Disclosure:</strong>{' '}
-            {data.regionalComparison.equivalencePolicyNote}
-          </p>
-        </section>
-      ) : null}
-
-      {/* Delivery Zones & Tax Context for Selected Country */}
-      <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Delivery Availability & Customs Context — {activeCountryName}
-          </h2>
-          {activeCountry?.taxConfig ? (
-            <span className="text-xs text-slate-600 tabular-nums">
-              {activeCountry.taxConfig.taxLabel}: VAT {activeCountry.taxConfig.vatRatePercent}% · Cross-border Duty{' '}
-              {activeCountry.taxConfig.importDutyPercent}% · Clearing ~
-              {formatMoney(
-                convertAmount(activeCountry.taxConfig.clearingFeeUsd, 'USD', selectedCurrency, currencies),
-                selectedCurrency,
-                currencies,
-              )}
-            </span>
-          ) : null}
-        </div>
-        <p className="text-xs text-slate-600">
-          {activeCountry?.deliveryNotes ?? 'Standard domestic and East African courier delivery windows apply.'}
-        </p>
-        {activeZones.length > 0 ? (
-          <div className="pt-2 flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-slate-700 tabular-nums border-t border-slate-100">
-            {activeZones.map((zone) => (
-              <span key={zone.id}>
-                <strong className="font-medium text-slate-900">{zone.cityOrZone}</strong> ({zone.estimatedDaysMin}-
-                {zone.estimatedDaysMax}d · ~
-                {formatMoney(
-                  convertAmount(zone.baseShippingFee, zone.currencyCode, selectedCurrency, currencies),
-                  selectedCurrency,
-                  currencies,
-                )}
-                )
-              </span>
-            ))}
-          </div>
-        ) : null}
-      </section>
-
-      {/* Multi-Seller Comparison Table */}
-      <section className="border border-slate-200 bg-white rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+      {/* Multi-Seller Comparison Table (Other Sellers Offering This Product) */}
+      <section className="border border-slate-200 bg-white rounded overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-[#f7f8f8]">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Seller Price Comparison ({sortedListings.length} for {activeCountryName})
+            <h2 className="text-base font-bold text-[#0f1111]">
+              Other Sellers Offering This Product ({sortedListings.length} for {activeCountryName})
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Original seller currencies are preserved alongside converted {selectedCurrency} values and estimated landed cost.
+            <p className="text-xs text-slate-600">
+              Click &ldquo;Select Offer&rdquo; to inspect delivery estimates in the purchase panel, or open the seller directly.
             </p>
           </div>
-          <span className="text-xs text-slate-500">
-            External stores open directly on the merchant site; internal vendors support platform checkout.
+          <span className="text-[11px] text-slate-500">
+            Original seller currencies preserved alongside {selectedCurrency} landed estimates
           </span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Seller & Origin</th>
-                <th className="py-3 px-4">Type & Delivery</th>
-                <th className="py-3 px-4">Availability</th>
-                <th className="py-3 px-4 text-right">Original Price</th>
-                <th className="py-3 px-4 text-right">Converted / Est. Landed ({selectedCurrency})</th>
-                <th className="py-3 px-4 text-right">Action</th>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <th className="py-2.5 px-4">Seller &amp; Origin</th>
+                <th className="py-2.5 px-4">Type &amp; Delivery</th>
+                <th className="py-2.5 px-4">Availability</th>
+                <th className="py-2.5 px-4 text-right">Original Price</th>
+                <th className="py-2.5 px-4 text-right">Est. Landed ({selectedCurrency})</th>
+                <th className="py-2.5 px-4 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-sm">
+            <tbody className="divide-y divide-slate-200 text-xs">
               {sortedListings.map((listing) => {
                 const converted = convertAmount(
                   listing.currentPrice,
@@ -506,69 +621,60 @@ export function ProductDetailView({
                   activeZones,
                 );
                 const isCheapest = listing.id === analytics.cheapestListingId;
+                const isSelected = activeOffer?.id === listing.id;
                 const isOutlier = analytics.outlierListingIds.includes(listing.id);
                 const sellerCountry = listing.sellerCountryCode || listing.countryCode;
 
                 return (
-                  <tr key={listing.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                  <tr
+                    key={listing.id}
+                    className={`transition-colors ${
+                      isSelected ? 'bg-amber-50/50' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-3 px-4">
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#0f1111]">
                         <span>
-                          {listing.sellerName} · {sellerCountry}
+                          {listing.sellerName} ({sellerCountry})
                         </span>
                         {listing.dataProvenance === 'demo_catalog' ? (
-                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold tracking-wide uppercase bg-amber-100 text-amber-900 border border-amber-300 rounded">
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-amber-100 text-amber-900 rounded-sm">
                             DEMO
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-[11px] text-slate-500">
                         {listing.sellerLocation} · {formatProvenance(listing.dataProvenance)} · Verified{' '}
                         {formatDateShort(listing.lastVerifiedAt || listing.lastScannedAt)}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-600">
-                      <div className="font-medium text-slate-800">
+                    <td className="py-3 px-4 text-slate-600">
+                      <div className="font-medium text-[#0f1111]">
                         {formatListingTypeLabel(listing.listingType)} · <span className="capitalize">{listing.condition}</span>
                       </div>
-                      <div className="text-slate-500">
+                      <div className="text-[11px] text-slate-500">
                         {listing.deliveryDestinations?.length
-                          ? `Ships to: ${listing.deliveryDestinations.join(', ')}`
+                          ? `Delivers to: ${listing.deliveryDestinations.join(', ')}`
                           : `ETA ${landed.estimatedDaysLabel}`}
                       </div>
-                      {listing.condition !== 'new' ? (
-                        <div className="text-[11px] font-medium text-red-700 mt-0.5">
-                          Not directly equivalent (condition: {listing.condition})
-                        </div>
-                      ) : landed.isCrossBorder ? (
-                        <div className="text-[11px] font-medium text-amber-800 mt-0.5">
-                          Cross-border — compare via landed cost
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-emerald-700 mt-0.5">
-                          Direct local equivalent
-                        </div>
-                      )}
                     </td>
-                    <td className="py-3.5 px-4 text-xs">
+                    <td className="py-3 px-4">
                       <span
                         className={
                           listing.availability === 'in_stock'
-                            ? 'text-emerald-700 font-medium'
+                            ? 'text-[#007600] font-semibold'
                             : listing.availability === 'low_stock'
-                              ? 'text-amber-700 font-medium'
-                              : 'text-red-700 font-medium'
+                              ? 'text-[#B12704] font-semibold'
+                              : 'text-red-700 font-semibold'
                         }
                       >
                         {listing.availability.replace(/_/g, ' ')}
                       </span>
                       {listing.stockQuantity !== null ? (
-                        <span className="text-slate-400 ml-1 tabular-nums">
-                          ({listing.stockQuantity} left)
-                        </span>
+                        <span className="text-slate-500 ml-1 tabular-nums">({listing.stockQuantity})</span>
                       ) : null}
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600 tabular-nums">
+                    <td className="py-3 px-4 text-right font-mono text-slate-700 tabular-nums">
                       {formatMoney(listing.currentPrice, listing.currencyCode, currencies)}
                       {listing.originalPrice && listing.originalPrice > listing.currentPrice ? (
                         <div className="text-[11px] text-slate-400 line-through">
@@ -576,26 +682,32 @@ export function ProductDetailView({
                         </div>
                       ) : null}
                     </td>
-                    <td className="py-3.5 px-4 text-right tabular-nums">
-                      <span className={`font-semibold ${isCheapest ? 'text-emerald-700' : 'text-slate-900'}`}>
+                    <td className="py-3 px-4 text-right tabular-nums">
+                      <span className={`font-bold ${isCheapest ? 'text-[#007600]' : 'text-[#0f1111]'}`}>
                         {formatMoney(converted, selectedCurrency, currencies)}
                       </span>
                       <div className="text-[11px] text-slate-500">
-                        Est. Landed: {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
-                        {landed.isCrossBorder ? ' (incl. duty/VAT)' : ' (local courier)'}
+                        Landed: {formatMoney(landed.totalLandedDisplay, selectedCurrency, currencies)}
                       </div>
                       {isCheapest ? (
-                        <div className="text-[11px] font-medium text-emerald-700">Lowest Price</div>
+                        <span className="text-[11px] font-semibold text-[#007600] block">Lowest Price</span>
                       ) : null}
                       {isOutlier ? (
-                        <div className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 mt-0.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B12704]">
                           <AlertTriangle className="w-3 h-3" />
-                          Above Market Average
-                        </div>
+                          Above Avg
+                        </span>
                       ) : null}
                     </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedListingId(listing.id)}
+                          className="px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded bg-white hover:bg-slate-100"
+                        >
+                          {isSelected ? 'Selected' : 'Select'}
+                        </button>
                         {listing.purchaseChannel === 'internal_checkout' ? (
                           <button
                             type="button"
@@ -607,10 +719,10 @@ export function ProductDetailView({
                               }).catch(() => undefined);
                               onAddToCart(listing, product);
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] disabled:opacity-40 rounded whitespace-nowrap"
                           >
-                            <ShoppingCart className="w-3.5 h-3.5" />
-                            Add to Cart
+                            <ShoppingCart className="w-3 h-3" />
+                            Add
                           </button>
                         ) : (
                           <a
@@ -623,17 +735,17 @@ export function ProductDetailView({
                                 keepalive: true,
                               }).catch(() => undefined);
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-[#0f1111] bg-[#ffa41c] hover:bg-[#fa8900] border border-[#ff8f00] rounded whitespace-nowrap"
                           >
-                            Visit Seller
-                            <ExternalLink className="w-3.5 h-3.5" />
+                            Visit
+                            <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
                         <button
                           type="button"
                           onClick={() => setReportingListingId(listing.id)}
                           aria-label={`Report listing from ${listing.sellerName}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded"
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
                         >
                           <Flag className="w-3.5 h-3.5" />
                         </button>
@@ -660,7 +772,7 @@ export function ProductDetailView({
                 value={reportReason}
                 onChange={(e) => setReportReason(e.target.value)}
                 placeholder="Describe the issue..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded bg-white"
               />
             </div>
             <div className="flex gap-2">
@@ -673,7 +785,7 @@ export function ProductDetailView({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap"
+                className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded whitespace-nowrap"
               >
                 Submit Report
               </button>
@@ -681,6 +793,59 @@ export function ProductDetailView({
           </form>
         ) : null}
       </section>
+
+      {/* Regional Comparison & Historical Price Movement */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {data.regionalComparison ? (
+          <section className="lg:col-span-6 border border-slate-200 bg-white rounded p-4 sm:p-5 space-y-3">
+            <div>
+              <h2 className="text-sm font-bold text-[#0f1111]">
+                East African Regional Price Comparison ({data.regionalComparison.destinationCountryName})
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {data.regionalComparison.directEquivalentCount} direct matches ·{' '}
+                {data.regionalComparison.nonEquivalentCount} cross-border or non-equivalent offers
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {data.regionalComparison.buckets
+                .filter((b) => ['RW', 'KE', 'UG', 'TZ', 'INTL'].includes(b.bucket))
+                .map((bucket) => (
+                  <div key={bucket.bucket} className="border border-slate-200 rounded p-2.5 bg-[#f7f8f8]">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#0f1111]">{bucket.label}</span>
+                      <span className="text-slate-500 tabular-nums">{bucket.offerCount}</span>
+                    </div>
+                    <p className="text-sm font-bold text-[#0f1111] tabular-nums mt-1">
+                      {bucket.cheapestItemPriceConverted !== null
+                        ? formatMoney(bucket.cheapestItemPriceConverted, selectedCurrency, currencies)
+                        : 'No offers'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {bucket.cheapestLandedPriceConverted !== null
+                        ? `Landed: ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
+                        : 'Not listed'}
+                    </p>
+                  </div>
+                ))}
+            </div>
+
+            <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2 leading-relaxed">
+              <strong>Non-Equivalence Disclosure:</strong> {data.regionalComparison.equivalencePolicyNote}
+            </p>
+          </section>
+        ) : null}
+
+        <div className={data.regionalComparison ? 'lg:col-span-6' : 'lg:col-span-12'}>
+          <PriceHistoryChart
+            history={history}
+            summary={data.historySummary}
+            displayCurrency={selectedCurrency}
+            currencies={currencies}
+          />
+        </div>
+      </div>
     </div>
   );
 }

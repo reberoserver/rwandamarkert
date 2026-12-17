@@ -29,16 +29,19 @@ import { ProductDetailView } from './components/ProductDetailModal.tsx';
 import { TrendsView } from './components/TrendsView.tsx';
 import { InternationalImportsView } from './components/InternationalImportsView.tsx';
 import { RegionalComparisonView } from './components/RegionalComparisonView.tsx';
+import { GlobalHeader, type MainNav } from './components/GlobalHeader.tsx';
+import { HomePageView } from './components/HomePageView.tsx';
+import { SearchResultsView } from './components/SearchResultsView.tsx';
+import type { StorefrontLanguage } from './utils/i18n.ts';
 
-type MainNav = 'explore' | 'imports' | 'compare' | 'trends' | 'stores' | 'workspace';
 type WorkspaceTab = 'customer' | 'vendor' | 'admin';
 
 export default function App() {
-  const [nav, setNav] = useState<MainNav>('explore');
+  const [nav, setNav] = useState<MainNav>('home');
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('customer');
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
 
-  // Regional & currency state (saved as non-sensitive UI preferences, Rwanda RW default)
+  // Regional, currency & language state (saved as non-sensitive UI preferences, Rwanda RW default)
   const [selectedCountry, setSelectedCountry] = useState<CountryCode | ''>(() => {
     const saved = localStorage.getItem('rmh_country');
     return saved === null ? 'RW' : (saved as CountryCode | '');
@@ -47,14 +50,21 @@ export default function App() {
     const saved = localStorage.getItem('rmh_currency');
     return (saved as CurrencyCode) || 'RWF';
   });
+  const [language, setLanguage] = useState<StorefrontLanguage>(() => {
+    const saved = localStorage.getItem('rmh_lang');
+    return saved === 'fr' || saved === 'rw' ? saved : 'en';
+  });
   const [localOnly, setLocalOnly] = useState(false);
 
   // Search & catalog filter state
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchDepartmentSlug, setSearchDepartmentSlug] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedBrand, setSelectedBrand] = useState('');
+  const [selectedSeller, setSelectedSeller] = useState('');
   const [selectedCondition, setSelectedCondition] = useState('');
   const [selectedAvailability, setSelectedAvailability] = useState('');
+  const [dealsOnly, setDealsOnly] = useState(false);
   const [sortBy, setSortBy] = useState('popular');
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
@@ -114,6 +124,10 @@ export default function App() {
   }, [selectedCurrency]);
 
   useEffect(() => {
+    localStorage.setItem('rmh_lang', language);
+  }, [language]);
+
+  useEffect(() => {
     localStorage.setItem('rmh_compare', JSON.stringify(compareIds));
   }, [compareIds]);
 
@@ -160,6 +174,7 @@ export default function App() {
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       if (selectedCategory) params.set('category', selectedCategory);
       if (selectedBrand) params.set('brand', selectedBrand);
+      if (selectedSeller) params.set('seller', selectedSeller);
       if (selectedCountry) params.set('country', selectedCountry);
       if (localOnly && selectedCountry) params.set('localOnly', 'true');
       if (selectedCondition) params.set('condition', selectedCondition);
@@ -181,6 +196,7 @@ export default function App() {
     searchQuery,
     selectedCategory,
     selectedBrand,
+    selectedSeller,
     selectedCountry,
     localOnly,
     selectedCondition,
@@ -244,6 +260,60 @@ export default function App() {
   function openProduct(productId: string) {
     setSelectedProductId(productId);
     setRecentlyViewedIds((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 12));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function navigateTo(target: MainNav) {
+    setNav(target);
+    setSelectedProductId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openWorkspace(tab: WorkspaceTab) {
+    setWorkspaceTab(tab);
+    setNav('workspace');
+    setSelectedProductId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openSearchWith(opts: {
+    q?: string;
+    category?: string;
+    brand?: string;
+    seller?: string;
+    sort?: string;
+    dealsOnly?: boolean;
+  }) {
+    setSearchQuery(opts.q ?? '');
+    setSelectedCategory(opts.category ?? '');
+    setSearchDepartmentSlug(opts.category ?? '');
+    setSelectedBrand(opts.brand ?? '');
+    setSelectedSeller(opts.seller ?? '');
+    setSelectedCondition('');
+    setSelectedAvailability('');
+    setMinPrice('');
+    setMaxPrice('');
+    setDealsOnly(Boolean(opts.dealsOnly));
+    setSortBy(opts.sort ?? 'popular');
+    setNav('search');
+    setSelectedProductId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleHeaderSearchSubmit(
+    _e?: React.FormEvent,
+    override?: { q?: string; category?: string; sort?: string },
+  ) {
+    const nextQ = override?.q !== undefined ? override.q : searchQuery;
+    const nextCategory = override?.category !== undefined ? override.category : searchDepartmentSlug;
+    setSearchQuery(nextQ);
+    setSelectedCategory(nextCategory === '__imports__' ? '' : nextCategory);
+    setSelectedBrand('');
+    setSelectedSeller('');
+    setDealsOnly(false);
+    if (override?.sort) setSortBy(override.sort);
+    setNav('search');
+    setSelectedProductId(null);
   }
 
   async function toggleFavorite(productId: string) {
@@ -360,9 +430,12 @@ export default function App() {
   function resetFilters() {
     setSearchQuery('');
     setSelectedCategory('');
+    setSearchDepartmentSlug('');
     setSelectedBrand('');
+    setSelectedSeller('');
     setSelectedCondition('');
     setSelectedAvailability('');
+    setDealsOnly(false);
     setMinPrice('');
     setMaxPrice('');
     setLocalOnly(false);
@@ -373,134 +446,57 @@ export default function App() {
     ? allListings.filter((l) => l.storeId === vendorStore.id)
     : [];
 
+  const totalCartItems = cart.reduce((acc, item) => acc + item.quantity, 0);
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={() => { setNav('explore'); setSelectedProductId(null); }}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 text-left"
-          >
-            Rwanda MarketHub
-          </button>
+    <div className="min-h-screen flex flex-col bg-[#eaeded] text-[#0f1111]">
+      <GlobalHeader
+        nav={nav}
+        user={user}
+        categories={categories}
+        countries={countries}
+        currencies={currencies}
+        selectedCountry={selectedCountry}
+        selectedCurrency={selectedCurrency}
+        language={language}
+        searchQuery={searchQuery}
+        searchDepartmentSlug={searchDepartmentSlug}
+        favoritesCount={favorites.length}
+        ordersCount={orders.length}
+        compareCount={compareIds.length}
+        cartCount={totalCartItems}
+        onNavigate={navigateTo}
+        onOpenWorkspace={openWorkspace}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onCountryChange={handleCountryChange}
+        onCurrencyChange={setSelectedCurrency}
+        onLanguageChange={setLanguage}
+        onSearchDepartmentChange={setSearchDepartmentSlug}
+        onSearchInputChange={setSearchQuery}
+        onSearchSubmit={handleHeaderSearchSubmit}
+        onSelectDepartmentLink={(opts) => openSearchWith(opts)}
+      />
 
-          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
-            {([
-              { id: 'explore', label: 'Explore' },
-              { id: 'imports', label: 'Imports' },
-              { id: 'compare', label: 'Compare' },
-              { id: 'trends', label: 'Intelligence' },
-              { id: 'workspace', label: 'Workspace' },
-            ] as const).map((link) => (
-              <button
-                key={link.id}
-                type="button"
-                onClick={() => { setNav(link.id); setSelectedProductId(null); }}
-                className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                  nav === link.id && !selectedProductId
-                    ? 'border-emerald-700 text-slate-900'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {link.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="shrink-0">
-            {user ? (
-              <button
-                type="button"
-                onClick={() => { setNav('workspace'); setSelectedProductId(null); }}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {user.fullName || user.email}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Sign In
-              </button>
-            )}
+      {settings?.activeAdBannerText && nav === 'home' && !selectedProductId ? (
+        <div className="bg-white border-b border-slate-200 text-xs text-slate-700">
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <p className="truncate">{settings.activeAdBannerText}</p>
+            <span className="text-[11px] text-slate-500">
+              {fxProviderConfig?.providerName ? `FX: ${fxProviderConfig.providerName}` : 'Multi-currency live catalog'}
+            </span>
           </div>
         </div>
-      </header>
+      ) : null}
 
-      {/* Mobile Navigation Row + Workspace Regional & Currency Bar */}
-      <div className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex md:hidden items-center gap-3 overflow-x-auto text-xs font-medium">
-            {([
-              { id: 'explore', label: 'Explore' },
-              { id: 'imports', label: 'Imports' },
-              { id: 'compare', label: 'Compare' },
-              { id: 'trends', label: 'Intelligence' },
-              { id: 'workspace', label: 'Workspace' },
-            ] as const).map((link) => (
-              <button
-                key={link.id}
-                type="button"
-                onClick={() => { setNav(link.id); setSelectedProductId(null); }}
-                className={`whitespace-nowrap shrink-0 py-1 ${
-                  nav === link.id ? 'text-emerald-700 font-semibold' : 'text-slate-600'
-                }`}
-              >
-                {link.label}
-              </button>
-            ))}
-          </div>
-
-          <p className="hidden md:block text-xs text-slate-500 truncate max-w-xl">
-            {settings?.activeAdBannerText ?? 'Every Marketplace. One Search.'}
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 ml-auto w-full md:w-auto justify-between sm:justify-end">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <label htmlFor="region-select" className="text-xs text-slate-500 shrink-0">Market</label>
-              <select
-                id="region-select"
-                value={selectedCountry}
-                onChange={(e) => handleCountryChange(e.target.value as CountryCode | '')}
-                className="max-w-[165px] sm:max-w-none px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700 truncate"
-              >
-                <option value="">All Africa</option>
-                {countries.filter((c) => c.isEnabled).map((c) => (
-                  <option key={c.code} value={c.code}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <label htmlFor="currency-select" className="text-xs text-slate-500">Currency</label>
-              <select
-                id="currency-select"
-                value={selectedCurrency}
-                onChange={(e) => setSelectedCurrency(e.target.value as CurrencyCode)}
-                className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
-              >
-                {currencies.map((curr) => (
-                  <option key={curr.code} value={curr.code}>{curr.code}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-4 space-y-5">
         {bootstrapError ? (
-          <div className="p-4 border border-red-200 bg-red-50 text-red-700 text-sm rounded-xl" role="alert">
+          <div className="p-4 border border-red-200 bg-red-50 text-red-700 text-sm rounded" role="alert">
             {bootstrapError}
           </div>
         ) : null}
 
         {bannerNotice ? (
-          <div className="p-3.5 border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium rounded-xl">
+          <div className="p-3.5 border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-medium rounded">
             {bannerNotice}
           </div>
         ) : null}
@@ -523,6 +519,72 @@ export default function App() {
             onAddToCart={addToCart}
             onReportListing={reportListing}
             onRequireAuth={() => setAuthModalOpen(true)}
+          />
+        ) : nav === 'home' ? (
+          <HomePageView
+            items={catalog}
+            categories={categories}
+            stores={stores}
+            countries={countries}
+            currencies={currencies}
+            selectedCountry={selectedCountry}
+            selectedCurrency={selectedCurrency}
+            favoriteIds={favorites.map((f) => f.productId)}
+            compareIds={compareIds}
+            recentlyViewedIds={recentlyViewedIds}
+            loading={catalogLoading}
+            isAuthenticated={Boolean(authToken)}
+            onSelectProduct={openProduct}
+            onToggleFavorite={toggleFavorite}
+            onToggleCompare={toggleCompare}
+            onOpenSearch={openSearchWith}
+            onNavigateImports={() => navigateTo('imports')}
+            onNavigateCompare={() => navigateTo('compare')}
+            onNavigateIntelligence={() => navigateTo('trends')}
+            onNavigateStores={() => navigateTo('stores')}
+            onRequireAuth={() => setAuthModalOpen(true)}
+          />
+        ) : nav === 'search' ? (
+          <SearchResultsView
+            items={catalog}
+            categories={categories}
+            countries={countries}
+            currencies={currencies}
+            deliveryDestinations={deliveryDestinations}
+            selectedCountry={selectedCountry}
+            selectedCurrency={selectedCurrency}
+            localOnly={localOnly}
+            searchQuery={searchQuery}
+            selectedCategory={selectedCategory}
+            selectedBrand={selectedBrand}
+            selectedSeller={selectedSeller}
+            selectedCondition={selectedCondition}
+            selectedAvailability={selectedAvailability}
+            dealsOnly={dealsOnly}
+            sortBy={sortBy}
+            minPrice={minPrice}
+            maxPrice={maxPrice}
+            favoriteIds={favorites.map((f) => f.productId)}
+            compareIds={compareIds}
+            loading={catalogLoading}
+            onCountryChange={handleCountryChange}
+            onLocalOnlyChange={setLocalOnly}
+            onCategoryChange={(slug) => {
+              setSelectedCategory(slug);
+              setSearchDepartmentSlug(slug);
+            }}
+            onBrandChange={setSelectedBrand}
+            onSellerChange={setSelectedSeller}
+            onConditionChange={setSelectedCondition}
+            onAvailabilityChange={setSelectedAvailability}
+            onDealsOnlyChange={setDealsOnly}
+            onSortChange={setSortBy}
+            onMinPriceChange={setMinPrice}
+            onMaxPriceChange={setMaxPrice}
+            onResetFilters={resetFilters}
+            onSelectProduct={openProduct}
+            onToggleFavorite={toggleFavorite}
+            onToggleCompare={toggleCompare}
           />
         ) : nav === 'imports' ? (
           <InternationalImportsView
@@ -554,7 +616,7 @@ export default function App() {
           />
         ) : nav === 'workspace' ? (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 border border-slate-200 bg-white rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border border-slate-200 bg-white rounded p-4">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
@@ -602,7 +664,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                  className="px-3.5 py-1.5 text-xs font-bold text-[#0f1111] bg-[#ffd814] hover:bg-[#f7ca00] border border-[#fcd200] rounded"
                 >
                   Sign In / Switch Account
                 </button>
@@ -674,7 +736,7 @@ export default function App() {
           </div>
         ) : (
           <MarketplaceView
-            mode={nav === 'stores' ? 'stores' : 'explore'}
+            mode="stores"
             items={catalog}
             categories={categories}
             stores={stores}
@@ -714,20 +776,108 @@ export default function App() {
         )}
       </main>
 
-      <footer className="bg-white border-t border-slate-200 mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <p>Rwanda MarketHub — Every Marketplace. One Search.</p>
-          <div className="flex items-center gap-6">
-            <button type="button" onClick={() => { setNav('stores'); setSelectedProductId(null); }} className="hover:text-slate-900">
-              Source Registry
-            </button>
-            <button type="button" onClick={() => { setNav('trends'); setSelectedProductId(null); }} className="hover:text-slate-900">
-              Market Intelligence
-            </button>
-            <button type="button" onClick={() => { setNav('workspace'); setWorkspaceTab('vendor'); setSelectedProductId(null); }} className="hover:text-slate-900">
-              Sell on MarketHub
-            </button>
+      <footer className="mt-8 text-white">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="w-full py-3 bg-[#37475a] hover:bg-[#485769] text-xs font-medium text-white transition-colors"
+        >
+          Back to top
+        </button>
+
+        <div className="bg-[#232f3e] border-b border-white/10">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 grid grid-cols-2 md:grid-cols-4 gap-6 text-xs">
+            <div className="space-y-2">
+              <h2 className="text-sm font-bold text-white">Shop Rwanda MarketHub</h2>
+              <ul className="space-y-1.5 text-slate-300">
+                <li>
+                  <button type="button" onClick={() => navigateTo('home')} className="hover:underline text-left">
+                    Marketplace Homepage
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openSearchWith({ dealsOnly: true })}
+                    className="hover:underline text-left"
+                  >
+                    Today&apos;s Verified Deals
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openSearchWith({ sort: 'newest' })}
+                    className="hover:underline text-left"
+                  >
+                    New Arrivals
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => navigateTo('stores')} className="hover:underline text-left">
+                    Verified Store &amp; Source Registry
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-sm font-bold text-white">Regional &amp; Cross-Border</h2>
+              <ul className="space-y-1.5 text-slate-300">
+                <li>
+                  <button type="button" onClick={() => navigateTo('imports')} className="hover:underline text-left">
+                    International Imports Hub
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => navigateTo('compare')} className="hover:underline text-left">
+                    Multi-Country Price Comparison
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => navigateTo('trends')} className="hover:underline text-left">
+                    East African Market Intelligence
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-sm font-bold text-white">Sell &amp; Partner</h2>
+              <ul className="space-y-1.5 text-slate-300">
+                <li>
+                  <button type="button" onClick={() => openWorkspace('vendor')} className="hover:underline text-left">
+                    Sell on MarketHub (Vendor Portal)
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => openWorkspace('admin')} className="hover:underline text-left">
+                    Admin &amp; Connector Console
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => openWorkspace('customer')} className="hover:underline text-left">
+                    Orders, Price Alerts &amp; Saved Items
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-sm font-bold text-white">Active Market Settings</h2>
+              <p className="text-slate-300 leading-relaxed">
+                Destination: <strong className="text-white">{selectedCountry || 'All Africa'}</strong> · Display Currency:{' '}
+                <strong className="text-white">{selectedCurrency}</strong>
+              </p>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Prices, discounts, stock availability, and ratings are calculated strictly from genuine indexed merchant and supplier records.
+              </p>
+            </div>
           </div>
+        </div>
+
+        <div className="bg-[#131921] py-4 px-4 text-center text-[11px] text-slate-400">
+          Rwanda MarketHub — East African Multi-Country Commerce &amp; Retail Intelligence
         </div>
       </footer>
 
