@@ -1,20 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import type { CurrencyInfo, Product, ProductListing } from '../shared/types.ts';
+import { createMarketHubApp } from '../server.ts';
+import { signSessionToken } from './auth.ts';
 import { setPoolForTest } from './db/pool.ts';
 import { safeFetchExternal } from './domain.ts';
 import { classifyDiscoveredProduct, matchAgainstUnifiedCatalog } from './imports/categorizer.ts';
-import { InternationalImportsStore } from './imports/store.ts';
+import { InternationalImportsStore, setInternationalImportsStoreForTest } from './imports/store.ts';
 import {
+  acquirePersistentWorkerLock,
+  publishSweepItem,
+  recoverStaleRunsAndRetryFailedJobs,
+  releasePersistentWorkerLock,
   resolveExceptionItem,
+  retryFailedDiscoveryRun,
   runAutonomousDiscoveryCycle,
   runSweepMonitoringCycle,
 } from './imports/sweep-service.ts';
 import { DevPreviewRepository } from './repositories/dev-preview.ts';
+import { setRepositoryForTest } from './storage.ts';
 import type { MarketHubDatabase } from './repositories/types.ts';
 
 const TEST_CURRENCIES: CurrencyInfo[] = [
@@ -803,4 +812,638 @@ test('Background monitoring updates unified MarketHub listing price, withdraws f
     cleanup();
   }
 });
+
+test('Category 5 Shoes & Bags classification, SKU shipping propagation, affiliate commission enrichment, and quality gating', async () => {
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+  try {
+    await withAliExpressEnv(
+      { appKey: 'ae-key', appSecret: 'ae-secret', trackingId: 'ae-track' },
+      async () => {
+        const store = new InternationalImportsStore(false);
+        const shoesCat = store.getDiscoveryCategories().find((c) => c.slug === 'shoes-accessories');
+        assert.equal(shoesCat?.name, 'Shoes & Bags');
+
+        const classifiedShoes = await classifyDiscoveredProduct({
+          title: 'Genuine Leather Crossbody Handbag & Running Sneakers Bundle',
+          description: 'Lightweight waterproof backpack and athletic shoes',
+          supplierCategoryHint: 'Shoes & Bags',
+          categories: devDb.categories,
+        });
+        assert.equal(classifiedShoes.categorySlug, 'shoes-accessories');
+        assert.equal(classifiedShoes.categoryName, 'Shoes & Bags');
+
+        const seenMethods: string[] = [];
+        let seenSkuId: string | null = null;
+        const mockFetch: typeof safeFetchExternal = async (_url, init) => {
+          const params = new URLSearchParams(String(init?.body ?? ''));
+          const method = params.get('method') ?? '';
+          seenMethods.push(method);
+
+          if (method === 'aliexpress.affiliate.product.query') {
+            return makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: {
+                  result: {
+                    products: {
+                      product: [
+                        {
+                          product_id: 'AE-SHOE-HIGH',
+                          product_title: 'Men Leather Chelsea Boots & Travel Backpack',
+                          product_description: 'Full-grain leather chelsea boots with breathable lining and water-resistant bag.',
+                          product_main_image_url: 'https://ae01.alicdn.com/kf/boots-hq.jpg',
+                          target_sale_price: '60.00',
+                          target_sale_price_currency: 'USD',
+                          product_detail_url: 'https://www.aliexpress.com/item/100500555111.html',
+                          shop_title: 'Kigali Step Leather Official',
+                          commission_rate: '7.5%',
+                          evaluate_rate: '4.9',
+                          evaluate_count: 240,
+                          sku_info_list: [
+                            { sku_id: 'SKU-BOOT-42-BLK', sku_property: 'Black / EU 42', sku_sale_price: '60.00', sku_available_stock: 20 },
+                          ],
+                        },
+                        {
+                          product_id: 'AE-SHOE-LOWQ',
+                          product_title: 'Shoe',
+                          product_description: '',
+                          product_main_image_url: '',
+                          target_sale_price: '12.00',
+                          target_sale_price_currency: 'USD',
+                          product_detail_url: 'https://www.aliexpress.com/item/100500555222.html',
+                          shop_title: '',
+                          evaluate_rate: '1.5',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+          }
+
+          if (method === 'aliexpress.affiliate.link.generate') {
+            return makeFetchJson({
+              aliexpress_affiliate_link_generate_response: {
+                resp_result: {
+                  result: {
+                    promotion_links: {
+                      promotion_link: [
+                        {
+                          source_value: 'https://www.aliexpress.com/item/100500555111.html',
+                          promotion_link: 'https://s.click.aliexpress.com/e/_boots_rw',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            });
+          }
+
+          if (method === 'aliexpress.affiliate.product.shipping.get') {
+            const productId = params.get('product_id');
+            if (productId === 'AE-SHOE-HIGH') {
+              seenSkuId = params.get('sku_id');
+            }
+            return makeFetchJson({
+              aliexpress_affiliate_product_shipping_get_response: {
+                resp_result: {
+                  result: {
+                    freight_list: [
+                      {
+                        ship_to_country: 'RW',
+                        service_name: 'AliExpress Standard Shipping',
+                        free_shipping: true,
+                        freight: { amount: '0.00', currency: 'USD' },
+                        estimated_delivery: '11-17',
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+          }
+
+          throw new Error(`Unexpected method: ${method}`);
+        };
+
+        store.updateSweepConfig({ minQualityScore: 0.55 }, 'admin@markethub.rw');
+        const res = await runAutonomousDiscoveryCycle({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'shoe-worker',
+          triggerSource: 'admin_manual',
+          force: true,
+          categorySlugs: ['shoes-accessories'],
+          fetchImpl: mockFetch,
+          explicitDevDb: devDb,
+        });
+
+        assert.equal(res.publishedCount, 1);
+        assert.equal(res.exceptionCount, 1);
+        assert.ok(seenMethods.includes('aliexpress.affiliate.link.generate'));
+        assert.equal(seenSkuId, 'SKU-BOOT-42-BLK');
+
+        const highItem = store.getSweepItems().find((i) => i.supplierProductId === 'AE-SHOE-HIGH')!;
+        assert.equal(highItem.importStatus, 'published');
+        assert.equal(highItem.workflowStage, 'PUBLISHED');
+        assert.equal(highItem.affiliateCommissionRate, 7.5);
+        assert.equal(highItem.affiliateCommissionAmount, 4.5);
+        assert.equal(highItem.affiliateUrl, 'https://s.click.aliexpress.com/e/_boots_rw');
+        assert.ok(typeof highItem.fxRateUsed === 'number' && highItem.fxRateUsed > 0);
+        assert.ok(typeof highItem.fxConvertedAt === 'string');
+
+        const lowItem = store.getSweepItems().find((i) => i.supplierProductId === 'AE-SHOE-LOWQ')!;
+        assert.equal(lowItem.importStatus, 'exception_review');
+        assert.equal(lowItem.workflowStage, 'REVIEW_REQUIRED');
+        assert.ok((lowItem.qualityScore ?? 1) < 0.55);
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Daily API quota enforcement halts discovery when exhausted and resets after 24h window', async () => {
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+  try {
+    await withAliExpressEnv(
+      { appKey: 'ae-key', appSecret: 'ae-secret', trackingId: 'ae-track' },
+      async () => {
+        const store = new InternationalImportsStore(false);
+        const futureReset = new Date(Date.now() + 3_600_000).toISOString();
+        store.updateSweepConfig(
+          {
+            dailyApiRequestLimit: 10,
+            dailyApiRequestsUsed: 10,
+            dailyQuotaResetAt: futureReset,
+          },
+          'admin@markethub.rw',
+        );
+
+        let fetchCalled = false;
+        const blocked = await runAutonomousDiscoveryCycle({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'quota-worker',
+          triggerSource: 'worker',
+          force: true,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            return makeFetchJson({});
+          },
+          explicitDevDb: devDb,
+        });
+        assert.equal(blocked.ok, false);
+        assert.equal(blocked.status, 'rate_limited');
+        assert.equal(fetchCalled, false);
+
+        // Expired quota window resets automatically and permits discovery
+        store.updateSweepConfig(
+          {
+            dailyApiRequestLimit: 20,
+            dailyApiRequestsUsed: 20,
+            dailyQuotaResetAt: new Date(Date.now() - 10_000).toISOString(),
+          },
+          'admin@markethub.rw',
+        );
+        const okAfterReset = await runAutonomousDiscoveryCycle({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'quota-worker',
+          triggerSource: 'worker',
+          force: true,
+          categorySlugs: ['phones-electronics'],
+          fetchImpl: async (_url, init) => {
+            const m = new URLSearchParams(String(init?.body ?? '')).get('method');
+            if (m === 'aliexpress.affiliate.product.query') {
+              return makeFetchJson({
+                aliexpress_affiliate_product_query_response: {
+                  resp_result: { result: { products: { product: [] } } },
+                },
+              });
+            }
+            return makeFetchJson({});
+          },
+          explicitDevDb: devDb,
+        });
+        assert.equal(okAfterReset.ok, true);
+        assert.equal(store.getSweepConfig().dailyApiRequestsUsed, 1);
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Direct AliExpress IOP monitoring marks dead images/out-of-stock unavailable and logs supplier & publication history', async () => {
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+  try {
+    await withAliExpressEnv(
+      { appKey: 'ae-key', appSecret: 'ae-secret', trackingId: 'ae-track' },
+      async () => {
+        const store = new InternationalImportsStore(false);
+        const discoveryRes = await runAutonomousDiscoveryCycle({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'mon-direct-w1',
+          triggerSource: 'worker',
+          force: true,
+          categorySlugs: ['phones-electronics'],
+          fetchImpl: async (_url, init) => {
+            const params = new URLSearchParams(String(init?.body ?? ''));
+            if (params.get('method') === 'aliexpress.affiliate.product.query') {
+              return makeFetchJson({
+                aliexpress_affiliate_product_query_response: {
+                  resp_result: {
+                    result: {
+                      products: {
+                        product: [
+                          {
+                            product_id: 'AE-DIRECT-MON-1',
+                            product_title: 'Xiaomi Poco Fast Charging Smartphone',
+                            product_description: '128GB Dual SIM 5G smartphone unlocked for global bands.',
+                            product_main_image_url: 'https://ae01.alicdn.com/kf/poco-dead.jpg',
+                            target_sale_price: '200.00',
+                            target_sale_price_currency: 'USD',
+                            product_detail_url: 'https://www.aliexpress.com/item/100500888999.html',
+                            promotion_link: 'https://s.click.aliexpress.com/e/_poco',
+                            shop_title: 'Xiaomi Global Direct',
+                            evaluate_rate: '4.9',
+                            evaluate_count: 500,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              });
+            }
+            return makeFetchJson({
+              aliexpress_affiliate_product_shipping_get_response: {
+                resp_result: {
+                  result: {
+                    freight_list: [
+                      {
+                        ship_to_country: 'RW',
+                        service_name: 'AliExpress Selection Standard',
+                        free_shipping: true,
+                        freight: { amount: '0.00', currency: 'USD' },
+                        estimated_delivery: '8-14',
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+          },
+          explicitDevDb: devDb,
+        });
+        assert.equal(discoveryRes.publishedCount, 1);
+        const item = store.getSweepItems()[0];
+
+        // Now monitor via direct AliExpress IOP API (no custom connector transport) where image returns HTTP 404
+        const monSummary = await runSweepMonitoringCycle({
+          store,
+          currencies: TEST_CURRENCIES,
+          force: true,
+          explicitDevDb: devDb,
+          aliExpressFetch: async (url, init) => {
+            const targetUrl = String(url);
+            if (targetUrl.includes('poco-dead.jpg')) {
+              return new Response('', { status: 404 });
+            }
+            const params = new URLSearchParams(String(init?.body ?? ''));
+            if (params.get('method') === 'aliexpress.affiliate.productdetail.get') {
+              return makeFetchJson({
+                aliexpress_affiliate_productdetail_get_response: {
+                  resp_result: {
+                    result: {
+                      products: {
+                        product: [
+                          {
+                            product_id: 'AE-DIRECT-MON-1',
+                            product_title: 'Xiaomi Poco Fast Charging Smartphone',
+                            product_main_image_url: 'https://ae01.alicdn.com/kf/poco-dead.jpg',
+                            target_sale_price: '200.00',
+                            target_sale_price_currency: 'USD',
+                            product_detail_url: 'https://www.aliexpress.com/item/100500888999.html',
+                            shop_title: 'Xiaomi Global Direct',
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              });
+            }
+            return makeFetchJson({
+              aliexpress_affiliate_product_shipping_get_response: {
+                resp_result: {
+                  result: {
+                    freight_list: [
+                      {
+                        ship_to_country: 'RW',
+                        service_name: 'AliExpress Selection Standard',
+                        free_shipping: true,
+                        freight: { amount: '0.00', currency: 'USD' },
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+          },
+        });
+
+        assert.equal(monSummary.checkedCount, 1);
+        assert.equal(monSummary.unavailableCount, 1);
+        const refreshed = store.getSweepItemById(item.id)!;
+        assert.equal(refreshed.importStatus, 'unavailable');
+        assert.equal(refreshed.isPublished, false);
+        assert.equal(
+          devDb.listings.find((l: ProductListing) => l.id === refreshed.markethubListingId)?.isApproved,
+          false,
+        );
+        assert.ok(store.getSupplierStatusHistory(item.id).length >= 1);
+        assert.ok(store.getPublicationHistory(item.id).some((h) => h.action === 'deactivated'));
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Persistent worker lock contention, stale run recovery retry, and manual retryFailedDiscoveryRun work deterministically', async () => {
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+  try {
+    await withAliExpressEnv(
+      { appKey: 'ae-key', appSecret: 'ae-secret', trackingId: 'ae-track' },
+      async () => {
+        const store = new InternationalImportsStore(false);
+        const lockA = await acquirePersistentWorkerLock({ store, ownerId: 'worker-alpha', ttlMs: 60_000 });
+        assert.equal(lockA.acquired, true);
+        const lockB = await acquirePersistentWorkerLock({ store, ownerId: 'worker-beta', ttlMs: 60_000 });
+        assert.equal(lockB.acquired, false);
+        assert.equal(lockB.lock.workerId, 'worker-alpha');
+
+        const released = await releasePersistentWorkerLock({ store, ownerId: 'worker-alpha' });
+        assert.equal(released, true);
+
+        const lockAfter = await acquirePersistentWorkerLock({ store, ownerId: 'worker-beta', ttlMs: 60_000 });
+        assert.equal(lockAfter.acquired, true);
+        await releasePersistentWorkerLock({ store, ownerId: 'worker-beta' });
+
+        // Seed an expired failed run past retryBackoffMinutes so recoverStaleRunsAndRetryFailedJobs retries cleanly
+        const stuck = store.tryAcquireDiscoveryLock({
+          workerId: 'crashed-worker',
+          triggerSource: 'worker',
+          idempotencyKey: 'crashed-key-1',
+          categoriesTotal: 1,
+          lockTtlMs: 30_000,
+        });
+        store.updateDiscoveryRun(stuck.run!.id, {
+          lockExpiresAt: new Date(Date.now() - 120_000).toISOString(),
+          startedAt: new Date(Date.now() - 2_000_000).toISOString(),
+        });
+        store.updateSweepConfig(
+          { engineStatus: 'RUNNING', retryBackoffMinutes: 1, maxRetryAttempts: 3 },
+          'admin@markethub.rw',
+        );
+
+        const recovery1 = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'recovery-worker',
+          explicitDevDb: devDb,
+          fetchImpl: async () =>
+            makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            }),
+        });
+        assert.equal(recovery1.staleRecovered, 1);
+
+        // Mark recovered failed run finishedAt past retryBackoffMinutes so scheduler auto-retry executes cleanly
+        store.updateDiscoveryRun(stuck.run!.id, {
+          status: 'failed',
+          finishedAt: new Date(Date.now() - 120_000).toISOString(),
+        });
+        const recovery2 = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'recovery-worker',
+          explicitDevDb: devDb,
+          fetchImpl: async () =>
+            makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            }),
+        });
+        assert.ok(recovery2.retriedRun);
+        assert.equal(recovery2.retriedRun?.status, 'completed');
+
+        // Also verify manual retryFailedDiscoveryRun re-runs the failed run ID
+        const manualRetry = await retryFailedDiscoveryRun({
+          store,
+          runId: stuck.run!.id,
+          currencies: TEST_CURRENCIES,
+          actorEmail: 'admin@markethub.rw',
+          explicitDevDb: devDb,
+          fetchImpl: async () =>
+            makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            }),
+        });
+        assert.equal(manualRetry.ok, true);
+        assert.equal(manualRetry.status, 'completed');
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('HTTP routes: /api/worker/cron/run auth, unverified_shipping storefront filter, /api/imports/demo/toggle, /api/admin/sweep/runs/:id/retry, and /api/admin/imports/suppliers/:id/test', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmh-http-auto-'));
+  const repo = new DevPreviewRepository(path.join(tempDir, 'db.json'));
+  const store = new InternationalImportsStore(false);
+  setRepositoryForTest(repo);
+  setInternationalImportsStoreForTest(store);
+
+  const prevCronSecret = process.env.WORKER_CRON_SECRET;
+  process.env.WORKER_CRON_SECRET = 'cron-secret-test-value-987654';
+
+  const { app } = await createMarketHubApp({ repo, serveClientAssets: false });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    // 1. Worker cron endpoint rejects missing or bad secret, accepts valid secret and super_admin JWT
+    const unauthCron = await fetch(`http://127.0.0.1:${port}/api/worker/cron/run`, { method: 'POST' });
+    assert.equal(unauthCron.status, 401);
+
+    const badSecretCron = await fetch(`http://127.0.0.1:${port}/api/worker/cron/run`, {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'wrong-secret' },
+    });
+    assert.equal(badSecretCron.status, 401);
+
+    const validCron = await fetch(`http://127.0.0.1:${port}/api/worker/cron/run`, {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'cron-secret-test-value-987654', 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(validCron.status, 200);
+    const validCronJson = (await validCron.json()) as { ok: boolean; authorizedVia: string };
+    assert.equal(validCronJson.ok, true);
+    assert.equal(validCronJson.authorizedVia, 'cron_secret');
+
+    const adminToken = signSessionToken({
+      id: 'usr-super-test',
+      email: 'admin@markethub.rw',
+      role: 'super_admin',
+    });
+
+    const superAdminCron = await fetch(`http://127.0.0.1:${port}/api/worker/cron/run`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(superAdminCron.status, 200);
+
+    // 2. Demo toggle accepts `{ enabled }` and returns exact demoCount (0 when off, 21 when on)
+    const toggleOff = await fetch(`http://127.0.0.1:${port}/api/admin/imports/demo/toggle`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(toggleOff.status, 200);
+    const toggleOffJson = (await toggleOff.json()) as { demoEnabled: boolean; demoCount: number };
+    assert.equal(toggleOffJson.demoEnabled, false);
+    assert.equal(toggleOffJson.demoCount, 0);
+
+    // 3. Publish a SHIPPING_UNVERIFIED sweep item through publishSweepItem and filter via shipping=unverified_shipping
+    store.updateSweepConfig({ autoPublishRequireFreeRwanda: false, publishingMode: 'MANUAL_APPROVAL' }, 'admin@markethub.rw');
+    const swpUnv = store.upsertSweepItem({
+      id: 'swp-unv-1',
+      sweepJobId: 'job-unv-1',
+      supplierId: 'sup-aliexpress',
+      supplierPlatform: 'aliexpress',
+      supplierProductId: 'AE-UNV-1',
+      sku: 'AE-UNV-SKU',
+      gtin: null,
+      canonicalUrl: 'https://www.aliexpress.com/item/100500444555.html',
+      title: 'USB-C Hub Aluminum Adapter',
+      description: '7-in-1 USB-C hub',
+      imageUrl: 'https://ae01.alicdn.com/kf/usbhub.jpg',
+      images: ['https://ae01.alicdn.com/kf/usbhub.jpg'],
+      categoryId: 'cat-laptops',
+      categorySlug: 'computers-accessories',
+      categoryName: 'Computers & Accessories',
+      variants: [],
+      availableSizes: [],
+      availableColors: [],
+      supplierPrice: 20,
+      supplierCurrency: 'USD',
+      markupPercent: 15,
+      markupAmount: 3,
+      displayedPrice: 23,
+      displayedCurrency: 'USD',
+      roundingRule: 'none',
+      sellerName: 'AliExpress Verified',
+      sellerRating: 4.6,
+      reviewCount: 120,
+      sourceUrl: 'https://www.aliexpress.com/item/100500444555.html',
+      affiliateUrl: 'https://www.aliexpress.com/item/100500444555.html',
+      availability: 'in_stock',
+      stockQuantity: 25,
+      rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
+      shippingCost: null,
+      shippingCurrency: 'USD',
+      shippingDestination: 'RW',
+      freeShippingEligible: false,
+      freeShippingCondition: null,
+      freeShippingMinOrderUsd: null,
+      freeShippingMinQuantity: null,
+      shippingMethod: 'Supplier shipping quote pending verification',
+      deliveryRestrictions: null,
+      estimatedDeliveryMinDays: null,
+      estimatedDeliveryMaxDays: null,
+      importStatus: 'pending_review',
+      workflowStage: 'VALIDATED',
+      qualityScore: 0.85,
+      isPublished: false,
+      isDuplicate: false,
+      duplicateOfId: null,
+      validationErrors: [],
+      failureReason: null,
+      lastCheckedAt: new Date().toISOString(),
+      publishedProductId: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const unverifiedProd = await publishSweepItem(
+      store,
+      swpUnv.id,
+      TEST_CURRENCIES,
+      'admin@markethub.rw',
+      repo.getInternalDb(),
+    );
+    assert.ok(unverifiedProd.isPublished);
+
+    const unvResp = await fetch(
+      `http://127.0.0.1:${port}/api/imports/products?country=RW&currency=USD&shipping=unverified_shipping`,
+    );
+    assert.equal(unvResp.status, 200);
+    const unvJson = (await unvResp.json()) as {
+      items: Array<{ product: { id: string; rwandaShippingStatus?: string }; shipping: { freeShippingEligible: boolean } }>;
+    };
+    assert.equal(unvJson.items.length, 1);
+    assert.equal(unvJson.items[0].product.id, unverifiedProd.publishedProductId);
+    assert.equal(unvJson.items[0].shipping.freeShippingEligible, false);
+
+    // 4. Live AliExpress test endpoint reports NEEDS_CONFIGURATION accurately when keys are missing
+    await withAliExpressEnv(null, async () => {
+      const testSupResp = await fetch(`http://127.0.0.1:${port}/api/admin/imports/suppliers/sup-aliexpress/test`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ destinationCountry: 'RW', verifyLiveApi: true }),
+      });
+      assert.equal(testSupResp.status, 200);
+      const testSupJson = (await testSupResp.json()) as { passed: boolean; credentialsConfigured: boolean };
+      assert.equal(testSupJson.credentialsConfigured, false);
+      assert.equal(testSupJson.passed, false);
+    });
+
+    // 5. Failed discovery run retry route returns awaiting_credentials cleanly when unconfigured
+    const failedRun = store.tryAcquireDiscoveryLock({
+      workerId: 'w-fail',
+      triggerSource: 'worker',
+      idempotencyKey: 'http-fail-retry',
+      categoriesTotal: 1,
+    });
+    store.updateDiscoveryRun(failedRun.run!.id, { status: 'failed', finishedAt: new Date().toISOString() });
+    const retryResp = await fetch(`http://127.0.0.1:${port}/api/admin/sweep/runs/${failedRun.run!.id}/retry`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(retryResp.status, 200);
+    const retryJson = (await retryResp.json()) as { status: string };
+    assert.equal(retryJson.status, 'awaiting_credentials');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    setRepositoryForTest(null);
+    setInternationalImportsStoreForTest(null);
+    if (prevCronSecret === undefined) delete process.env.WORKER_CRON_SECRET;
+    else process.env.WORKER_CRON_SECRET = prevCronSecret;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 

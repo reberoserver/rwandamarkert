@@ -395,6 +395,7 @@ export async function syncUnifiedCatalogItem(input: {
            currency_code, data_provenance, purchase_channel, is_sponsored, is_approved,
            free_shipping_eligible, rwanda_shipping_status, shipping_cost, shipping_currency,
            shipping_verified_at, affiliate_url, supplier_price, supplier_currency, markup_percent,
+           affiliate_commission_rate, fx_rate_used, fx_converted_at,
            estimated_delivery_min_days, estimated_delivery_max_days, seller_rating, review_count,
            last_verified_at, last_scanned_at, deleted_at
          ) VALUES (
@@ -406,8 +407,9 @@ export async function syncUnifiedCatalogItem(input: {
            $18, 'authorized_feed', 'external_seller', FALSE, $19,
            $20, $21, $22, $23,
            $24, $25, $26, $27, $28,
-           $29, $30, $31, $32,
-           $33, $33, NULL
+           $29, $30, $31,
+           $32, $33, $34, $35,
+           $36, $36, NULL
          )
          ON CONFLICT (external_id) DO UPDATE SET
            product_id = EXCLUDED.product_id,
@@ -431,6 +433,9 @@ export async function syncUnifiedCatalogItem(input: {
            supplier_price = EXCLUDED.supplier_price,
            supplier_currency = EXCLUDED.supplier_currency,
            markup_percent = EXCLUDED.markup_percent,
+           affiliate_commission_rate = EXCLUDED.affiliate_commission_rate,
+           fx_rate_used = EXCLUDED.fx_rate_used,
+           fx_converted_at = EXCLUDED.fx_converted_at,
            estimated_delivery_min_days = EXCLUDED.estimated_delivery_min_days,
            estimated_delivery_max_days = EXCLUDED.estimated_delivery_max_days,
            seller_rating = EXCLUDED.seller_rating,
@@ -469,6 +474,9 @@ export async function syncUnifiedCatalogItem(input: {
           item.supplierPrice,
           item.supplierCurrency,
           item.markupPercent,
+          item.affiliateCommissionRate ?? null,
+          item.fxRateUsed ?? null,
+          item.fxConvertedAt ?? now,
           item.estimatedDeliveryMinDays,
           item.estimatedDeliveryMaxDays,
           item.sellerRating,
@@ -610,6 +618,9 @@ export async function syncUnifiedCatalogItem(input: {
     supplierPrice: item.supplierPrice,
     supplierCurrency: item.supplierCurrency,
     markupPercent: item.markupPercent,
+    affiliateCommissionRate: item.affiliateCommissionRate ?? null,
+    fxRateUsed: item.fxRateUsed ?? null,
+    fxConvertedAt: item.fxConvertedAt ?? now,
     estimatedDeliveryMinDays: item.estimatedDeliveryMinDays,
     estimatedDeliveryMaxDays: item.estimatedDeliveryMaxDays,
     sellerRating: item.sellerRating,

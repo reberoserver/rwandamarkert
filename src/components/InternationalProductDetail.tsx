@@ -323,6 +323,14 @@ export function InternationalProductDetail({
                       currencies,
                     )}{' '}
                     · {vc.marketHubMarkupLabel}: +{product.markupPercent}%
+                    {product.affiliateCommissionRate != null
+                      ? ` · Affiliate Commission: ${product.affiliateCommissionRate.toFixed(1)}%`
+                      : ''}
+                  </p>
+                ) : null}
+                {product.fxRateUsed != null && product.fxConvertedAt ? (
+                  <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                    FX rate: 1 {product.supplierCurrency || product.originalCurrency} = {product.fxRateUsed.toFixed(4)} {landedCost.currencyCode} ({formatDateShort(product.fxConvertedAt, language)})
                   </p>
                 ) : null}
               </div>
@@ -385,6 +393,15 @@ export function InternationalProductDetail({
                   </div>
                 ) : null}
               </dl>
+
+              {!shipping.shippingVerified ? (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                  <span>
+                    Shipping eligibility and freight fees to {countryConfig.countryName} could not be authoritatively verified from the supplier API yet. Do not assume free shipping; confirm final carrier charges at official supplier checkout.
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             {/* Landed Cost Breakdown */}

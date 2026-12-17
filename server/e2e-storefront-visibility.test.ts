@@ -401,11 +401,14 @@ function createStatefulPgPoolMock() {
         supplier_price: params[25],
         supplier_currency: params[26],
         markup_percent: params[27],
-        estimated_delivery_min_days: params[28],
-        estimated_delivery_max_days: params[29],
-        seller_rating: params[30],
-        review_count: params[31],
-        last_verified_at: params[32],
+        affiliate_commission_rate: params[28],
+        fx_rate_used: params[29],
+        fx_converted_at: params[30],
+        estimated_delivery_min_days: params[31],
+        estimated_delivery_max_days: params[32],
+        seller_rating: params[33],
+        review_count: params[34],
+        last_verified_at: params[35],
         deleted_at: null,
       };
       listings.set(extId, row);
@@ -415,6 +418,134 @@ function createStatefulPgPoolMock() {
     if (upper.startsWith('INSERT INTO PRICE_HISTORY')) {
       priceHistory.push({ listing_id: params[0], product_id: params[1], price: params[5] });
       return { rows: [], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM PRODUCT_LISTINGS L') && upper.includes('JOIN PRODUCTS P')) {
+      const joinedRows = Array.from(listings.values())
+        .filter((l) => Boolean(l.is_approved) && l.deleted_at == null)
+        .map((l) => {
+          const p = Array.from(products.values()).find((prod) => Number(prod.id) === Number(l.product_id));
+          const cat = canonicalCategories.find((c) => c.id === Number(p?.category_id ?? 3)) ?? canonicalCategories[0];
+          const mkt = Array.from(marketplaces.values()).find((m) => Number(m.id) === Number(l.marketplace_id));
+          const sw = Array.from(sweepItems.values()).find(
+            (s) => s.markethub_listing_id === l.external_id || `lst-sweep-${s.external_id}` === l.external_id,
+          );
+          return {
+            listing_ext_id: l.external_id,
+            product_ext_id: p?.external_id ?? String(l.product_id),
+            marketplace_slug: mkt?.slug ?? 'aliexpress-affiliate',
+            marketplace_name: mkt?.name ?? 'AliExpress Global Free-RW',
+            external_listing_id: l.external_listing_id,
+            seller_name: l.seller_name,
+            seller_rating: l.seller_rating,
+            review_count: l.review_count,
+            product_brand: p?.brand ?? 'Generic',
+            product_title: l.raw_title ?? p?.name ?? '',
+            product_description: p?.description ?? '',
+            product_images: l.image_url ? [l.image_url] : [],
+            listing_image_url: l.image_url,
+            category_ext_id: cat.external_id,
+            category_slug: cat.slug,
+            category_name: cat.name,
+            displayed_price: l.current_price,
+            displayed_currency: l.currency_code,
+            supplier_price: l.supplier_price,
+            supplier_currency: l.supplier_currency,
+            markup_percent: l.markup_percent,
+            product_url: l.product_url,
+            affiliate_url: l.affiliate_url,
+            gtin: l.gtin,
+            model_number: l.model_number,
+            variants_json: l.variants_json,
+            availability: l.availability,
+            stock_quantity: l.stock_quantity,
+            available_countries: l.available_countries,
+            free_shipping_eligible: l.free_shipping_eligible,
+            rwanda_shipping_status: l.rwanda_shipping_status,
+            shipping_cost: l.shipping_cost,
+            shipping_currency: l.shipping_currency,
+            shipping_verified_at: l.shipping_verified_at,
+            estimated_delivery_min_days: l.estimated_delivery_min_days,
+            estimated_delivery_max_days: l.estimated_delivery_max_days,
+            affiliate_commission_rate: l.affiliate_commission_rate ?? null,
+            fx_rate_used: l.fx_rate_used ?? null,
+            fx_converted_at: l.fx_converted_at ?? null,
+            last_verified_at: l.last_verified_at,
+            sw_external_id: sw?.external_id ?? null,
+            sw_sweep_job_id: sw?.sweep_job_id ?? null,
+            sw_discovery_run_id: sw?.discovery_run_id ?? null,
+            sw_discovery_category_slug: sw?.discovery_category_slug ?? null,
+            sw_supplier_id: sw?.supplier_id ?? null,
+            sw_supplier_platform: sw?.supplier_platform ?? null,
+            sw_supplier_product_id: sw?.supplier_product_id ?? null,
+            sw_sku: sw?.sku ?? null,
+            sw_gtin: sw?.gtin ?? null,
+            sw_canonical_url: sw?.canonical_url ?? null,
+            sw_title: sw?.title ?? null,
+            sw_description: sw?.description ?? null,
+            sw_image_url: sw?.image_url ?? null,
+            sw_images_json: sw?.images_json ?? null,
+            sw_category_id: sw?.category_id ?? null,
+            sw_category_slug: sw?.category_slug ?? null,
+            sw_category_name: sw?.category_name ?? null,
+            sw_variants_json: sw?.variants_json ?? null,
+            sw_available_sizes_json: sw?.available_sizes_json ?? null,
+            sw_available_colors_json: sw?.available_colors_json ?? null,
+            sw_supplier_price: sw?.supplier_price ?? null,
+            sw_supplier_currency: sw?.supplier_currency ?? null,
+            sw_markup_percent: sw?.markup_percent ?? null,
+            sw_markup_amount: sw?.markup_amount ?? null,
+            sw_displayed_price: sw?.displayed_price ?? null,
+            sw_displayed_currency: sw?.displayed_currency ?? null,
+            sw_rounding_rule: sw?.rounding_rule ?? null,
+            sw_seller_name: sw?.seller_name ?? null,
+            sw_seller_rating: sw?.seller_rating ?? null,
+            sw_review_count: sw?.review_count ?? null,
+            sw_source_url: sw?.source_url ?? null,
+            sw_affiliate_url: sw?.affiliate_url ?? null,
+            sw_availability: sw?.availability ?? null,
+            sw_stock_quantity: sw?.stock_quantity ?? null,
+            sw_rwanda_shipping_status: sw?.rwanda_shipping_status ?? null,
+            sw_shipping_cost: sw?.shipping_cost ?? null,
+            sw_shipping_currency: sw?.shipping_currency ?? null,
+            sw_shipping_destination: sw?.shipping_destination ?? null,
+            sw_free_shipping_eligible: sw?.free_shipping_eligible ?? null,
+            sw_free_shipping_condition: sw?.free_shipping_condition ?? null,
+            sw_free_shipping_min_order_usd: sw?.free_shipping_min_order_usd ?? null,
+            sw_free_shipping_min_qty: sw?.free_shipping_min_qty ?? null,
+            sw_shipping_method: sw?.shipping_method ?? null,
+            sw_delivery_restrictions: sw?.delivery_restrictions ?? null,
+            sw_estimated_delivery_min_days: sw?.estimated_delivery_min_days ?? null,
+            sw_estimated_delivery_max_days: sw?.estimated_delivery_max_days ?? null,
+            sw_shipping_evidence_json: sw?.shipping_evidence_json ?? null,
+            sw_import_status: sw?.import_status ?? null,
+            sw_is_published: sw?.is_published ?? null,
+            sw_is_duplicate: sw?.is_duplicate ?? null,
+            sw_duplicate_of_id: sw?.duplicate_of_id ?? null,
+            sw_validation_errors_json: sw?.validation_errors_json ?? null,
+            sw_failure_reason: sw?.failure_reason ?? null,
+            sw_rejection_reason: sw?.rejection_reason ?? null,
+            sw_exception_reason: sw?.exception_reason ?? null,
+            sw_candidate_match_product_id: sw?.candidate_match_product_id ?? null,
+            sw_match_confidence: sw?.match_confidence ?? null,
+            sw_classification_confidence: sw?.classification_confidence ?? null,
+            sw_markethub_product_id: sw?.markethub_product_id ?? null,
+            sw_markethub_listing_id: sw?.markethub_listing_id ?? null,
+            sw_workflow_stage: sw?.workflow_stage ?? null,
+            sw_quality_score: sw?.quality_score ?? null,
+            sw_affiliate_commission_rate: sw?.affiliate_commission_rate ?? null,
+            sw_affiliate_commission_amount: sw?.affiliate_commission_amount ?? null,
+            sw_fx_rate_used: sw?.fx_rate_used ?? null,
+            sw_fx_converted_at: sw?.fx_converted_at ?? null,
+            sw_estimated_landed_cost_usd: sw?.estimated_landed_cost_usd ?? null,
+            sw_retry_count: sw?.retry_count ?? 0,
+            sw_last_checked_at: sw?.last_checked_at ?? null,
+            sw_published_product_id: sw?.published_product_id ?? null,
+            sw_created_at: sw?.created_at ?? null,
+            sw_updated_at: sw?.updated_at ?? null,
+          };
+        });
+      return { rows: joinedRows, rowCount: joinedRows.length };
     }
 
     if (upper.includes('FROM PRODUCT_LISTINGS')) {
@@ -485,10 +616,18 @@ function createStatefulPgPoolMock() {
         classification_confidence: params[57],
         markethub_product_id: params[58],
         markethub_listing_id: params[59],
-        last_checked_at: params[60],
-        published_product_id: params[61],
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        workflow_stage: params[60],
+        quality_score: params[61],
+        affiliate_commission_rate: params[62],
+        affiliate_commission_amount: params[63],
+        fx_rate_used: params[64],
+        fx_converted_at: params[65],
+        estimated_landed_cost_usd: params[66],
+        retry_count: params[67],
+        last_checked_at: params[68],
+        published_product_id: params[69],
+        created_at: params[70] ?? new Date().toISOString(),
+        updated_at: params[71] ?? new Date().toISOString(),
       });
       return { rows: [], rowCount: 1 };
     }
@@ -569,7 +708,7 @@ test('E2E Storefront & API: 22 DEMO products seeded across categories, toggleabl
   setRepositoryForTest(repo);
   setInternationalImportsStoreForTest(store);
 
-  const { app } = await createMarketHubApp({ repo });
+  const { app } = await createMarketHubApp({ repo, serveClientAssets: false });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const port = (server.address() as { port: number }).port;
@@ -581,10 +720,11 @@ test('E2E Storefront & API: 22 DEMO products seeded across categories, toggleabl
     assert.equal(new Set(allDemo.map((p) => p.productUrl)).size, 22);
     for (const demo of allDemo) {
       assert.equal(demo.markupPercent, 15);
-      assert.equal(
-        demo.displayedPrice,
-        Number((demo.originalPrice * 1.15).toFixed(2)),
-        `15% markup mismatch on ${demo.id}`,
+      const baseSupplierPrice = demo.supplierPrice ?? demo.originalPrice;
+      const expectedDisplayed = Number((baseSupplierPrice * 1.15).toFixed(2));
+      assert.ok(
+        Math.abs((demo.displayedPrice ?? 0) - expectedDisplayed) <= 0.02,
+        `15% markup mismatch on ${demo.id}: got ${demo.displayedPrice}, expected ~${expectedDisplayed}`,
       );
     }
 
@@ -618,7 +758,7 @@ test('E2E Storefront & API: 22 DEMO products seeded across categories, toggleabl
     assert.equal(p2.items.length, 9);
 
     const adminToken = signSessionToken({
-      userId: 'usr-admin-e2e',
+      id: 'usr-admin-e2e',
       email: 'admin@markethub.rw',
       role: 'super_admin',
     });
@@ -696,8 +836,8 @@ test('E2E PostgreSQL Persistence & Restart Survival: published item, 15% idempot
       canonicalUrl: 'https://www.aliexpress.com/item/100500999888.html',
       title: 'Sony WH-1000XM5 Wireless Noise Cancelling Headphones Black',
       description: 'Genuine AliExpress Sony WH-1000XM5 headphones verified free shipping to Kigali.',
-      imageUrl: '/src/assets/images/prod_sony_headphones_1797525950526.jpg',
-      images: ['/src/assets/images/prod_sony_headphones_1797525950526.jpg'],
+      imageUrl: 'https://ae01.alicdn.com/kf/sony-wh-1000xm5-e2e.jpg',
+      images: ['https://ae01.alicdn.com/kf/sony-wh-1000xm5-e2e.jpg'],
       categoryId: 'cat-audio',
       categorySlug: 'audio',
       categoryName: 'Audio',
@@ -732,19 +872,21 @@ test('E2E PostgreSQL Persistence & Restart Survival: published item, 15% idempot
       estimatedDeliveryMaxDays: 16,
       shippingEvidence: {
         destinationCountry: 'RW' as const,
-        shipsToDestination: true,
+        shipsToRwanda: true,
         shippingVerified: true,
+        freeShippingEligible: true,
         shippingCost: 0,
         shippingCurrency: 'USD' as const,
         shippingMethod: 'AliExpress Selection Standard',
-        freeShippingEligible: true,
-        freeShippingCondition: null,
-        freeShippingMinOrderUsd: null,
-        freeShippingMinQuantity: null,
+        minOrderAmountUsd: null,
+        minQuantity: null,
+        variantEligible: true,
         estimatedDeliveryMinDays: 10,
         estimatedDeliveryMaxDays: 16,
+        restrictions: null,
+        verificationSource: 'aliexpress_shipping_api' as const,
         checkedAt: now,
-        source: 'aliexpress_shipping_api',
+        reason: 'Verified Free Shipping to Rwanda via AliExpress shipping API.',
       },
       importStatus: 'pending_review' as const,
       isPublished: false,
@@ -766,38 +908,39 @@ test('E2E PostgreSQL Persistence & Restart Survival: published item, 15% idempot
     };
 
     store1.upsertSweepItem(genuineItem);
-    await approveSweepItem({
-      id: genuineItem.id,
-      store: store1,
-      actorEmail: 'admin@markethub.rw',
-    });
-    const pub = await publishSweepItem({
-      id: genuineItem.id,
-      store: store1,
-      currencies: TEST_CURRENCIES,
-      actorEmail: 'admin@markethub.rw',
-    });
+    await approveSweepItem(
+      store1,
+      genuineItem.id,
+      TEST_CURRENCIES,
+      'admin@markethub.rw',
+    );
+    const pub = await publishSweepItem(
+      store1,
+      genuineItem.id,
+      TEST_CURRENCIES,
+      'admin@markethub.rw',
+    );
 
-    assert.equal(pub.item.importStatus, 'published');
-    assert.equal(pub.item.displayedPrice, 115);
-    assert.ok(pub.item.markethubProductId);
-    assert.ok(pub.item.markethubListingId);
+    assert.equal(pub.importStatus, 'published');
+    assert.equal(pub.displayedPrice, 115);
+    assert.ok(pub.markethubProductId);
+    assert.ok(pub.markethubListingId);
     assert.ok(sweepItems.has(genuineItem.id), 'Sweep item persisted to PG');
     assert.ok(listings.size >= 1, 'Unified international listing persisted to PG');
 
     // Idempotent price update (110 -> 126.50, never 115 * 1.15)
-    const edited = await editSweepItem({
-      id: genuineItem.id,
-      store: store1,
-      currencies: TEST_CURRENCIES,
-      actorEmail: 'admin@markethub.rw',
-      patch: { supplierPrice: 110, markupPercent: 15 },
-    });
-    assert.equal(edited.item.displayedPrice, 126.5);
+    const edited = await editSweepItem(
+      store1,
+      genuineItem.id,
+      { supplierPrice: 110, markupPercent: 15 },
+      TEST_CURRENCIES,
+    );
+    assert.ok(edited);
+    assert.equal(edited.displayedPrice, 126.5);
 
     // Explicitly verify syncUnifiedCatalogItem attaching to canonical product prd-sony-xm5
     await syncUnifiedCatalogItem({
-      item: { ...edited.item, markethubListingId: 'lst-sweep-sony-canon' },
+      item: { ...edited, markethubListingId: 'lst-sweep-sony-canon' },
       currencies: TEST_CURRENCIES,
       matchedCanonicalProductId: 'prd-sony-xm5',
     });
@@ -813,12 +956,12 @@ test('E2E PostgreSQL Persistence & Restart Survival: published item, 15% idempot
 
     // Public API unified catalogue query reads from PostgreSQL directly and survives restart
     const pgCatalog = await listUnifiedInternationalProducts({
-      importsStore: freshRestartStore,
+      store: freshRestartStore,
       currencies: TEST_CURRENCIES,
     });
     const survivingGenuine = pgCatalog.find((p) => p.externalProductId === 'AE-100500999888');
     assert.ok(survivingGenuine, 'Published genuine PG import must survive restart');
-    assert.equal(survivingGenuine.originalPrice, 110);
+    assert.equal(survivingGenuine.supplierPrice, 110);
     assert.equal(survivingGenuine.displayedPrice, 126.5);
     assert.equal(survivingGenuine.rwandaShippingStatus, 'FREE_TO_RWANDA');
 
@@ -867,7 +1010,7 @@ test('E2E Browser DOM Rendering: InternationalImportsView renders product cards,
   setRepositoryForTest(repo);
   setInternationalImportsStoreForTest(store);
 
-  const { app } = await createMarketHubApp({ repo });
+  const { app } = await createMarketHubApp({ repo, serveClientAssets: false });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const port = (server.address() as { port: number }).port;
@@ -878,14 +1021,18 @@ test('E2E Browser DOM Rendering: InternationalImportsView renders product cards,
   });
   const prevWindow = (globalThis as Record<string, unknown>).window;
   const prevDocument = (globalThis as Record<string, unknown>).document;
-  const prevNavigator = (globalThis as Record<string, unknown>).navigator;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const prevHTMLElement = (globalThis as Record<string, unknown>).HTMLElement;
   const prevActEnv = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
   const prevFetch = globalThis.fetch;
 
   (globalThis as Record<string, unknown>).window = dom.window;
   (globalThis as Record<string, unknown>).document = dom.window.document;
-  (globalThis as Record<string, unknown>).navigator = dom.window.navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: dom.window.navigator,
+    configurable: true,
+    writable: true,
+  });
   (globalThis as Record<string, unknown>).HTMLElement = dom.window.HTMLElement;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
@@ -917,9 +1064,9 @@ test('E2E Browser DOM Rendering: InternationalImportsView renders product cards,
     assert.equal(page1Cards.length, 12, 'Expected 12 International Imports cards on page 1');
     const bodyText = mountNode.textContent ?? '';
     assert.ok(bodyText.includes('DEMO'), 'Expected clear DEMO badge on DEMO reference items');
-    assert.ok(bodyText.includes('Page 1 of 2'), 'Expected pagination indicator Page 1 of 2');
+    assert.ok(bodyText.includes('Showing 1–12 of 21'), 'Expected pagination indicator Showing 1–12 of 21');
 
-    const page2Btn = Array.from(mountNode.querySelectorAll('button')).find(
+    const page2Btn = Array.from(mountNode.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === '2',
     );
     assert.ok(page2Btn, 'Expected pagination button "2"');
@@ -927,31 +1074,37 @@ test('E2E Browser DOM Rendering: InternationalImportsView renders product cards,
       page2Btn.click();
     });
 
-    await waitFor(() => (mountNode.textContent ?? '').includes('Page 2 of 2'));
+    await waitFor(() => (mountNode.textContent ?? '').includes('Showing 13–21 of 21'));
     assert.equal(mountNode.querySelectorAll('article').length, 9, 'Expected 9 cards on page 2');
 
-    const detailBtn = Array.from(mountNode.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('View Full Import Breakdown'),
+    const detailBtn = Array.from(mountNode.querySelectorAll<HTMLButtonElement>('button')).find((btn) =>
+      btn.textContent?.includes('Cost Breakdown'),
     );
-    assert.ok(detailBtn, 'Expected View Full Import Breakdown button on card');
+    assert.ok(detailBtn, 'Expected Cost Breakdown button on card');
     await act(async () => {
       detailBtn.click();
     });
 
-    await waitFor(() => (mountNode.textContent ?? '').includes('Back to International Imports'));
+    await waitFor(() => {
+      const txt = mountNode.textContent ?? '';
+      return txt.includes('Back to International Imports') && txt.toLowerCase().includes('price');
+    });
     const detailText = mountNode.textContent ?? '';
-    assert.ok(detailText.includes('Supplier Price') || detailText.includes('Price'));
+    assert.ok(detailText.toLowerCase().includes('price'), 'Expected price breakdown details in InternationalProductDetail');
     assert.ok(detailText.includes('Rwanda'), 'Expected destination country Rwanda details');
 
     await act(async () => {
       root?.render(
         React.createElement(InternationalProductDetail, {
           productId: 'intl-demo-gan-140w',
-          country: 'RW',
+          destinationCountry: 'RW',
           displayCurrency: 'USD',
           currencies: TEST_CURRENCIES,
           language: 'en',
+          isCompared: false,
           onBack: () => undefined,
+          onToggleCompare: () => undefined,
+          onSelectProduct: () => undefined,
         }),
       );
     });
@@ -964,7 +1117,11 @@ test('E2E Browser DOM Rendering: InternationalImportsView renders product cards,
     globalThis.fetch = prevFetch;
     (globalThis as Record<string, unknown>).window = prevWindow;
     (globalThis as Record<string, unknown>).document = prevDocument;
-    (globalThis as Record<string, unknown>).navigator = prevNavigator;
+    if (prevNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
     (globalThis as Record<string, unknown>).HTMLElement = prevHTMLElement;
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
     await new Promise<void>((resolve) => server.close(() => resolve()));

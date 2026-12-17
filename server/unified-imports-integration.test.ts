@@ -80,6 +80,9 @@ interface PgListingRow {
   supplier_price: number | null;
   supplier_currency: string | null;
   markup_percent: number | null;
+  affiliate_commission_rate?: number | null;
+  fx_rate_used?: number | null;
+  fx_converted_at?: string | null;
   estimated_delivery_min_days: number | null;
   estimated_delivery_max_days: number | null;
   seller_rating: number | null;
@@ -534,6 +537,9 @@ function createStatefulPgMockPool() {
         supplierPrice,
         supplierCurr,
         markupPercent,
+        commRate,
+        fxRateUsed,
+        fxConvertedAt,
         estMin,
         estMax,
         sellerRating,
@@ -568,6 +574,9 @@ function createStatefulPgMockPool() {
         number,
         string,
         number,
+        number | null,
+        number | null,
+        string | null,
         number | null,
         number | null,
         number | null,
@@ -613,6 +622,9 @@ function createStatefulPgMockPool() {
         supplier_price: supplierPrice,
         supplier_currency: supplierCurr,
         markup_percent: markupPercent,
+        affiliate_commission_rate: commRate,
+        fx_rate_used: fxRateUsed,
+        fx_converted_at: fxConvertedAt,
         estimated_delivery_min_days: estMin,
         estimated_delivery_max_days: estMax,
         seller_rating: sellerRating,
@@ -698,6 +710,9 @@ function createStatefulPgMockPool() {
             shipping_verified_at: l.shipping_verified_at,
             estimated_delivery_min_days: l.estimated_delivery_min_days,
             estimated_delivery_max_days: l.estimated_delivery_max_days,
+            affiliate_commission_rate: l.affiliate_commission_rate ?? null,
+            fx_rate_used: l.fx_rate_used ?? null,
+            fx_converted_at: l.fx_converted_at ?? null,
             last_verified_at: l.last_verified_at,
             ...(sw
               ? {
@@ -761,6 +776,14 @@ function createStatefulPgMockPool() {
                   sw_classification_confidence: sw.classification_confidence,
                   sw_markethub_product_id: sw.markethub_product_id,
                   sw_markethub_listing_id: sw.markethub_listing_id,
+                  sw_workflow_stage: sw.workflow_stage,
+                  sw_quality_score: sw.quality_score,
+                  sw_affiliate_commission_rate: sw.affiliate_commission_rate,
+                  sw_affiliate_commission_amount: sw.affiliate_commission_amount,
+                  sw_fx_rate_used: sw.fx_rate_used,
+                  sw_fx_converted_at: sw.fx_converted_at,
+                  sw_estimated_landed_cost_usd: sw.estimated_landed_cost_usd,
+                  sw_retry_count: sw.retry_count,
                   sw_last_checked_at: sw.last_checked_at,
                   sw_published_product_id: sw.published_product_id,
                   sw_created_at: sw.created_at,
@@ -1043,10 +1066,18 @@ function createStatefulPgMockPool() {
         classification_confidence: params[57],
         markethub_product_id: params[58],
         markethub_listing_id: params[59],
-        last_checked_at: params[60],
-        published_product_id: params[61],
-        created_at: params[62],
-        updated_at: params[63],
+        workflow_stage: params[60],
+        quality_score: params[61],
+        affiliate_commission_rate: params[62],
+        affiliate_commission_amount: params[63],
+        fx_rate_used: params[64],
+        fx_converted_at: params[65],
+        estimated_landed_cost_usd: params[66],
+        retry_count: params[67],
+        last_checked_at: params[68],
+        published_product_id: params[69],
+        created_at: params[70],
+        updated_at: params[71],
       };
       const idx = sweepItems.findIndex((i) => i.external_id === row.external_id);
       if (idx >= 0) sweepItems[idx] = row;

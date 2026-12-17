@@ -13,6 +13,9 @@ import os from 'node:os';
 import { closePool } from '../server/db/pool.ts';
 import { getInternationalImportsStore } from '../server/imports/store.ts';
 import {
+  acquirePersistentWorkerLock,
+  recoverStaleRunsAndRetryFailedJobs,
+  releasePersistentWorkerLock,
   runAutonomousDiscoveryCycle,
   runSweepMonitoringCycle,
 } from '../server/imports/sweep-service.ts';
@@ -20,6 +23,7 @@ import { processScanJob } from '../server/scanner.ts';
 import { getRepository } from '../server/storage.ts';
 
 let shuttingDown = false;
+let activeWorkerLockOwner: string | null = null;
 
 async function enqueueOverdueScheduledConnectors(): Promise<number> {
   const repo = getRepository();
@@ -105,46 +109,82 @@ export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boo
   }
 
   // Autonomous AliExpress Discovery Cycle (when running/due) + Sweep Monitoring Cycle
+  const workerOwnerId = `worker-${os.hostname()}-${process.pid}`;
   try {
     const boot = await repo.getBootstrapData();
     const importsStore = getInternationalImportsStore();
-    const sweepConfig = importsStore.getSweepConfig();
-    const nextDiscoveryMs = sweepConfig.nextDiscoveryAt ? Date.parse(sweepConfig.nextDiscoveryAt) : 0;
-    const isDue = !nextDiscoveryMs || Date.now() >= nextDiscoveryMs;
+    const lockRes = await acquirePersistentWorkerLock({
+      store: importsStore,
+      ownerId: workerOwnerId,
+      ttlMs: 300_000,
+    });
 
-    if (
-      (sweepConfig.engineStatus === 'RUNNING' && isDue) ||
-      (Boolean(options.includeEnabledEvenIfRecent) && sweepConfig.engineStatus !== 'PAUSED')
-    ) {
-      const discoverySummary = await runAutonomousDiscoveryCycle({
+    if (!lockRes.acquired) {
+      console.log(
+        `[Worker] Skipping autonomous discovery/monitoring cycle: lock held by "${lockRes.lock.workerId}" until ${lockRes.lock.expiresAt}.`,
+      );
+      return processed;
+    }
+
+    activeWorkerLockOwner = workerOwnerId;
+    try {
+      const recovery = await recoverStaleRunsAndRetryFailedJobs({
         store: importsStore,
         currencies: boot.currencies,
-        workerId: `worker-${os.hostname()}-${process.pid}`,
-        triggerSource: 'worker',
+        workerId: workerOwnerId,
+      });
+      if (recovery.staleRecovered > 0 || recovery.retriedRun) {
+        console.log(
+          `[Worker] Recovery pass: staleRecovered=${recovery.staleRecovered}, retriedRun=${recovery.retriedRun?.id ?? 'none'}.`,
+        );
+      }
+
+      const sweepConfig = importsStore.getSweepConfig();
+      const nextDiscoveryMs = sweepConfig.nextDiscoveryAt ? Date.parse(sweepConfig.nextDiscoveryAt) : 0;
+      const isDue = !nextDiscoveryMs || Date.now() >= nextDiscoveryMs;
+
+      if (
+        (sweepConfig.engineStatus === 'RUNNING' && isDue) ||
+        (Boolean(options.includeEnabledEvenIfRecent) && sweepConfig.engineStatus !== 'PAUSED')
+      ) {
+        const discoverySummary = await runAutonomousDiscoveryCycle({
+          store: importsStore,
+          currencies: boot.currencies,
+          workerId: workerOwnerId,
+          triggerSource: 'worker',
+          force: Boolean(options.includeEnabledEvenIfRecent),
+          onAdminNotification: async (alert) => {
+            await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+          },
+        });
+        console.log(
+          `[Worker] Autonomous discovery -> status="${discoverySummary.status}" ` +
+            `(discovered=${discoverySummary.discoveredCount}, freeRW=${discoverySummary.freeRwandaCount}, published=${discoverySummary.publishedCount}, exceptions=${discoverySummary.exceptionCount}, rejectedShipping=${discoverySummary.rejectedShippingCount}).`,
+        );
+      }
+
+      const sweepSummary = await runSweepMonitoringCycle({
+        store: importsStore,
+        currencies: boot.currencies,
         force: Boolean(options.includeEnabledEvenIfRecent),
         onAdminNotification: async (alert) => {
           await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
         },
       });
-      console.log(
-        `[Worker] Autonomous discovery -> status="${discoverySummary.status}" ` +
-          `(discovered=${discoverySummary.discoveredCount}, freeRW=${discoverySummary.freeRwandaCount}, published=${discoverySummary.publishedCount}, exceptions=${discoverySummary.exceptionCount}, rejectedShipping=${discoverySummary.rejectedShippingCount}).`,
-      );
-    }
-
-    const sweepSummary = await runSweepMonitoringCycle({
-      store: importsStore,
-      currencies: boot.currencies,
-      force: Boolean(options.includeEnabledEvenIfRecent),
-      onAdminNotification: async (alert) => {
-        await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
-      },
-    });
-    if (sweepSummary.checkedCount > 0) {
-      console.log(
-        `[Worker] Product Sweep monitor checked ${sweepSummary.checkedCount} item(s) ` +
-          `(priceUpdates=${sweepSummary.priceUpdates}, shippingWithdrawals=${sweepSummary.shippingWithdrawals}, unavailable=${sweepSummary.unavailableCount}).`,
-      );
+      if (sweepSummary.checkedCount > 0) {
+        console.log(
+          `[Worker] Product Sweep monitor checked ${sweepSummary.checkedCount} item(s) ` +
+            `(priceUpdates=${sweepSummary.priceUpdates}, shippingWithdrawals=${sweepSummary.shippingWithdrawals}, unavailable=${sweepSummary.unavailableCount}).`,
+        );
+      }
+    } finally {
+      await releasePersistentWorkerLock({
+        store: importsStore,
+        ownerId: workerOwnerId,
+      }).catch(() => undefined);
+      if (activeWorkerLockOwner === workerOwnerId) {
+        activeWorkerLockOwner = null;
+      }
     }
   } catch (err) {
     console.warn('[Worker] Autonomous Product Sweep cycle failed:', err instanceof Error ? err.message : err);
@@ -160,6 +200,13 @@ async function main() {
   const handleSignal = async (signal: string) => {
     console.log(`[Worker] Received ${signal}; draining current jobs cleanly...`);
     shuttingDown = true;
+    if (activeWorkerLockOwner) {
+      await releasePersistentWorkerLock({
+        store: getInternationalImportsStore(),
+        ownerId: activeWorkerLockOwner,
+      }).catch(() => undefined);
+      activeWorkerLockOwner = null;
+    }
     await closePool();
     process.exit(0);
   };

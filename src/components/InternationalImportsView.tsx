@@ -80,7 +80,9 @@ export function InternationalImportsView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedSupplier, setSelectedSupplier] = useState('');
-  const [shippingFilter, setShippingFilter] = useState<'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery'>('all');
+  const [shippingFilter, setShippingFilter] = useState<
+    'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery' | 'unverified_shipping'
+  >('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock'>('all');
   const [sortBy, setSortBy] = useState<'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price'>('best_value');
   const [page, setPage] = useState(1);
@@ -93,6 +95,7 @@ export function InternationalImportsView({
   const [totalForDestination, setTotalForDestination] = useState(0);
   const [freeShippingCount, setFreeShippingCount] = useState(0);
   const [fastDeliveryCount, setFastDeliveryCount] = useState(0);
+  const [unverifiedShippingCount, setUnverifiedShippingCount] = useState(0);
   const [emptyDiag, setEmptyDiag] = useState<InternationalCatalogEmptyDiagnostics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -158,6 +161,7 @@ export function InternationalImportsView({
       setTotalForDestination(Number(json.totalForDestination ?? 0));
       setFreeShippingCount(Number(json.freeShippingCount ?? 0));
       setFastDeliveryCount(Number(json.fastDeliveryCount ?? 0));
+      setUnverifiedShippingCount(Number(json.unverifiedShippingCount ?? 0));
       setLiveAliExpressConnected(Boolean(json.liveAliExpressConnected));
       setHasSuccessfulDiscoveryRun(Boolean(json.hasSuccessfulDiscoveryRun));
       setEmptyDiag(json.emptyStateDiagnostics ?? null);
@@ -311,6 +315,12 @@ export function InternationalImportsView({
               <span>{freeShippingCount} {vc.verifiedFreeShippingCountLabel}</span>
               <span aria-hidden="true">·</span>
               <span>{fastDeliveryCount} {vc.fastDeliveryCountLabel}</span>
+              {unverifiedShippingCount > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-700 font-medium">{unverifiedShippingCount} {vc.unverifiedShippingLabel.toLowerCase()}</span>
+                </>
+              ) : null}
             </div>
           </div>
         </div>
@@ -432,6 +442,7 @@ export function InternationalImportsView({
                 { id: 'free_shipping', label: vc.freeShippingTab },
                 { id: 'paid_shipping', label: vc.paidShippingTab },
                 { id: 'fast_delivery', label: vc.fastDeliveryTab },
+                { id: 'unverified_shipping', label: `${vc.unverifiedShippingTab}${unverifiedShippingCount > 0 ? ` (${unverifiedShippingCount})` : ''}` },
               ] as const
             ).map((opt) => (
               <button

@@ -297,6 +297,7 @@ export interface ViewsCopy {
   freeShippingTab: string;
   paidShippingTab: string;
   fastDeliveryTab: string;
+  unverifiedShippingTab: string;
   hideComparisonBtn: string;
   sideBySideIntlTitle: string;
   clearAllBtn: string;
@@ -921,6 +922,7 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     freeShippingTab: 'Free Shipping',
     paidShippingTab: 'Paid Shipping',
     fastDeliveryTab: 'Fast Delivery',
+    unverifiedShippingTab: 'Unverified Shipping',
     hideComparisonBtn: 'Hide Comparison',
     sideBySideIntlTitle: 'Side-by-Side International Comparison',
     clearAllBtn: 'Clear All',
@@ -1542,6 +1544,7 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     freeShippingTab: 'Livraison gratuite',
     paidShippingTab: 'Livraison payante',
     fastDeliveryTab: 'Livraison rapide',
+    unverifiedShippingTab: 'Expédition non vérifiée',
     hideComparisonBtn: 'Masquer le comparatif',
     sideBySideIntlTitle: 'Comparaison internationale côte à côte',
     clearAllBtn: 'Tout effacer',
@@ -2163,6 +2166,7 @@ const VIEWS_COPY: Record<StorefrontLanguage, ViewsCopy> = {
     freeShippingTab: 'Ku Buntu',
     paidShippingTab: 'Byishyurirwa',
     fastDeliveryTab: 'Bigera Vuba',
+    unverifiedShippingTab: 'Ubwikorezi Butagenzuwe',
     hideComparisonBtn: 'Hisha Ikigereranyo',
     sideBySideIntlTitle: 'Kugereranya Ibiva Hanze Begeranye',
     clearAllBtn: 'Siba Byose',

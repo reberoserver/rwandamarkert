@@ -9,17 +9,21 @@ import type {
   InternationalImportProduct,
   InternationalSupplier,
   InternationalSyncLog,
+  PublicationHistoryEntry,
+  SupplierStatusHistoryEntry,
   SweepConfig,
   SweepImportedProduct,
   SweepJob,
   SweepMonitorAlert,
   SweepPriceHistoryEntry,
+  WorkerLockRecord,
 } from '../../shared/types.ts';
 import {
   ALIEXPRESS_OFFICIAL_GATEWAY,
   ALIEXPRESS_OFFICIAL_METHODS,
   ALIEXPRESS_OPEN_PLATFORM_URL,
   ALIEXPRESS_PORTAL_URL,
+  fetchAliExpressAffiliateCategories,
   inspectAliExpressAutonomousCredentials,
   inspectSupplierCredentials,
   runAliExpressAdapterSelfTest,
@@ -41,6 +45,9 @@ interface InternationalImportsSnapshot {
   sweepItems: SweepImportedProduct[];
   sweepHistory: SweepPriceHistoryEntry[];
   sweepAlerts: SweepMonitorAlert[];
+  publicationHistory: PublicationHistoryEntry[];
+  supplierStatusHistory: SupplierStatusHistoryEntry[];
+  workerLock: WorkerLockRecord | null;
 }
 
 export function buildDefaultDiscoveryCategories(): DiscoveryCategoryConfig[] {
@@ -49,7 +56,7 @@ export function buildDefaultDiscoveryCategories(): DiscoveryCategoryConfig[] {
     { id: 'dcat-computers-accessories', slug: 'computers-accessories', name: 'Computers & Accessories', aliexpressCategoryId: '7', markethubCategorySlug: 'laptops', keywords: 'laptop hub ssd mouse keyboard', isEnabled: true, sortOrder: 2, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
     { id: 'dcat-home-kitchen', slug: 'home-kitchen', name: 'Home & Kitchen', aliexpressCategoryId: '15', markethubCategorySlug: 'home-appliances', keywords: 'kitchen appliance blender kettle projector', isEnabled: true, sortOrder: 3, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
     { id: 'dcat-fashion-clothing', slug: 'fashion-clothing', name: 'Fashion & Clothing', aliexpressCategoryId: '3', markethubCategorySlug: 'fashion-clothing', keywords: 'jacket dress shirt apparel', isEnabled: true, sortOrder: 4, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
-    { id: 'dcat-shoes-accessories', slug: 'shoes-accessories', name: 'Shoes & Accessories', aliexpressCategoryId: '322', markethubCategorySlug: 'shoes-accessories', keywords: 'sneakers boots sandals leather belt', isEnabled: true, sortOrder: 5, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
+    { id: 'dcat-shoes-accessories', slug: 'shoes-accessories', name: 'Shoes & Bags', aliexpressCategoryId: '322', markethubCategorySlug: 'shoes-accessories', keywords: 'sneakers boots sandals leather belt handbag backpack', isEnabled: true, sortOrder: 5, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
     { id: 'dcat-beauty-personal-care', slug: 'beauty-personal-care', name: 'Beauty & Personal Care', aliexpressCategoryId: '66', markethubCategorySlug: 'beauty-personal-care', keywords: 'skincare serum hair dryer trimmer', isEnabled: true, sortOrder: 6, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
     { id: 'dcat-baby-childrens', slug: 'baby-childrens-products', name: "Baby & Children's Products", aliexpressCategoryId: '1501', markethubCategorySlug: 'baby-childrens-products', keywords: 'baby monitor stroller carrier feeding', isEnabled: true, sortOrder: 7, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
     { id: 'dcat-sports-outdoor', slug: 'sports-outdoor', name: 'Sports & Outdoor', aliexpressCategoryId: '18', markethubCategorySlug: 'sports-outdoor', keywords: 'fitness camping cycling headlamp bottle', isEnabled: true, sortOrder: 8, lastDiscoveredAt: null, lastItemCount: 0, lastFreeRwandaCount: 0 },
@@ -130,7 +137,7 @@ export function buildDefaultCategories(): InternationalCategory[] {
     {
       id: 'icat-shoes',
       slug: 'shoes-accessories',
-      name: 'Shoes & Accessories',
+      name: 'Shoes & Bags',
       aliexpressCategoryId: '322',
       isActive: true,
       displayOrder: 9,
@@ -1436,7 +1443,7 @@ export function buildDemoInternationalProducts(now: string): InternationalImport
       imageUrl: '/src/assets/images/hero_ea_tech_deals_1797535522490.jpg',
       categoryId: 'icat-shoes',
       categorySlug: 'shoes-accessories',
-      categoryName: 'Shoes & Accessories',
+      categoryName: 'Shoes & Bags',
       supplierPriceUsd: 34,
       rwFree: true,
       rwCarrier: 'Standard Tracked Small Packet',
@@ -1645,6 +1652,9 @@ export class InternationalImportsStore {
       sweepItems: [],
       sweepHistory: [],
       sweepAlerts: [],
+      publicationHistory: [],
+      supplierStatusHistory: [],
+      workerLock: null,
     };
   }
 
@@ -1698,6 +1708,9 @@ export class InternationalImportsStore {
           sweepItems: Array.isArray(parsed.sweepItems) ? parsed.sweepItems : [],
           sweepHistory: Array.isArray(parsed.sweepHistory) ? parsed.sweepHistory : [],
           sweepAlerts: Array.isArray(parsed.sweepAlerts) ? parsed.sweepAlerts : [],
+          publicationHistory: Array.isArray(parsed.publicationHistory) ? parsed.publicationHistory : [],
+          supplierStatusHistory: Array.isArray(parsed.supplierStatusHistory) ? parsed.supplierStatusHistory : [],
+          workerLock: parsed.workerLock ?? null,
         };
       } catch {
         return this.createFreshState();
@@ -1947,6 +1960,7 @@ export class InternationalImportsStore {
     supplierId: string,
     destinationCountry: EastAfricaImportCountry,
     actorEmail: string,
+    options: { verifyLiveApi?: boolean } = {},
   ): Promise<{
     supplier: InternationalSupplier;
     passed: boolean;
@@ -1966,10 +1980,18 @@ export class InternationalImportsStore {
 
     if (supplier.supplierType === 'aliexpress_iop') {
       const selfTest = runAliExpressAdapterSelfTest(destinationCountry);
-      passed = selfTest.passed;
-      message = supplier.credentialConfig.allCredentialsConfigured
-        ? `${selfTest.message} Credentials are configured in server environment.`
-        : `${selfTest.message} Missing credentials: ${supplier.credentialConfig.missingEnvVars.join(', ')}.`;
+      if (options.verifyLiveApi && supplier.credentialConfig.allCredentialsConfigured) {
+        const liveCatCheck = await fetchAliExpressAffiliateCategories();
+        passed = selfTest.passed && liveCatCheck.ok;
+        message = liveCatCheck.ok
+          ? `Live AliExpress IOP gateway verified (${liveCatCheck.categories.length} category nodes returned).`
+          : `AliExpress live connection check failed: ${liveCatCheck.message}`;
+      } else {
+        passed = options.verifyLiveApi ? false : selfTest.passed;
+        message = supplier.credentialConfig.allCredentialsConfigured
+          ? `${selfTest.message} Credentials are configured in server environment.`
+          : `${selfTest.message} Missing credentials: ${supplier.credentialConfig.missingEnvVars.join(', ')}.`;
+      }
     } else if (supplier.supplierType === 'demo_reference') {
       const count = this.state.products.filter(
         (p) => p.supplierId === supplier.id && p.shippingOptions[destinationCountry]?.shipsToDestination,
@@ -2229,6 +2251,40 @@ export class InternationalImportsStore {
         patch.productsPerRun !== undefined && Number.isFinite(patch.productsPerRun)
           ? Math.max(1, Math.min(200, Math.floor(patch.productsPerRun)))
           : cur.productsPerRun,
+      productsPerCategory:
+        patch.productsPerCategory !== undefined && Number.isFinite(patch.productsPerCategory)
+          ? Math.max(1, Math.min(50, Math.floor(patch.productsPerCategory)))
+          : cur.productsPerCategory,
+      dailyApiRequestLimit:
+        patch.dailyApiRequestLimit !== undefined && Number.isFinite(patch.dailyApiRequestLimit)
+          ? Math.max(10, Math.min(100000, Math.floor(patch.dailyApiRequestLimit)))
+          : cur.dailyApiRequestLimit,
+      dailyApiRequestsUsed:
+        patch.dailyApiRequestsUsed !== undefined && Number.isFinite(patch.dailyApiRequestsUsed)
+          ? Math.max(0, Math.floor(patch.dailyApiRequestsUsed))
+          : cur.dailyApiRequestsUsed,
+      dailyQuotaResetAt:
+        patch.dailyQuotaResetAt !== undefined ? patch.dailyQuotaResetAt : cur.dailyQuotaResetAt,
+      minQualityScore:
+        patch.minQualityScore !== undefined && patch.minQualityScore !== null && Number.isFinite(patch.minQualityScore)
+          ? Number(Math.max(0, Math.min(1, patch.minQualityScore)).toFixed(2))
+          : (cur.minQualityScore ?? 0.45),
+      maxImportedProducts:
+        patch.maxImportedProducts !== undefined && patch.maxImportedProducts !== null && Number.isFinite(patch.maxImportedProducts)
+          ? Math.max(1, Math.min(50000, Math.floor(patch.maxImportedProducts)))
+          : (cur.maxImportedProducts ?? 500),
+      enableDuplicateDetection:
+        typeof patch.enableDuplicateDetection === 'boolean'
+          ? patch.enableDuplicateDetection
+          : cur.enableDuplicateDetection,
+      maxRetryAttempts:
+        patch.maxRetryAttempts !== undefined && Number.isFinite(patch.maxRetryAttempts)
+          ? Math.max(1, Math.min(10, Math.floor(patch.maxRetryAttempts)))
+          : cur.maxRetryAttempts,
+      retryBackoffMinutes:
+        patch.retryBackoffMinutes !== undefined && Number.isFinite(patch.retryBackoffMinutes)
+          ? Math.max(1, Math.min(1440, Math.floor(patch.retryBackoffMinutes)))
+          : cur.retryBackoffMinutes,
       destinationCountry: patch.destinationCountry ?? cur.destinationCountry ?? 'RW',
       minSupplierPriceUsd: optNum(patch.minSupplierPriceUsd, cur.minSupplierPriceUsd, 0, 100000),
       maxSupplierPriceUsd: optNum(patch.maxSupplierPriceUsd, cur.maxSupplierPriceUsd, 0, 100000),
@@ -2550,6 +2606,81 @@ export class InternationalImportsStore {
     return this.updateSupplier('sup-demo-intl', { isEnabled: enabled });
   }
 
+  getPublicationHistory(sweepItemId?: string): PublicationHistoryEntry[] {
+    const list = sweepItemId
+      ? this.state.publicationHistory.filter((h) => h.sweepItemId === sweepItemId)
+      : this.state.publicationHistory;
+    return [...list];
+  }
+
+  appendPublicationHistory(entry: PublicationHistoryEntry): void {
+    this.state.publicationHistory.unshift(entry);
+    this.state.publicationHistory = this.state.publicationHistory.slice(0, 500);
+    this.persist();
+  }
+
+  getSupplierStatusHistory(sweepItemId?: string): SupplierStatusHistoryEntry[] {
+    const list = sweepItemId
+      ? this.state.supplierStatusHistory.filter((h) => h.sweepItemId === sweepItemId)
+      : this.state.supplierStatusHistory;
+    return [...list];
+  }
+
+  appendSupplierStatusHistory(entry: SupplierStatusHistoryEntry): void {
+    this.state.supplierStatusHistory.unshift(entry);
+    this.state.supplierStatusHistory = this.state.supplierStatusHistory.slice(0, 500);
+    this.persist();
+  }
+
+  getWorkerLock(lockName = 'autonomous_discovery_worker'): WorkerLockRecord | null {
+    const cur = this.state.workerLock;
+    if (!cur || cur.lockName !== lockName) return null;
+    if (Date.parse(cur.expiresAt) <= Date.now()) {
+      this.state.workerLock = null;
+      this.persist();
+      return null;
+    }
+    return { ...cur };
+  }
+
+  acquireWorkerLock(input: {
+    lockName?: string;
+    lockKey?: string;
+    workerId?: string;
+    ownerId?: string;
+    ttlMs?: number;
+    runId?: string | null;
+  }): { acquired: boolean; lock: WorkerLockRecord } {
+    const lockName = input.lockName || input.lockKey || 'autonomous_discovery_worker';
+    const workerId = input.workerId || input.ownerId || 'worker';
+    const nowMs = Date.now();
+    const cur = this.state.workerLock;
+    if (cur && cur.lockName === lockName && Date.parse(cur.expiresAt) > nowMs && cur.workerId !== workerId) {
+      return { acquired: false, lock: { ...cur } };
+    }
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + Math.max(30_000, input.ttlMs ?? 300_000)).toISOString();
+    const nextLock: WorkerLockRecord = {
+      lockName,
+      workerId,
+      acquiredAt: cur && cur.workerId === workerId ? cur.acquiredAt : nowIso,
+      expiresAt: expiresIso,
+      runId: input.runId !== undefined ? input.runId : cur?.runId ?? null,
+    };
+    this.state.workerLock = nextLock;
+    this.persist();
+    return { acquired: true, lock: { ...nextLock } };
+  }
+
+  releaseWorkerLock(lockName = 'autonomous_discovery_worker', workerId?: string): boolean {
+    const cur = this.state.workerLock;
+    if (!cur || cur.lockName !== lockName) return false;
+    if (workerId && cur.workerId !== workerId) return false;
+    this.state.workerLock = null;
+    this.persist();
+    return true;
+  }
+
   hydrateFromPostgresSnapshot(snapshot: {
     suppliers?: Array<{ externalId: string; isEnabled: boolean; status?: InternationalSupplier['status']; statusNote?: string; lastError?: string | null }>;
     demoProducts?: InternationalImportProduct[];
@@ -2560,6 +2691,9 @@ export class InternationalImportsStore {
     sweepItems?: SweepImportedProduct[];
     sweepHistory?: SweepPriceHistoryEntry[];
     sweepAlerts?: SweepMonitorAlert[];
+    publicationHistory?: PublicationHistoryEntry[];
+    supplierStatusHistory?: SupplierStatusHistoryEntry[];
+    workerLock?: WorkerLockRecord | null;
     countryConfigs?: InternationalCountryImportConfig[];
   }): void {
     if (snapshot.suppliers && snapshot.suppliers.length > 0) {
@@ -2600,6 +2734,15 @@ export class InternationalImportsStore {
     }
     if (snapshot.sweepAlerts) {
       this.state.sweepAlerts = snapshot.sweepAlerts;
+    }
+    if (snapshot.publicationHistory) {
+      this.state.publicationHistory = snapshot.publicationHistory;
+    }
+    if (snapshot.supplierStatusHistory) {
+      this.state.supplierStatusHistory = snapshot.supplierStatusHistory;
+    }
+    if (snapshot.workerLock !== undefined) {
+      this.state.workerLock = snapshot.workerLock;
     }
     if (snapshot.countryConfigs && snapshot.countryConfigs.length > 0) {
       this.state.countryConfigs = snapshot.countryConfigs;

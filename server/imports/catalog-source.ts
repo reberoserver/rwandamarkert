@@ -6,6 +6,7 @@ import type {
   CurrencyInfo,
   DiscoveryCategoryConfig,
   DiscoveryRunRecord,
+  DiscoveryWorkflowStage,
   EastAfricaImportCountry,
   InternationalCategory,
   InternationalCountryImportConfig,
@@ -13,8 +14,10 @@ import type {
   InternationalShippingOption,
   InternationalSupplier,
   ProductVariantOption,
+  PublicationHistoryEntry,
   RwandaShippingEvidence,
   RwandaShippingStatus,
+  SupplierStatusHistoryEntry,
   SweepConfig,
   SweepImportedProduct,
   SweepJob,
@@ -23,6 +26,7 @@ import type {
   SweepPriceHistoryEntry,
   SweepPublishMode,
   SweepRoundingMode,
+  WorkerLockRecord,
 } from '../../shared/types.ts';
 import { isPostgresConfigured, pgQuery, withTransaction } from '../db/pool.ts';
 import { canonicalizeProductUrl, convertCurrency } from '../domain.ts';
@@ -132,6 +136,24 @@ function mapPgSweepItemRow(r: Record<string, unknown>): SweepImportedProduct {
         : null,
     markethubProductId: r.markethub_product_id ? String(r.markethub_product_id) : null,
     markethubListingId: r.markethub_listing_id ? String(r.markethub_listing_id) : null,
+    workflowStage: r.workflow_stage ? (String(r.workflow_stage) as DiscoveryWorkflowStage) : undefined,
+    qualityScore:
+      r.quality_score !== null && r.quality_score !== undefined ? Number(r.quality_score) : null,
+    affiliateCommissionRate:
+      r.affiliate_commission_rate !== null && r.affiliate_commission_rate !== undefined
+        ? Number(r.affiliate_commission_rate)
+        : null,
+    affiliateCommissionAmount:
+      r.affiliate_commission_amount !== null && r.affiliate_commission_amount !== undefined
+        ? Number(r.affiliate_commission_amount)
+        : null,
+    fxRateUsed: r.fx_rate_used !== null && r.fx_rate_used !== undefined ? Number(r.fx_rate_used) : null,
+    fxConvertedAt: optIso(r.fx_converted_at),
+    estimatedLandedCostUsd:
+      r.estimated_landed_cost_usd !== null && r.estimated_landed_cost_usd !== undefined
+        ? Number(r.estimated_landed_cost_usd)
+        : null,
+    retryCount: r.retry_count !== null && r.retry_count !== undefined ? Number(r.retry_count) : 0,
     lastCheckedAt: iso(r.last_checked_at),
     publishedProductId: r.published_product_id ? String(r.published_product_id) : null,
     createdAt: created,
@@ -346,6 +368,9 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
     historyRes,
     countryCfgRes,
     suppliersRes,
+    pubHistoryRes,
+    supStatusHistoryRes,
+    workerLockRes,
   ] = await Promise.all([
     pgQuery(`SELECT * FROM sweep_settings WHERE id = 'default' LIMIT 1`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT * FROM discovery_categories ORDER BY sort_order ASC, id ASC`).catch(() => ({ rowCount: 0, rows: [] })),
@@ -356,6 +381,9 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
     pgQuery(`SELECT * FROM sweep_price_history ORDER BY recorded_at DESC LIMIT 300`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT * FROM international_country_import_configs ORDER BY country_code ASC`).catch(() => ({ rowCount: 0, rows: [] })),
     pgQuery(`SELECT external_id, is_enabled, status, status_note, last_error FROM international_suppliers ORDER BY id ASC`).catch(() => ({ rowCount: 0, rows: [] })),
+    pgQuery(`SELECT * FROM publication_history ORDER BY created_at DESC LIMIT 200`).catch(() => ({ rowCount: 0, rows: [] })),
+    pgQuery(`SELECT * FROM supplier_status_history ORDER BY recorded_at DESC LIMIT 200`).catch(() => ({ rowCount: 0, rows: [] })),
+    pgQuery(`SELECT * FROM worker_locks WHERE lock_name = 'autonomous_discovery_worker' LIMIT 1`).catch(() => ({ rowCount: 0, rows: [] })),
   ]);
 
   let sweepConfig: SweepConfig | undefined;
@@ -378,6 +406,18 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
       engineStatus: (s.engine_status ? String(s.engine_status) : existing.engineStatus) as SweepConfig['engineStatus'],
       discoveryIntervalMinutes: Number(s.discovery_interval_minutes ?? existing.discoveryIntervalMinutes),
       productsPerRun: Number(s.products_per_run ?? existing.productsPerRun),
+      productsPerCategory: Number(s.products_per_category ?? existing.productsPerCategory),
+      dailyApiRequestLimit: Number(s.daily_api_request_limit ?? existing.dailyApiRequestLimit),
+      dailyApiRequestsUsed: Number(s.daily_api_requests_used ?? existing.dailyApiRequestsUsed),
+      dailyQuotaResetAt: s.daily_quota_reset_at ? optIso(s.daily_quota_reset_at) : existing.dailyQuotaResetAt,
+      minQualityScore: Number(s.min_quality_score ?? existing.minQualityScore),
+      maxImportedProducts: Number(s.max_imported_products ?? existing.maxImportedProducts),
+      enableDuplicateDetection:
+        s.enable_duplicate_detection !== undefined
+          ? Boolean(s.enable_duplicate_detection)
+          : existing.enableDuplicateDetection,
+      maxRetryAttempts: Number(s.max_retry_attempts ?? existing.maxRetryAttempts),
+      retryBackoffMinutes: Number(s.retry_backoff_minutes ?? existing.retryBackoffMinutes),
       destinationCountry: (s.destination_country ? String(s.destination_country) : 'RW') as 'RW',
       minSupplierPriceUsd:
         s.min_supplier_price_usd !== null && s.min_supplier_price_usd !== undefined
@@ -536,6 +576,53 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
         }))
       : undefined;
 
+  const publicationHistory: PublicationHistoryEntry[] | undefined =
+    pubHistoryRes.rowCount && pubHistoryRes.rows.length > 0
+      ? pubHistoryRes.rows.map((r: Record<string, unknown>) => ({
+          id: String(r.external_id),
+          sweepItemId: String(r.sweep_item_id),
+          markethubProductId: r.markethub_product_id ? String(r.markethub_product_id) : null,
+          markethubListingId: r.markethub_listing_id ? String(r.markethub_listing_id) : null,
+          action: String(r.action),
+          reason: r.reason ? String(r.reason) : null,
+          actor: String(r.actor ?? 'system'),
+          createdAt: iso(r.created_at),
+        }))
+      : undefined;
+
+  const supplierStatusHistory: SupplierStatusHistoryEntry[] | undefined =
+    supStatusHistoryRes.rowCount && supStatusHistoryRes.rows.length > 0
+      ? supStatusHistoryRes.rows.map((r: Record<string, unknown>) => ({
+          id: String(r.external_id),
+          supplierId: String(r.supplier_id),
+          sweepItemId: String(r.sweep_item_id),
+          previousStatus: r.previous_status ? String(r.previous_status) : null,
+          nextStatus: String(r.next_status),
+          previousShippingStatus: r.previous_shipping_status ? String(r.previous_shipping_status) : null,
+          nextShippingStatus: r.next_shipping_status ? String(r.next_shipping_status) : null,
+          note: r.note ? String(r.note) : null,
+          recordedAt: iso(r.recorded_at),
+        }))
+      : undefined;
+
+  const workerLockRow =
+    workerLockRes.rowCount && workerLockRes.rows[0]
+      ? (workerLockRes.rows[0] as Record<string, unknown>)
+      : null;
+  const workerLockMeta =
+    workerLockRow && workerLockRow.metadata_json && typeof workerLockRow.metadata_json === 'object'
+      ? (workerLockRow.metadata_json as Record<string, unknown>)
+      : null;
+  const workerLock: WorkerLockRecord | null | undefined = workerLockRow
+    ? {
+        lockName: String(workerLockRow.lock_name),
+        workerId: String(workerLockRow.worker_id),
+        acquiredAt: iso(workerLockRow.acquired_at),
+        expiresAt: iso(workerLockRow.expires_at),
+        runId: workerLockMeta?.runId ? String(workerLockMeta.runId) : null,
+      }
+    : undefined;
+
   store.hydrateFromPostgresSnapshot({
     suppliers: suppliersSnapshot,
     sweepConfig,
@@ -545,6 +632,9 @@ export async function hydrateSweepStoreFromPostgres(store: InternationalImportsS
     sweepItems,
     sweepAlerts,
     sweepHistory,
+    publicationHistory,
+    supplierStatusHistory,
+    workerLock,
     countryConfigs,
   });
 
@@ -659,6 +749,9 @@ function mapUnifiedListingToInternationalProduct(input: {
   supplierPrice?: number | null;
   supplierCurrency?: CurrencyCode | null;
   markupPercent?: number | null;
+  affiliateCommissionRate?: number | null;
+  fxRateUsed?: number | null;
+  fxConvertedAt?: string | null;
   productUrl: string;
   affiliateUrl?: string | null;
   gtin?: string | null;
@@ -790,6 +883,13 @@ function mapUnifiedListingToInternationalProduct(input: {
     markupPercent,
     markupAmount,
     displayedPrice,
+    affiliateCommissionRate:
+      input.affiliateCommissionRate ?? sweep?.affiliateCommissionRate ?? null,
+    affiliateCommissionAmount: sweep?.affiliateCommissionAmount ?? null,
+    fxRateUsed: input.fxRateUsed ?? sweep?.fxRateUsed ?? null,
+    fxConvertedAt: input.fxConvertedAt ?? sweep?.fxConvertedAt ?? input.lastVerifiedAt,
+    qualityScore: sweep?.qualityScore ?? null,
+    estimatedLandedCostUsd: sweep?.estimatedLandedCostUsd ?? null,
     rwandaShippingStatus: effectiveRwStatus,
     sellerName: input.sellerName || supplierName,
     sellerRating: input.sellerRating ?? sweep?.sellerRating ?? null,
@@ -902,6 +1002,9 @@ export async function listUnifiedInternationalProducts(input: {
          l.supplier_price::float8 AS supplier_price,
          l.supplier_currency,
          l.markup_percent::float8 AS markup_percent,
+         l.affiliate_commission_rate::float8 AS affiliate_commission_rate,
+         l.fx_rate_used::float8 AS fx_rate_used,
+         l.fx_converted_at,
          l.product_url,
          l.affiliate_url,
          l.gtin,
@@ -978,6 +1081,14 @@ export async function listUnifiedInternationalProducts(input: {
          sw.classification_confidence::float8 AS sw_classification_confidence,
          sw.markethub_product_id AS sw_markethub_product_id,
          sw.markethub_listing_id AS sw_markethub_listing_id,
+         sw.workflow_stage AS sw_workflow_stage,
+         sw.quality_score::float8 AS sw_quality_score,
+         sw.affiliate_commission_rate::float8 AS sw_affiliate_commission_rate,
+         sw.affiliate_commission_amount::float8 AS sw_affiliate_commission_amount,
+         sw.fx_rate_used::float8 AS sw_fx_rate_used,
+         sw.fx_converted_at AS sw_fx_converted_at,
+         sw.estimated_landed_cost_usd::float8 AS sw_estimated_landed_cost_usd,
+         sw.retry_count AS sw_retry_count,
          sw.last_checked_at AS sw_last_checked_at,
          sw.published_product_id AS sw_published_product_id,
          sw.created_at AS sw_created_at,
@@ -1061,6 +1172,14 @@ export async function listUnifiedInternationalProducts(input: {
             classification_confidence: r.sw_classification_confidence,
             markethub_product_id: r.sw_markethub_product_id,
             markethub_listing_id: r.sw_markethub_listing_id,
+            workflow_stage: r.sw_workflow_stage,
+            quality_score: r.sw_quality_score,
+            affiliate_commission_rate: r.sw_affiliate_commission_rate,
+            affiliate_commission_amount: r.sw_affiliate_commission_amount,
+            fx_rate_used: r.sw_fx_rate_used,
+            fx_converted_at: r.sw_fx_converted_at,
+            estimated_landed_cost_usd: r.sw_estimated_landed_cost_usd,
+            retry_count: r.sw_retry_count,
             last_checked_at: r.sw_last_checked_at,
             published_product_id: r.sw_published_product_id,
             created_at: r.sw_created_at,
@@ -1090,6 +1209,12 @@ export async function listUnifiedInternationalProducts(input: {
         supplierPrice: r.supplier_price !== null && r.supplier_price !== undefined ? Number(r.supplier_price) : null,
         supplierCurrency: r.supplier_currency ? (String(r.supplier_currency) as CurrencyCode) : null,
         markupPercent: r.markup_percent !== null && r.markup_percent !== undefined ? Number(r.markup_percent) : null,
+        affiliateCommissionRate:
+          r.affiliate_commission_rate !== null && r.affiliate_commission_rate !== undefined
+            ? Number(r.affiliate_commission_rate)
+            : null,
+        fxRateUsed: r.fx_rate_used !== null && r.fx_rate_used !== undefined ? Number(r.fx_rate_used) : null,
+        fxConvertedAt: optIso(r.fx_converted_at),
         productUrl: String(r.product_url),
         affiliateUrl: r.affiliate_url ? String(r.affiliate_url) : null,
         gtin: r.gtin ? String(r.gtin) : null,
@@ -1274,6 +1399,9 @@ export async function listUnifiedInternationalProducts(input: {
           supplierPrice: l.supplierPrice ?? l.originalPrice ?? null,
           supplierCurrency: l.supplierCurrency ?? l.currencyCode,
           markupPercent: l.markupPercent ?? null,
+          affiliateCommissionRate: l.affiliateCommissionRate ?? null,
+          fxRateUsed: l.fxRateUsed ?? null,
+          fxConvertedAt: l.fxConvertedAt ?? null,
           productUrl: l.productUrl,
           affiliateUrl: l.affiliateUrl ?? null,
           gtin: l.gtin ?? null,

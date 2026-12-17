@@ -26,12 +26,21 @@ export function buildDefaultSweepConfig(now = new Date().toISOString()): SweepCo
     maxRequestsPerMinute: 12,
     engineStatus: 'NEEDS_CONFIGURATION',
     discoveryIntervalMinutes: 180,
+    productsPerCategory: 10,
     productsPerRun: 25,
+    dailyApiRequestLimit: 2000,
+    dailyApiRequestsUsed: 0,
+    dailyQuotaResetAt: null,
     destinationCountry: 'RW',
     minSupplierPriceUsd: null,
     maxSupplierPriceUsd: null,
     minSellerRating: null,
     minReviewCount: null,
+    minQualityScore: 0.45,
+    maxImportedProducts: 500,
+    enableDuplicateDetection: true,
+    maxRetryAttempts: 3,
+    retryBackoffMinutes: 15,
     maxDeliveryDays: null,
     lastDiscoveryAt: null,
     nextDiscoveryAt: null,
@@ -116,6 +125,8 @@ export interface CalculatedSweepPricing {
   convertedSupplierPrice: number;
   convertedDisplayedPrice: number;
   convertedMarkupAmount: number;
+  fxRateUsed: number;
+  fxConvertedAt: string;
 }
 
 /**
@@ -168,6 +179,11 @@ export function calculateSweepPricing(input: {
   );
   const convertedMarkupAmount = Number(Math.max(0, convertedDisplayedPrice - convertedSupplierPrice).toFixed(targetDecimals));
 
+  const fxRateUsed = supplierPrice > 0
+    ? Number((convertedSupplierRaw / supplierPrice).toFixed(6))
+    : Number(convertCurrency(1, input.supplierCurrency, targetDisplayCurrency, input.currencies).toFixed(6));
+  const fxConvertedAt = new Date().toISOString();
+
   return {
     supplierPrice,
     supplierCurrency: input.supplierCurrency,
@@ -180,7 +196,54 @@ export function calculateSweepPricing(input: {
     convertedSupplierPrice,
     convertedDisplayedPrice,
     convertedMarkupAmount,
+    fxRateUsed,
+    fxConvertedAt,
   };
+}
+
+/**
+ * Computes a deterministic [0..1] quality score from supplier metadata so low-quality,
+ * unillustrated, or out-of-stock items can be gated into review automatically.
+ */
+export function computeProductQualityScore(input: {
+  title: string;
+  description?: string | null;
+  imageUrl?: string | null;
+  rating?: number | null;
+  reviewCount?: number | null;
+  orderVolume?: number | null;
+  availability?: string | null;
+  variantsCount?: number;
+}): number {
+  let score = 0;
+  const cleanTitle = (input.title ?? '').trim();
+  if (cleanTitle.length >= 20) score += 0.2;
+  else if (cleanTitle.length >= 10) score += 0.12;
+
+  if ((input.description ?? '').trim().length >= 30) score += 0.1;
+
+  if ((input.imageUrl ?? '').trim().startsWith('https://')) score += 0.2;
+  else if ((input.imageUrl ?? '').trim().startsWith('http://')) score += 0.1;
+
+  if (typeof input.rating === 'number' && Number.isFinite(input.rating)) {
+    if (input.rating >= 4.5) score += 0.22;
+    else if (input.rating >= 4.0) score += 0.16;
+    else if (input.rating >= 3.5) score += 0.08;
+  } else {
+    score += 0.08; // Neutral baseline when provider omits rating on fresh items
+  }
+
+  const volume = Math.max(input.reviewCount ?? 0, input.orderVolume ?? 0);
+  if (volume >= 100) score += 0.14;
+  else if (volume >= 10) score += 0.08;
+  else if (volume > 0) score += 0.04;
+
+  if (input.availability === 'in_stock') score += 0.1;
+  else if (input.availability === 'low_stock') score += 0.05;
+
+  if ((input.variantsCount ?? 0) > 0) score += 0.04;
+
+  return Number(Math.max(0, Math.min(1, score)).toFixed(2));
 }
 
 export function computeSweepAnalytics(input: {

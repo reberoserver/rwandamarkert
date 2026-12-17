@@ -164,6 +164,8 @@ export interface ParsedAliExpressProduct {
   categoryNameHint: string;
   availability: AvailabilityStatus;
   stockQuantity: number | null;
+  affiliateCommissionRate: number | null;
+  hasPromotionLink: boolean;
   variants: SweepVariantOption[];
 }
 
@@ -300,10 +302,24 @@ export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAli
         ? Math.max(0, Math.round(Number(stockRaw)))
         : null;
 
-    const sellerNameRaw = stripUnsafeText(item.shop_name ?? item.seller_name ?? '', 120);
+    const sellerNameRaw = stripUnsafeText(item.shop_name ?? item.shop_title ?? item.seller_name ?? '', 120);
     const skuRaw = stripUnsafeText(item.sku_id ?? item.product_sku ?? '', 80);
     const gtinRaw = stripUnsafeText(item.gtin ?? item.ean ?? item.upc ?? '', 40);
     const catIdRaw = stripUnsafeText(item.second_level_category_id ?? item.first_level_category_id ?? '', 40);
+    const commRaw = item.commission_rate ?? item.hot_product_commission_rate;
+    const commVal =
+      commRaw !== undefined && commRaw !== null
+        ? Number(String(commRaw).replace('%', '').trim())
+        : NaN;
+    const affiliateCommissionRate =
+      Number.isFinite(commVal) && commVal >= 0 && commVal <= 100
+        ? Number(commVal.toFixed(2))
+        : null;
+    const hasPromotionLink = Boolean(
+      item.promotion_link &&
+        String(item.promotion_link).trim() &&
+        validateSafeExternalUrl(String(item.promotion_link).trim(), { allowLocalhost: false }).valid,
+    );
 
     parsed.push({
       externalProductId,
@@ -331,6 +347,8 @@ export function parseAliExpressProductQueryResponse(rawJson: unknown): ParsedAli
       ),
       availability: parseProductStatusAvailability(item),
       stockQuantity,
+      affiliateCommissionRate,
+      hasPromotionLink,
       variants: parseProductVariants(item, price),
     });
   }
@@ -503,6 +521,12 @@ export function parseAliExpressShippingResponse(
         minOrderRaw !== undefined && minOrderRaw !== null && Number.isFinite(Number(minOrderRaw))
           ? Number(minOrderRaw)
           : null;
+      const minQtyRaw = entry.min_order_quantity ?? entry.min_quantity;
+      const minQuantity =
+        minQtyRaw !== undefined && minQtyRaw !== null && Number.isFinite(Number(minQtyRaw))
+          ? Math.max(1, Math.round(Number(minQtyRaw)))
+          : null;
+      const restrictions = stripUnsafeText(entry.restrictions ?? entry.delivery_restrictions ?? '', 200) || null;
       const delivery = parseDeliveryWindowDays(
         entry.estimated_delivery ?? entry.delivery_days ?? entry.estimated_delivery_time,
       );
@@ -516,6 +540,8 @@ export function parseAliExpressShippingResponse(
         currency: (/^[A-Z]{3}$/.test(currencyRaw) ? currencyRaw : 'USD') as CurrencyCode,
         freeFlag,
         minOrderUsd,
+        minQuantity,
+        restrictions,
         delivery,
         carrier,
       };
@@ -557,6 +583,13 @@ export function parseAliExpressShippingResponse(
       ? `Verified free shipping to ${destinationCountry} via AliExpress API`
       : null,
     freeShippingMinOrderUsd: best.minOrderUsd,
+    freeShippingMinQuantity: best.minQuantity,
+    deliveryRestrictions: best.restrictions,
+    rwandaShippingStatus: !verifiedCost
+      ? 'SHIPPING_UNVERIFIED'
+      : freeEligible
+        ? 'FREE_TO_RWANDA'
+        : 'PAID_SHIPPING',
     estimatedDeliveryMinDays: best.delivery.min,
     estimatedDeliveryMaxDays: best.delivery.max,
     carrierOrMethod: best.carrier,
@@ -579,6 +612,7 @@ export interface AliExpressDiscoveryResult {
   missingEnvVars: string[];
   candidates: AliExpressDiscoveredCandidate[];
   quotaRemaining: number | null;
+  apiCallsMade: number;
   rateLimited: boolean;
   retryAfterSeconds: number | null;
   message: string;
@@ -747,10 +781,270 @@ export async function fetchAliExpressAffiliateCategories(
 }
 
 /**
+ * Generates official affiliate promotion URLs via `aliexpress.affiliate.link.generate`
+ * for source product URLs that did not include a promotion_link in the search payload.
+ */
+export async function generateAliExpressAffiliateLink(input: {
+  sourceUrls: string[];
+  trackingId?: string;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<{
+  ok: boolean;
+  links: Map<string, string>;
+  quotaRemaining: number | null;
+  apiCallsMade: number;
+}> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  const validSources = input.sourceUrls
+    .map((u) => u.trim())
+    .filter((u) => Boolean(u) && validateSafeExternalUrl(u, { allowLocalhost: false }).valid);
+  if (!creds.allCredentialsConfigured || validSources.length === 0) {
+    return { ok: false, links: new Map(), quotaRemaining: null, apiCallsMade: 0 };
+  }
+
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const trackingId = (input.trackingId ?? process.env[creds.trackingIdEnvVar]!).trim();
+
+  const { json, quotaRemaining } = await callAliExpressIopGateway({
+    method: 'aliexpress.affiliate.link.generate',
+    methodParams: {
+      promotion_link_type: '0',
+      source_values: validSources.slice(0, 50).join(','),
+      tracking_id: trackingId,
+    },
+    appKey,
+    appSecret,
+    fetchImpl: input.fetchImpl,
+  });
+
+  const resp =
+    (json.aliexpress_affiliate_link_generate_response as Record<string, unknown> | undefined) ?? json;
+  const respResult = (resp.resp_result as Record<string, unknown> | undefined) ?? resp;
+  const result = (respResult.result as Record<string, unknown> | undefined) ?? respResult;
+  const promoNode = result.promotion_links as Record<string, unknown> | unknown[] | undefined;
+  const rawList: unknown[] = Array.isArray(promoNode)
+    ? promoNode
+    : Array.isArray((promoNode as Record<string, unknown> | undefined)?.promotion_link)
+      ? ((promoNode as Record<string, unknown>).promotion_link as unknown[])
+      : [];
+
+  const links = new Map<string, string>();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const src = String(rec.source_value ?? '').trim();
+    const promo = String(rec.promotion_link ?? '').trim();
+    if (src && promo && validateSafeExternalUrl(promo, { allowLocalhost: false }).valid) {
+      links.set(src, promo);
+    }
+  }
+
+  return { ok: links.size > 0, links, quotaRemaining, apiCallsMade: 1 };
+}
+
+/**
+ * Fetches live product details, prices, availability, and affiliate links for specific IDs
+ * via `aliexpress.affiliate.productdetail.get`.
+ */
+export async function fetchAliExpressProductDetail(input: {
+  productIds: string[];
+  targetCurrency?: CurrencyCode;
+  country?: EastAfricaImportCountry;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<{
+  ok: boolean;
+  products: ParsedAliExpressProduct[];
+  quotaRemaining: number | null;
+  apiCallsMade: number;
+  rateLimited: boolean;
+  message: string;
+}> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  const ids = input.productIds.map((id) => id.trim()).filter(Boolean).slice(0, 50);
+  if (!creds.allCredentialsConfigured || ids.length === 0) {
+    return {
+      ok: false,
+      products: [],
+      quotaRemaining: null,
+      apiCallsMade: 0,
+      rateLimited: false,
+      message: creds.allCredentialsConfigured
+        ? 'No product IDs supplied.'
+        : `Missing credentials (${creds.missingEnvVars.join(', ')}).`,
+    };
+  }
+
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const trackingId = process.env[creds.trackingIdEnvVar]!.trim();
+
+  try {
+    const { json, quotaRemaining } = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.productdetail.get',
+      methodParams: {
+        product_ids: ids.join(','),
+        target_currency: input.targetCurrency ?? 'USD',
+        target_language: 'EN',
+        country: input.country ?? 'RW',
+        tracking_id: trackingId,
+      },
+      appKey,
+      appSecret,
+      fetchImpl: input.fetchImpl,
+    });
+    const products = parseAliExpressProductQueryResponse(json);
+    return {
+      ok: true,
+      products,
+      quotaRemaining,
+      apiCallsMade: 1,
+      rateLimited: false,
+      message: `Fetched live detail for ${products.length} AliExpress product(s).`,
+    };
+  } catch (err) {
+    const rateLimited = Boolean((err as Error & { rateLimited?: boolean })?.rateLimited);
+    return {
+      ok: false,
+      products: [],
+      quotaRemaining: null,
+      apiCallsMade: 1,
+      rateLimited,
+      message: err instanceof Error ? err.message : 'AliExpress productdetail.get failed.',
+    };
+  }
+}
+
+/**
+ * Checks shipping eligibility for a single AliExpress product (and optional SKU variant)
+ * to the target destination country via `aliexpress.affiliate.product.shipping.get`.
+ */
+export async function queryAliExpressProductShipping(input: {
+  productId: string;
+  destinationCountry?: EastAfricaImportCountry;
+  skuId?: string | null;
+  targetCurrency?: CurrencyCode;
+  quantity?: number;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<{
+  shippingOption: InternationalShippingOption;
+  quotaRemaining: number | null;
+  apiCallsMade: number;
+  rateLimited: boolean;
+}> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  const destinationCountry = input.destinationCountry ?? 'RW';
+  const now = new Date().toISOString();
+  if (!creds.allCredentialsConfigured) {
+    return {
+      shippingOption: {
+        destinationCountry,
+        shipsToDestination: false,
+        shippingVerified: false,
+        shippingCost: null,
+        shippingCurrency: 'USD',
+        freeShippingEligible: false,
+        freeShippingCondition: 'Credentials missing',
+        freeShippingMinOrderUsd: null,
+        estimatedDeliveryMinDays: null,
+        estimatedDeliveryMaxDays: null,
+        carrierOrMethod: 'Unverified',
+        isFastDelivery: false,
+        lastVerifiedAt: now,
+      },
+      quotaRemaining: null,
+      apiCallsMade: 0,
+      rateLimited: false,
+    };
+  }
+
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const params: Record<string, string> = {
+    product_id: input.productId,
+    ship_to_country: destinationCountry,
+    target_currency: input.targetCurrency ?? 'USD',
+    quantity: String(Math.max(1, input.quantity ?? 1)),
+  };
+  if (input.skuId?.trim()) {
+    params.sku_id = input.skuId.trim();
+  }
+
+  try {
+    const shipResp = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.product.shipping.get',
+      methodParams: params,
+      appKey,
+      appSecret,
+      fetchImpl: input.fetchImpl,
+    });
+    return {
+      shippingOption: parseAliExpressShippingResponse(shipResp.json, destinationCountry, now),
+      quotaRemaining: shipResp.quotaRemaining,
+      apiCallsMade: 1,
+      rateLimited: false,
+    };
+  } catch (err) {
+    const rateLimited = Boolean((err as Error & { rateLimited?: boolean })?.rateLimited);
+    return {
+      shippingOption: {
+        destinationCountry,
+        shipsToDestination: false,
+        shippingVerified: false,
+        shippingCost: null,
+        shippingCurrency: 'USD',
+        freeShippingEligible: false,
+        freeShippingCondition: null,
+        freeShippingMinOrderUsd: null,
+        estimatedDeliveryMinDays: null,
+        estimatedDeliveryMaxDays: null,
+        carrierOrMethod: 'Unverified shipping response',
+        isFastDelivery: false,
+        lastVerifiedAt: now,
+      },
+      quotaRemaining: null,
+      apiCallsMade: 1,
+      rateLimited,
+    };
+  }
+}
+
+/**
+ * Verifies an external product URL or image asset via SSRF-safe HTTP HEAD/GET probe.
+ */
+export async function verifyExternalAssetReachable(
+  rawUrl: string,
+  fetchImpl?: typeof safeFetchExternal,
+): Promise<{ reachable: boolean; status: number | null; reason: string }> {
+  const urlCheck = validateSafeExternalUrl(rawUrl, { allowLocalhost: false });
+  if (!urlCheck.valid) {
+    return { reachable: false, status: null, reason: urlCheck.reason || 'Unsafe external URL' };
+  }
+  const fetchFn = fetchImpl ?? safeFetchExternal;
+  try {
+    const res = await fetchFn(rawUrl, { method: 'HEAD', timeoutMs: 5000 }, { allowLocalhost: false, maxRedirects: 2 });
+    if (res.ok) {
+      return { reachable: true, status: res.status, reason: 'OK' };
+    }
+    if (res.status === 404 || res.status === 410) {
+      return { reachable: false, status: res.status, reason: `HTTP ${res.status}` };
+    }
+    // Some CDNs block HEAD (403/405); keep treat non-404/410 as inconclusive rather than dead
+    return { reachable: true, status: res.status, reason: `HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      reachable: false,
+      status: null,
+      reason: err instanceof Error ? err.message : 'Network check failed',
+    };
+  }
+}
+
+/**
  * Category-scoped autonomous discovery using official AliExpress Affiliate APIs:
  * `aliexpress.affiliate.product.query` (category_ids + ship_to_country=RW) +
- * `aliexpress.affiliate.productdetail.get` (when supported/enriched) +
- * `aliexpress.affiliate.product.shipping.get` (per product destination check for RW).
+ * `aliexpress.affiliate.link.generate` (when promotion_link absent) +
+ * `aliexpress.affiliate.product.shipping.get` (per product & variant destination check for RW).
  * Never scrapes HTML, never bypasses protections, never invents endpoints.
  */
 export async function discoverAliExpressProductsForCategory(input: {
@@ -761,6 +1055,7 @@ export async function discoverAliExpressProductsForCategory(input: {
   pageSize?: number;
   minSupplierPriceUsd?: number | null;
   maxSupplierPriceUsd?: number | null;
+  remainingApiBudget?: number;
   fetchImpl?: typeof safeFetchExternal;
 }): Promise<AliExpressDiscoveryResult> {
   const creds = inspectAliExpressAutonomousCredentials();
@@ -771,9 +1066,24 @@ export async function discoverAliExpressProductsForCategory(input: {
       missingEnvVars: creds.missingEnvVars,
       candidates: [],
       quotaRemaining: null,
+      apiCallsMade: 0,
       rateLimited: false,
       retryAfterSeconds: null,
       message: `AliExpress Official Affiliate API credentials are not configured (${creds.missingEnvVars.join(', ')}). Apply at ${ALIEXPRESS_PORTAL_URL} and ${ALIEXPRESS_OPEN_PLATFORM_URL}. Autonomous discovery halted without fabricating data.`,
+    };
+  }
+
+  if (input.remainingApiBudget !== undefined && input.remainingApiBudget <= 0) {
+    return {
+      ok: false,
+      status: 'rate_limited',
+      missingEnvVars: [],
+      candidates: [],
+      quotaRemaining: 0,
+      apiCallsMade: 0,
+      rateLimited: true,
+      retryAfterSeconds: 3600,
+      message: 'Daily AliExpress API request quota reached; halting further API calls cleanly.',
     };
   }
 
@@ -803,6 +1113,7 @@ export async function discoverAliExpressProductsForCategory(input: {
   }
 
   let quotaRemaining: number | null = null;
+  let apiCallsMade = 0;
   try {
     const queryResp = await callAliExpressIopGateway({
       method: 'aliexpress.affiliate.product.query',
@@ -811,55 +1122,74 @@ export async function discoverAliExpressProductsForCategory(input: {
       appSecret,
       fetchImpl: input.fetchImpl,
     });
+    apiCallsMade += 1;
     quotaRemaining = queryResp.quotaRemaining;
 
     const parsedProducts = parseAliExpressProductQueryResponse(queryResp.json);
+
+    // Attempt batch affiliate link generation for products missing a promotion_link
+    const urlsNeedingLinks = parsedProducts
+      .filter((p) => !p.hasPromotionLink)
+      .map((p) => p.productUrl);
+    if (
+      urlsNeedingLinks.length > 0 &&
+      (input.remainingApiBudget === undefined || apiCallsMade < input.remainingApiBudget)
+    ) {
+      try {
+        const gen = await generateAliExpressAffiliateLink({
+          sourceUrls: urlsNeedingLinks,
+          trackingId,
+          fetchImpl: input.fetchImpl,
+        });
+        apiCallsMade += gen.apiCallsMade;
+        if (gen.quotaRemaining !== null) quotaRemaining = gen.quotaRemaining;
+        for (const p of parsedProducts) {
+          const generatedUrl = gen.links.get(p.productUrl);
+          if (generatedUrl) {
+            p.affiliateUrl = generatedUrl;
+            p.hasPromotionLink = true;
+          }
+        }
+      } catch {
+        // Optional link enrichment fallback: keep validated productUrl as affiliateUrl
+      }
+    }
+
     const candidates: AliExpressDiscoveredCandidate[] = [];
     const now = new Date().toISOString();
 
     for (const product of parsedProducts) {
-      let shippingOption: InternationalShippingOption;
-      try {
-        const shipResp = await callAliExpressIopGateway({
-          method: 'aliexpress.affiliate.product.shipping.get',
-          methodParams: {
-            product_id: product.externalProductId,
-            ship_to_country: destinationCountry,
-            target_currency: 'USD',
-            quantity: '1',
-          },
-          appKey,
-          appSecret,
-          fetchImpl: input.fetchImpl,
-        });
-        if (shipResp.quotaRemaining !== null) {
-          quotaRemaining = shipResp.quotaRemaining;
-        }
-        shippingOption = parseAliExpressShippingResponse(shipResp.json, destinationCountry, now);
-      } catch (shipErr) {
-        if ((shipErr as Error & { rateLimited?: boolean }).rateLimited) {
-          throw shipErr;
-        }
-        shippingOption = {
-          destinationCountry,
-          shipsToDestination: false,
-          shippingVerified: false,
-          shippingCost: null,
-          shippingCurrency: 'USD',
-          freeShippingEligible: false,
-          freeShippingCondition: null,
-          freeShippingMinOrderUsd: null,
-          estimatedDeliveryMinDays: null,
-          estimatedDeliveryMaxDays: null,
-          carrierOrMethod: 'Unverified shipping response',
-          isFastDelivery: false,
-          lastVerifiedAt: now,
-        };
+      if (input.remainingApiBudget !== undefined && apiCallsMade >= input.remainingApiBudget) {
+        break;
+      }
+      const primarySku = product.variants.find((v) => v.available !== false && v.sku)?.sku;
+      const shipRes = await queryAliExpressProductShipping({
+        productId: product.externalProductId,
+        destinationCountry,
+        skuId: primarySku ?? null,
+        targetCurrency: 'USD',
+        quantity: 1,
+        fetchImpl: input.fetchImpl,
+      });
+      apiCallsMade += shipRes.apiCallsMade;
+      if (shipRes.quotaRemaining !== null) {
+        quotaRemaining = shipRes.quotaRemaining;
+      }
+      if (shipRes.rateLimited) {
+        const rateErr = new Error('AliExpress API rate limit (HTTP 429) reached.');
+        (rateErr as Error & { rateLimited?: boolean }).rateLimited = true;
+        throw rateErr;
       }
 
+      const shippingOption = shipRes.shippingOption;
       const shippingEvidence = buildRwandaShippingEvidence({
         option: shippingOption,
         minOrderAmountUsd: shippingOption.freeShippingMinOrderUsd,
+        minQuantity: shippingOption.freeShippingMinQuantity ?? null,
+        variantEligible:
+          shippingOption.shipsToDestination &&
+          (product.variants.length === 0 || product.variants.some((v) => v.available !== false)),
+        restrictions: shippingOption.deliveryRestrictions ?? null,
         verificationSource: 'aliexpress_shipping_api',
       });
 
@@ -878,6 +1208,7 @@ export async function discoverAliExpressProductsForCategory(input: {
       missingEnvVars: [],
       candidates,
       quotaRemaining,
+      apiCallsMade,
       rateLimited: false,
       retryAfterSeconds: null,
       message: `Discovered ${candidates.length} candidate(s) in category ${input.aliexpressCategoryId} for ${destinationCountry}.`,
@@ -890,6 +1221,7 @@ export async function discoverAliExpressProductsForCategory(input: {
       missingEnvVars: [],
       candidates: [],
       quotaRemaining,
+      apiCallsMade,
       rateLimited: isRateLimited,
       retryAfterSeconds: isRateLimited ? 120 : null,
       message: err instanceof Error ? err.message : 'AliExpress autonomous category discovery failed.',

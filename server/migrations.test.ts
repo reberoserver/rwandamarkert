@@ -367,4 +367,20 @@ test('migration 009 configures autonomous AliExpress discovery tables, 13 seeded
   assert.match(sql009, /ALTER TABLE sweep_imported_products ADD COLUMN IF NOT EXISTS shipping_evidence_json/i);
 });
 
+test('migration 010 adds worker_locks, audit history tables, quota/quality columns, and aligns Category 5 to Shoes & Bags', () => {
+  const sql010 = fs.readFileSync(
+    path.resolve(process.cwd(), 'database/migrations/010_autonomous_upgrade_persistence.sql'),
+    'utf8',
+  );
 
+  assert.equal(findTopLevelTransactionStatements(sql010).length, 0);
+  assert.match(sql010, /CREATE TABLE IF NOT EXISTS worker_locks\b/i);
+  assert.match(sql010, /CREATE TABLE IF NOT EXISTS publication_history\b/i);
+  assert.match(sql010, /CREATE TABLE IF NOT EXISTS supplier_status_history\b/i);
+  assert.match(sql010, /SET name = 'Shoes & Bags'/);
+  assert.match(sql010, /ALTER TABLE sweep_settings ADD COLUMN IF NOT EXISTS daily_api_request_limit/i);
+  assert.match(sql010, /ALTER TABLE sweep_settings ADD COLUMN IF NOT EXISTS min_quality_score/i);
+  assert.match(sql010, /ALTER TABLE sweep_imported_products ADD COLUMN IF NOT EXISTS workflow_stage/i);
+  assert.match(sql010, /ALTER TABLE sweep_imported_products ADD COLUMN IF NOT EXISTS affiliate_commission_rate/i);
+  assert.match(sql010, /ALTER TABLE product_listings ADD COLUMN IF NOT EXISTS fx_rate_used/i);
+});

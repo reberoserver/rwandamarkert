@@ -271,7 +271,7 @@ export function buildCoreReferenceData() {
     { id: 'cat-coffee', slug: 'rwanda-origin', name: 'Rwanda Origin & Food', sortOrder: 5 },
     { id: 'cat-appliances', slug: 'home-appliances', name: 'Home & Display Tech', sortOrder: 6 },
     { id: 'cat-fashion', slug: 'fashion-clothing', name: 'Fashion & Clothing', sortOrder: 7 },
-    { id: 'cat-shoes', slug: 'shoes-accessories', name: 'Shoes & Accessories', sortOrder: 8 },
+    { id: 'cat-shoes', slug: 'shoes-accessories', name: 'Shoes & Bags', sortOrder: 8 },
     { id: 'cat-beauty', slug: 'beauty-personal-care', name: 'Beauty & Personal Care', sortOrder: 9 },
     { id: 'cat-baby', slug: 'baby-childrens-products', name: "Baby & Children's Products", sortOrder: 10 },
     { id: 'cat-sports', slug: 'sports-outdoor', name: 'Sports & Outdoor', sortOrder: 11 },

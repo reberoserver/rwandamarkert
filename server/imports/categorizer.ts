@@ -64,9 +64,9 @@ const CATEGORY_RULES: CategoryRuleSet[] = [
   },
   {
     slug: 'shoes-accessories',
-    aliases: ['shoes & accessories', 'footwear', 'bags & shoes', 'luggage'],
+    aliases: ['shoes & bags', 'shoes & accessories', 'footwear', 'bags & shoes', 'luggage & bags', 'luggage'],
     keywords: [
-      /\b(sneakers|running shoes|boots|sandals|loafers|heels|leather belt|handbag|backpack|wallet|sunglasses|wristwatch strap)\b/i,
+      /\b(sneakers|running shoes|boots|sandals|loafers|heels|leather belt|handbag|backpack|crossbody bag|tote bag|wallet|luggage|sunglasses|wristwatch strap)\b/i,
     ],
   },
   {

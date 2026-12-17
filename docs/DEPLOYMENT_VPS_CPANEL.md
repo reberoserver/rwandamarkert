@@ -208,6 +208,10 @@ sudo certbot --nginx -d markethub.rw -d www.markethub.rw
    ```bash
    /home/cpaneluser/nodevenv/rwandamarkethub/20/bin/npx --prefix /home/cpaneluser/rwandamarkethub tsx /home/cpaneluser/rwandamarkethub/scanner/worker.ts >> /home/cpaneluser/logs/rmh-worker.log 2>&1
    ```
+   - Or, if preferred on shared hosting where CLI cron memory is restricted, set `WORKER_CRON_SECRET` in `.env` (`openssl rand -hex 32`) and invoke the persistent-locked HTTP cron endpoint securely:
+   ```bash
+   curl -fsS -X POST -H "X-Cron-Secret: $WORKER_CRON_SECRET" https://yourdomain.rw/api/worker/cron/run >> /home/cpaneluser/logs/rmh-cron-http.log 2>&1
+   ```
 
 ---
 

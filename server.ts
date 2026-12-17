@@ -87,15 +87,19 @@ import {
 import { computeSweepAnalytics } from './server/imports/markup.ts';
 import { getInternationalImportsStore } from './server/imports/store.ts';
 import {
+  acquirePersistentWorkerLock,
   approveSweepItem,
   deleteSweepItem,
   editSweepItem,
   executeProductSweep,
   persistSweepStateToPostgres,
   publishSweepItem,
+  recoverStaleRunsAndRetryFailedJobs,
   rejectSweepItem,
+  releasePersistentWorkerLock,
   repairMissingImportCatalogLinks,
   resolveExceptionItem,
+  retryFailedDiscoveryRun,
   runAutonomousDiscoveryCycle,
   runImportVisibilityDiagnostics,
   runSweepMonitoringCycle,
@@ -2740,8 +2744,19 @@ export async function createMarketHubApp(options: {
         .toUpperCase() || countryConfig.defaultCurrency) as CurrencyCode;
 
       const rawShipping = String(req.query.shipping ?? 'all').trim();
-      const shippingFilter = ['all', 'free_shipping', 'paid_shipping', 'fast_delivery'].includes(rawShipping)
-        ? (rawShipping as 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery')
+      const shippingFilter = [
+        'all',
+        'free_shipping',
+        'paid_shipping',
+        'fast_delivery',
+        'unverified_shipping',
+      ].includes(rawShipping)
+        ? (rawShipping as
+            | 'all'
+            | 'free_shipping'
+            | 'paid_shipping'
+            | 'fast_delivery'
+            | 'unverified_shipping')
         : 'all';
 
       const rawAvailability = String(req.query.availability ?? 'all').trim();
@@ -2814,6 +2829,14 @@ export async function createMarketHubApp(options: {
         query: { country: rawCountry, currency, shippingFilter: 'fast_delivery' },
       }).length;
 
+      const unverifiedShippingCount = filterAndSortInternationalCatalog({
+        products: allProducts,
+        suppliers,
+        countryConfig,
+        currencies: fxState.currencies,
+        query: { country: rawCountry, currency, shippingFilter: 'unverified_shipping' },
+      }).length;
+
       const aliExpress = suppliers.find((s) => s.supplierType === 'aliexpress_iop');
       const demoSupplier = suppliers.find((s) => s.id === 'sup-demo-intl');
       const sweepConfig = importsStore.getSweepConfig();
@@ -2861,6 +2884,7 @@ export async function createMarketHubApp(options: {
         freeShippingCount,
         paidShippingCount,
         fastDeliveryCount,
+        unverifiedShippingCount,
         demoEnabled: Boolean(demoSupplier?.isEnabled && demoSupplier.status !== 'paused'),
         demoCount,
         genuineCount,
@@ -3080,9 +3104,15 @@ export async function createMarketHubApp(options: {
       }
       await ensureImportsHydrated();
       const importsStore = getInternationalImportsStore();
-      const desiredEnabled =
+      const bodyDesired =
         typeof req.body?.isEnabled === 'boolean'
           ? req.body.isEnabled
+          : typeof req.body?.enabled === 'boolean'
+            ? req.body.enabled
+            : undefined;
+      const desiredEnabled =
+        bodyDesired !== undefined
+          ? bodyDesired
           : !(importsStore.getSupplierById('sup-demo-intl')?.isEnabled ?? true);
       const updated = importsStore.setDemoCatalogEnabled(desiredEnabled);
       if (!updated) {
@@ -3090,14 +3120,17 @@ export async function createMarketHubApp(options: {
         return;
       }
       await persistSupplierStateToPostgres(updated);
+      const demoCount = updated.isEnabled
+        ? importsStore.getProducts().filter((p) => p.isDemo && p.supplierId === 'sup-demo-intl').length
+        : 0;
       await repo.appendAuditLog(
         req.auth!.email,
         'TOGGLE_DEMO_INTL_CATALOG',
         'international_supplier',
         updated.id,
-        `${updated.isEnabled ? 'Enabled' : 'Disabled'} DEMO sample international catalogue.`,
+        `${updated.isEnabled ? 'Enabled' : 'Disabled'} DEMO sample international catalogue (demoCount=${demoCount}).`,
       );
-      res.json({ supplier: updated, demoEnabled: updated.isEnabled });
+      res.json({ supplier: updated, demoEnabled: updated.isEnabled, demoCount });
     }),
   );
 
@@ -3123,6 +3156,7 @@ export async function createMarketHubApp(options: {
           String(req.params.id),
           rawCountry,
           req.auth!.email,
+          { verifyLiveApi: req.body?.verifyLiveApi !== false },
         );
         await repo.appendAuditLog(
           req.auth!.email,
@@ -3361,6 +3395,9 @@ export async function createMarketHubApp(options: {
         discoveryCategories: importsStore.getDiscoveryCategories(),
         discoveryRuns: discoveryRuns.slice(0, 50),
         credentialStatus: creds,
+        workerLockStatus: importsStore.getWorkerLock() ?? null,
+        publicationHistory: importsStore.getPublicationHistory().slice(0, 80),
+        supplierStatusHistory: importsStore.getSupplierStatusHistory().slice(0, 80),
       });
     }),
   );
@@ -3465,6 +3502,66 @@ export async function createMarketHubApp(options: {
         return;
       }
 
+      const productsPerCategory =
+        req.body?.productsPerCategory !== undefined ? Number(req.body.productsPerCategory) : undefined;
+      if (
+        productsPerCategory !== undefined &&
+        (!Number.isFinite(productsPerCategory) || productsPerCategory < 1 || productsPerCategory > 50)
+      ) {
+        res.status(400).json({ error: 'productsPerCategory must be between 1 and 50.' });
+        return;
+      }
+
+      const dailyApiRequestLimit =
+        req.body?.dailyApiRequestLimit !== undefined ? Number(req.body.dailyApiRequestLimit) : undefined;
+      if (
+        dailyApiRequestLimit !== undefined &&
+        (!Number.isFinite(dailyApiRequestLimit) || dailyApiRequestLimit < 10 || dailyApiRequestLimit > 100_000)
+      ) {
+        res.status(400).json({ error: 'dailyApiRequestLimit must be between 10 and 100000.' });
+        return;
+      }
+
+      const minQualityScore =
+        req.body?.minQualityScore !== undefined ? Number(req.body.minQualityScore) : undefined;
+      if (
+        minQualityScore !== undefined &&
+        (!Number.isFinite(minQualityScore) || minQualityScore < 0 || minQualityScore > 1)
+      ) {
+        res.status(400).json({ error: 'minQualityScore must be between 0 and 1.' });
+        return;
+      }
+
+      const maxImportedProducts =
+        req.body?.maxImportedProducts !== undefined ? Number(req.body.maxImportedProducts) : undefined;
+      if (
+        maxImportedProducts !== undefined &&
+        (!Number.isFinite(maxImportedProducts) || maxImportedProducts < 1 || maxImportedProducts > 50_000)
+      ) {
+        res.status(400).json({ error: 'maxImportedProducts must be between 1 and 50000.' });
+        return;
+      }
+
+      const maxRetryAttempts =
+        req.body?.maxRetryAttempts !== undefined ? Number(req.body.maxRetryAttempts) : undefined;
+      if (
+        maxRetryAttempts !== undefined &&
+        (!Number.isFinite(maxRetryAttempts) || maxRetryAttempts < 1 || maxRetryAttempts > 10)
+      ) {
+        res.status(400).json({ error: 'maxRetryAttempts must be between 1 and 10.' });
+        return;
+      }
+
+      const retryBackoffMinutes =
+        req.body?.retryBackoffMinutes !== undefined ? Number(req.body.retryBackoffMinutes) : undefined;
+      if (
+        retryBackoffMinutes !== undefined &&
+        (!Number.isFinite(retryBackoffMinutes) || retryBackoffMinutes < 1 || retryBackoffMinutes > 1440)
+      ) {
+        res.status(400).json({ error: 'retryBackoffMinutes must be between 1 and 1440.' });
+        return;
+      }
+
       const parseNullableNumber = (val: unknown): number | null | undefined => {
         if (val === undefined) return undefined;
         if (val === null || val === '') return null;
@@ -3497,6 +3594,16 @@ export async function createMarketHubApp(options: {
             req.body?.maxRequestsPerMinute !== undefined ? Number(req.body.maxRequestsPerMinute) : undefined,
           discoveryIntervalMinutes,
           productsPerRun,
+          productsPerCategory,
+          dailyApiRequestLimit,
+          minQualityScore,
+          maxImportedProducts,
+          enableDuplicateDetection:
+            typeof req.body?.enableDuplicateDetection === 'boolean'
+              ? req.body.enableDuplicateDetection
+              : undefined,
+          maxRetryAttempts,
+          retryBackoffMinutes,
           destinationCountry:
             req.body?.destinationCountry === 'RW' ? 'RW' : undefined,
           minSupplierPriceUsd: parseNullableNumber(req.body?.minSupplierPriceUsd),
@@ -3689,6 +3796,42 @@ export async function createMarketHubApp(options: {
         `Triggered autonomous discovery cycle: status=${result.status}, discovered=${result.discoveredCount}, freeRW=${result.freeRwandaCount}, published=${result.publishedCount}, exceptions=${result.exceptionCount}.`,
       );
       res.json(result);
+    }),
+  );
+
+  app.post(
+    '/api/admin/sweep/runs/:id/retry',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(10, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({ error: 'Global connector permission is required to retry discovery runs.' });
+        return;
+      }
+      await ensureImportsHydrated(true);
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      try {
+        const result = await retryFailedDiscoveryRun({
+          store: importsStore,
+          runId: String(req.params.id),
+          currencies: fxState.currencies,
+          actorEmail: req.auth!.email,
+        });
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'RETRY_DISCOVERY_RUN',
+          'product_sweep',
+          result.run?.id ?? String(req.params.id),
+          `Retried discovery run ${req.params.id}: status=${result.status}, discovered=${result.discoveredCount}, published=${result.publishedCount}.`,
+        );
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to retry discovery run.';
+        const status = /not found/i.test(msg) ? 404 : /currently active/i.test(msg) ? 409 : 400;
+        res.status(status).json({ error: msg });
+      }
     }),
   );
 
@@ -4129,7 +4272,138 @@ export async function createMarketHubApp(options: {
     }),
   );
 
-  const shouldServeClientAssets = options.serveClientAssets ?? process.env.NODE_ENV !== 'test';
+  app.post(
+    '/api/worker/cron/run',
+    rateLimit(12, 60_000),
+    asyncHandler(async (req, res) => {
+      const configuredCronSecret = process.env.WORKER_CRON_SECRET?.trim() ?? '';
+      const headerCronSecret = typeof req.headers['x-cron-secret'] === 'string'
+        ? req.headers['x-cron-secret'].trim()
+        : '';
+      const authHeader = typeof req.headers.authorization === 'string'
+        ? req.headers.authorization.trim()
+        : '';
+      const bearerToken = authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+
+      const matchesConstantTime = (expected: string, provided: string): boolean => {
+        if (!expected || !provided) return false;
+        const a = Buffer.from(expected, 'utf8');
+        const b = Buffer.from(provided, 'utf8');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      };
+
+      let authorizedVia: 'cron_secret' | 'super_admin' | null = null;
+      let actorLabel = 'cron-worker';
+
+      if (
+        configuredCronSecret &&
+        (matchesConstantTime(configuredCronSecret, headerCronSecret) ||
+          matchesConstantTime(configuredCronSecret, bearerToken))
+      ) {
+        authorizedVia = 'cron_secret';
+      } else if (bearerToken) {
+        const session = verifySessionToken(bearerToken);
+        if (session && session.role === 'super_admin') {
+          authorizedVia = 'super_admin';
+          actorLabel = session.email;
+        } else if (session) {
+          res.status(403).json({ error: 'Super Admin role or valid WORKER_CRON_SECRET is required.' });
+          return;
+        }
+      }
+
+      if (!authorizedVia) {
+        if (!configuredCronSecret && !bearerToken && !headerCronSecret) {
+          res.status(401).json({
+            error: 'Authentication required. Provide WORKER_CRON_SECRET header or Super Admin Bearer token.',
+          });
+          return;
+        }
+        res.status(401).json({ error: 'Invalid cron secret or unauthorized session token.' });
+        return;
+      }
+
+      await ensureImportsHydrated(true);
+      const importsStore = getInternationalImportsStore();
+      const fxState = await repo.getFxState();
+      const workerOwnerId = `http-cron-${os.hostname()}-${process.pid}-${Date.now()}`;
+
+      const lockRes = await acquirePersistentWorkerLock({
+        store: importsStore,
+        ownerId: workerOwnerId,
+        ttlMs: 300_000,
+      });
+      if (!lockRes.acquired) {
+        res.status(409).json({
+          ok: false,
+          skipped: true,
+          reason: 'locked',
+          lock: lockRes.lock,
+          message: `Autonomous worker lock currently held by "${lockRes.lock.workerId}" until ${lockRes.lock.expiresAt}.`,
+        });
+        return;
+      }
+
+      try {
+        const recovery = await recoverStaleRunsAndRetryFailedJobs({
+          store: importsStore,
+          currencies: fxState.currencies,
+          workerId: workerOwnerId,
+        });
+
+        const cfg = importsStore.getSweepConfig();
+        const forceDiscovery = req.body?.force === true;
+        const discovery =
+          cfg.engineStatus === 'RUNNING' || forceDiscovery
+            ? await runAutonomousDiscoveryCycle({
+                store: importsStore,
+                currencies: fxState.currencies,
+                workerId: workerOwnerId,
+                triggerSource: 'worker',
+                force: forceDiscovery,
+                onAdminNotification: async (alert) => {
+                  await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+                },
+              })
+            : null;
+
+        const monitoring = await runSweepMonitoringCycle({
+          store: importsStore,
+          currencies: fxState.currencies,
+          force: Boolean(req.body?.forceMonitor ?? true),
+          onAdminNotification: async (alert) => {
+            await repo.createAdminNotification(`Product Sweep Alert: ${alert.alertType}`, alert.message);
+          },
+        });
+
+        await repo.appendAuditLog(
+          actorLabel,
+          'RUN_WORKER_CRON',
+          'product_sweep',
+          'cron',
+          `HTTP cron worker pass (${authorizedVia}): staleRecovered=${recovery.staleRecovered}, discovery=${discovery?.status ?? 'skipped'}, monitorChecked=${monitoring.checkedCount}.`,
+        );
+
+        res.json({
+          ok: true,
+          authorizedVia,
+          recovery,
+          discovery,
+          monitoring,
+        });
+      } finally {
+        await releasePersistentWorkerLock({
+          store: importsStore,
+          ownerId: workerOwnerId,
+        }).catch(() => undefined);
+      }
+    }),
+  );
+
+  const isNodeTestRunner = process.env.NODE_ENV === 'test' || process.argv.includes('--test');
+  const shouldServeClientAssets = options.serveClientAssets ?? !isNodeTestRunner;
   if (shouldServeClientAssets) {
     // Mount Vite middlewares in development or serve production dist/
     if (process.env.NODE_ENV !== 'production') {

@@ -367,6 +367,9 @@ export interface ProductListing {
   supplierPrice?: number;
   supplierCurrency?: CurrencyCode;
   markupPercent?: number;
+  affiliateCommissionRate?: number | null;
+  fxRateUsed?: number | null;
+  fxConvertedAt?: string | null;
   estimatedDeliveryMinDays?: number | null;
   estimatedDeliveryMaxDays?: number | null;
   sellerRating?: number | null;
@@ -749,6 +752,12 @@ export interface InternationalImportProduct {
   markupAmount?: number;
   displayedPrice?: number;
   rwandaShippingStatus?: RwandaShippingStatus;
+  affiliateCommissionRate?: number | null;
+  affiliateCommissionAmount?: number | null;
+  fxRateUsed?: number | null;
+  fxConvertedAt?: string | null;
+  qualityScore?: number | null;
+  estimatedLandedCostUsd?: number | null;
   sellerName?: string | null;
   sellerRating?: number | null;
   sku?: string | null;
@@ -1541,6 +1550,7 @@ export type SweepSourcePlatform = 'aliexpress' | 'authorized_feed' | 'unsupporte
 export type SweepSourceType = 'product' | 'store' | 'category' | 'collection' | 'feed' | 'monitor';
 
 export type DiscoveryEngineStatus = 'RUNNING' | 'PAUSED' | 'NEEDS_CONFIGURATION';
+export type SweepEngineStatus = DiscoveryEngineStatus;
 
 export type DiscoveryRunTrigger = 'scheduler' | 'worker' | 'admin_manual' | 'api_retry';
 
@@ -1552,6 +1562,14 @@ export type DiscoveryRunStatus =
   | 'awaiting_credentials'
   | 'rate_limited'
   | 'paused';
+
+export type DiscoveryWorkflowStage =
+  | 'DISCOVERED'
+  | 'VALIDATING'
+  | 'VALIDATED'
+  | 'PUBLISHED'
+  | 'REVIEW_REQUIRED'
+  | 'REJECTED';
 
 export type SweepImportStatus =
   | 'pending_review'
@@ -1649,12 +1667,21 @@ export interface SweepConfig {
   maxRequestsPerMinute: number;
   engineStatus: DiscoveryEngineStatus;
   discoveryIntervalMinutes: number;
+  productsPerCategory?: number;
   productsPerRun: number;
+  dailyApiRequestLimit?: number;
+  dailyApiRequestsUsed?: number;
+  dailyQuotaResetAt?: string | null;
   destinationCountry: EastAfricaImportCountry;
   minSupplierPriceUsd: number | null;
   maxSupplierPriceUsd: number | null;
   minSellerRating: number | null;
   minReviewCount: number | null;
+  minQualityScore?: number | null;
+  maxImportedProducts?: number | null;
+  enableDuplicateDetection?: boolean;
+  maxRetryAttempts?: number;
+  retryBackoffMinutes?: number;
   maxDeliveryDays: number | null;
   lastDiscoveryAt: string | null;
   nextDiscoveryAt: string | null;
@@ -1744,6 +1771,14 @@ export interface SweepImportedProduct {
   estimatedDeliveryMaxDays: number | null;
   shippingEvidence?: RwandaShippingEvidence | null;
   importStatus: SweepImportStatus;
+  workflowStage?: DiscoveryWorkflowStage;
+  qualityScore?: number | null;
+  affiliateCommissionRate?: number | null;
+  affiliateCommissionAmount?: number | null;
+  fxRateUsed?: number | null;
+  fxConvertedAt?: string | null;
+  estimatedLandedCostUsd?: number | null;
+  retryCount?: number;
   isPublished: boolean;
   isDuplicate: boolean;
   duplicateOfId: string | null;
@@ -1897,7 +1932,7 @@ export interface ImportVisibilityDiagnosticReport {
 export interface InternationalCatalogEmptyDiagnostics {
   aliExpressConfigured: boolean;
   missingCredentials: string[];
-  engineStatus: SweepEngineStatus;
+  engineStatus: DiscoveryEngineStatus;
   lastDiscoveryAttemptAt: string | null;
   lastDiscoveryError: string | null;
   awaitingVerificationCount: number;
@@ -1917,6 +1952,37 @@ export interface ImportVisibilityRepairResult {
   report: ImportVisibilityDiagnosticReport;
 }
 
+export interface WorkerLockRecord {
+  lockName: string;
+  workerId: string;
+  acquiredAt: string;
+  expiresAt: string;
+  runId?: string | null;
+}
+
+export interface PublicationHistoryEntry {
+  id: string;
+  sweepItemId: string;
+  markethubProductId: string | null;
+  markethubListingId: string | null;
+  action: string;
+  reason: string | null;
+  actor: string;
+  createdAt: string;
+}
+
+export interface SupplierStatusHistoryEntry {
+  id: string;
+  supplierId: string;
+  sweepItemId: string;
+  previousStatus: string | null;
+  nextStatus: string;
+  previousShippingStatus: string | null;
+  nextShippingStatus: string | null;
+  note: string | null;
+  recordedAt: string;
+}
+
 export interface AutonomousDiscoveryOverview {
   config: SweepConfig;
   analytics: SweepAnalyticsSummary;
@@ -1927,6 +1993,9 @@ export interface AutonomousDiscoveryOverview {
   items: SweepImportedProduct[];
   alerts: SweepMonitorAlert[];
   history: SweepPriceHistoryEntry[];
+  publicationHistory?: PublicationHistoryEntry[];
+  supplierStatusHistory?: SupplierStatusHistoryEntry[];
+  workerLockStatus?: WorkerLockRecord | null;
   credentialStatus: InternationalSupplierCredentialStatus;
   categories: Category[];
   marketplaceProducts: Array<{ id: string; name: string; brand: string; categoryId: string }>;

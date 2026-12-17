@@ -130,7 +130,7 @@ export interface InternationalCatalogQuery {
   category?: string;
   supplier?: string;
   availability?: 'all' | 'in_stock' | 'low_stock';
-  shippingFilter?: 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery';
+  shippingFilter?: 'all' | 'free_shipping' | 'paid_shipping' | 'fast_delivery' | 'unverified_shipping';
   sort?: 'best_value' | 'lowest_total' | 'fast_delivery' | 'lowest_price';
 }
 
@@ -207,6 +207,8 @@ export function filterAndSortInternationalCatalog(input: {
       if (!shipping.shippingVerified || freeVerified || (shipping.shippingCost ?? 0) <= 0) continue;
     } else if (shippingFilter === 'fast_delivery') {
       if (!shipping.shippingVerified || !shipping.isFastDelivery) continue;
+    } else if (shippingFilter === 'unverified_shipping') {
+      if (shipping.shippingVerified) continue;
     }
 
     const landedCost = calculateInternationalLandedCost({

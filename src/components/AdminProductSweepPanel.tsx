@@ -34,7 +34,9 @@ import type {
   ImportVisibilityDiagnosticReport,
   ImportVisibilityRepairResult,
   InternationalCategory,
+  PublicationHistoryEntry,
   RwandaShippingStatus,
+  SupplierStatusHistoryEntry,
   SweepAnalyticsSummary,
   SweepConfig,
   SweepImportedProduct,
@@ -42,6 +44,7 @@ import type {
   SweepMonitorAlert,
   SweepPublishMode,
   SweepRoundingMode,
+  WorkerLockRecord,
 } from '../../shared/types.ts';
 import { formatDateShort, formatMoney, safeExternalHref } from '../utils/format.ts';
 import { useDialogFocus } from '../utils/useDialogFocus.ts';
@@ -77,6 +80,9 @@ interface SweepOverviewResponse {
   discoveryCategories?: DiscoveryCategoryConfig[];
   discoveryRuns?: DiscoveryRunRecord[];
   credentialStatus?: CredentialStatusSummary;
+  workerLockStatus?: WorkerLockRecord | null;
+  publicationHistory?: PublicationHistoryEntry[];
+  supplierStatusHistory?: SupplierStatusHistoryEntry[];
 }
 
 interface AdminProductSweepPanelProps {
@@ -151,6 +157,9 @@ export function AdminProductSweepPanel({
   const [checkingVisibility, setCheckingVisibility] = useState(false);
   const [repairingLinks, setRepairingLinks] = useState(false);
   const [togglingDemo, setTogglingDemo] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [connectionTestResult, setConnectionTestResult] = useState<{ passed: boolean; message: string } | null>(null);
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
   const [lastRepairResult, setLastRepairResult] = useState<ImportVisibilityRepairResult | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionItemId, setActionItemId] = useState<string | null>(null);
@@ -190,6 +199,13 @@ export function AdminProductSweepPanel({
   const [requireFreeRwanda, setRequireFreeRwanda] = useState(true);
   const [discoveryInterval, setDiscoveryInterval] = useState('180');
   const [productsPerRun, setProductsPerRun] = useState('25');
+  const [productsPerCategory, setProductsPerCategory] = useState('5');
+  const [dailyApiRequestLimit, setDailyApiRequestLimit] = useState('1000');
+  const [minQualityScore, setMinQualityScore] = useState('0.55');
+  const [maxImportedProducts, setMaxImportedProducts] = useState('2000');
+  const [enableDuplicateDetection, setEnableDuplicateDetection] = useState(true);
+  const [maxRetryAttempts, setMaxRetryAttempts] = useState('3');
+  const [retryBackoffMinutes, setRetryBackoffMinutes] = useState('15');
   const [minPriceUsd, setMinPriceUsd] = useState('');
   const [maxPriceUsd, setMaxPriceUsd] = useState('');
   const [minSellerRating, setMinSellerRating] = useState('');
@@ -252,6 +268,13 @@ export function AdminProductSweepPanel({
       setRequireFreeRwanda(cfg.autoPublishRequireFreeRwanda);
       setDiscoveryInterval(String(cfg.discoveryIntervalMinutes ?? 180));
       setProductsPerRun(String(cfg.productsPerRun ?? 25));
+      setProductsPerCategory(String(cfg.productsPerCategory ?? 5));
+      setDailyApiRequestLimit(String(cfg.dailyApiRequestLimit ?? 1000));
+      setMinQualityScore(String(cfg.minQualityScore ?? 0.55));
+      setMaxImportedProducts(String(cfg.maxImportedProducts ?? 2000));
+      setEnableDuplicateDetection(cfg.enableDuplicateDetection !== false);
+      setMaxRetryAttempts(String(cfg.maxRetryAttempts ?? 3));
+      setRetryBackoffMinutes(String(cfg.retryBackoffMinutes ?? 15));
       setMinPriceUsd(cfg.minSupplierPriceUsd != null ? String(cfg.minSupplierPriceUsd) : '');
       setMaxPriceUsd(cfg.maxSupplierPriceUsd != null ? String(cfg.maxSupplierPriceUsd) : '');
       setMinSellerRating(cfg.minSellerRating != null ? String(cfg.minSellerRating) : '');
@@ -349,6 +372,62 @@ export function AdminProductSweepPanel({
     }
   }
 
+  async function handleTestAliExpressConnection() {
+    setTestingConnection(true);
+    try {
+      const resp = await fetch('/api/admin/imports/suppliers/sup-aliexpress/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ destinationCountry: 'RW', verifyLiveApi: true }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'AliExpress connection test failed.');
+      const passed = Boolean(json.passed);
+      const message = String(json.message || 'Connection test completed.');
+      setConnectionTestResult({ passed, message });
+      if (passed) {
+        onFeedback(message);
+      } else {
+        onError(message);
+      }
+      await loadOverview();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AliExpress connection test failed.';
+      setConnectionTestResult({ passed: false, message: msg });
+      onError(msg);
+    } finally {
+      setTestingConnection(false);
+    }
+  }
+
+  async function handleRetryDiscoveryRun(runId: string) {
+    setRetryingRunId(runId);
+    try {
+      const resp = await fetch(`/api/admin/sweep/runs/${encodeURIComponent(runId)}/retry`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Unable to retry discovery run.');
+      onFeedback(
+        json.message ||
+          `Retry complete: status=${json.status}, discovered=${json.discoveredCount}, published=${json.publishedCount}.`,
+      );
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to retry discovery run.');
+    } finally {
+      setRetryingRunId(null);
+    }
+  }
+
   async function handleCheckVisibility() {
     setCheckingVisibility(true);
     try {
@@ -441,6 +520,13 @@ export function AdminProductSweepPanel({
           autoPublishRequireFreeRwanda: requireFreeRwanda,
           discoveryIntervalMinutes: Number(discoveryInterval),
           productsPerRun: Number(productsPerRun),
+          productsPerCategory: Number(productsPerCategory),
+          dailyApiRequestLimit: Number(dailyApiRequestLimit),
+          minQualityScore: Number(minQualityScore),
+          maxImportedProducts: Number(maxImportedProducts),
+          enableDuplicateDetection,
+          maxRetryAttempts: Number(maxRetryAttempts),
+          retryBackoffMinutes: Number(retryBackoffMinutes),
           destinationCountry: 'RW',
           minSupplierPriceUsd: minPriceUsd.trim() ? Number(minPriceUsd) : null,
           maxSupplierPriceUsd: maxPriceUsd.trim() ? Number(maxPriceUsd) : null,
@@ -743,6 +829,9 @@ export function AdminProductSweepPanel({
   const canonicalCategories = overview?.canonicalCategories ?? [];
   const marketplaceProducts = overview?.marketplaceProducts ?? [];
   const discoveryRuns = overview?.discoveryRuns ?? [];
+  const workerLockStatus = overview?.workerLockStatus ?? null;
+  const publicationHistory = overview?.publicationHistory ?? [];
+  const supplierStatusHistory = overview?.supplierStatusHistory ?? [];
 
   const exceptionItems = allItems.filter((i) => i.importStatus === 'exception_review');
   const rejectedShippingItems = allItems.filter((i) => i.importStatus === 'rejected_shipping');
@@ -787,6 +876,18 @@ export function AdminProductSweepPanel({
               </span>
               <span>
                 Mode: <strong>{config?.publishingMode ?? 'AUTO_PUBLISH'}</strong>
+              </span>
+              <span>
+                Daily API Usage:{' '}
+                <strong className="tabular-nums">
+                  {config?.dailyApiRequestsUsed ?? 0} / {config?.dailyApiRequestLimit ?? 1000}
+                </strong>
+              </span>
+              <span>
+                Worker Lock:{' '}
+                <strong className={workerLockStatus ? 'text-amber-800' : 'text-emerald-700'}>
+                  {workerLockStatus ? `Locked (${workerLockStatus.workerId})` : 'Idle / Available'}
+                </strong>
               </span>
               {config?.apiQuotaRemaining != null ? (
                 <span>
@@ -836,8 +937,29 @@ export function AdminProductSweepPanel({
               <Truck className="w-3.5 h-3.5" />
               {monitoring ? 'Checking RW...' : 'Verify Prices & RW Shipping'}
             </button>
+            <button
+              type="button"
+              disabled={testingConnection}
+              onClick={handleTestAliExpressConnection}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg disabled:opacity-50"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              {testingConnection ? 'Testing API...' : 'Test AliExpress Connection'}
+            </button>
           </div>
         </div>
+
+        {connectionTestResult ? (
+          <div
+            className={`border rounded-lg px-3.5 py-2.5 text-xs ${
+              connectionTestResult.passed
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <strong>AliExpress Connection Check:</strong> {connectionTestResult.message}
+          </div>
+        ) : null}
 
         {/* Missing Official AliExpress API Credentials Warning */}
         {creds && !creds.allCredentialsConfigured ? (
@@ -1244,6 +1366,11 @@ export function AdminProductSweepPanel({
                           <span className="px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded uppercase">
                             {item.importStatus.replace(/_/g, ' ')}
                           </span>
+                          {item.workflowStage ? (
+                            <span className="px-2 py-0.5 text-[10px] font-mono bg-sky-50 text-sky-800 border border-sky-200 rounded">
+                              {item.workflowStage}
+                            </span>
+                          ) : null}
                           <span className="text-[11px] text-slate-500">
                             {item.categoryName} · {item.sellerName || item.supplierPlatform}
                           </span>
@@ -1266,6 +1393,16 @@ export function AdminProductSweepPanel({
                               {formatMoney(item.displayedPrice, item.displayedCurrency, currencies)}
                             </strong>
                           </span>
+                          {item.qualityScore != null ? (
+                            <span className="text-slate-600">
+                              Quality: <strong>{(item.qualityScore * 100).toFixed(0)}%</strong>
+                            </span>
+                          ) : null}
+                          {item.affiliateCommissionRate != null ? (
+                            <span className="text-slate-600">
+                              Commission: <strong>{item.affiliateCommissionRate.toFixed(1)}%</strong>
+                            </span>
+                          ) : null}
                           {item.estimatedDeliveryMinDays != null ? (
                             <span className="text-slate-500">
                               ETA: {item.estimatedDeliveryMinDays}-{item.estimatedDeliveryMaxDays ?? item.estimatedDeliveryMinDays}d ({item.shippingMethod})
@@ -1907,6 +2044,91 @@ export function AdminProductSweepPanel({
                 className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
               />
             </div>
+            <div>
+              <label htmlFor="sweep-products-per-cat" className="block font-medium text-slate-700 mb-1">
+                Products Per Category
+              </label>
+              <input
+                id="sweep-products-per-cat"
+                type="number"
+                min="1"
+                max="50"
+                value={productsPerCategory}
+                onChange={(e) => setProductsPerCategory(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-daily-api-limit" className="block font-medium text-slate-700 mb-1">
+                Daily API Request Limit
+              </label>
+              <input
+                id="sweep-daily-api-limit"
+                type="number"
+                min="10"
+                max="100000"
+                value={dailyApiRequestLimit}
+                onChange={(e) => setDailyApiRequestLimit(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-min-quality" className="block font-medium text-slate-700 mb-1">
+                Min Quality Score (0–1)
+              </label>
+              <input
+                id="sweep-min-quality"
+                type="number"
+                min="0"
+                max="1"
+                step="0.05"
+                value={minQualityScore}
+                onChange={(e) => setMinQualityScore(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-max-imported" className="block font-medium text-slate-700 mb-1">
+                Max Imported Products Cap
+              </label>
+              <input
+                id="sweep-max-imported"
+                type="number"
+                min="1"
+                max="50000"
+                value={maxImportedProducts}
+                onChange={(e) => setMaxImportedProducts(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-max-retries" className="block font-medium text-slate-700 mb-1">
+                Max Retry Attempts
+              </label>
+              <input
+                id="sweep-max-retries"
+                type="number"
+                min="1"
+                max="10"
+                value={maxRetryAttempts}
+                onChange={(e) => setMaxRetryAttempts(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="sweep-retry-backoff" className="block font-medium text-slate-700 mb-1">
+                Retry Backoff (minutes)
+              </label>
+              <input
+                id="sweep-retry-backoff"
+                type="number"
+                min="1"
+                max="1440"
+                value={retryBackoffMinutes}
+                onChange={(e) => setRetryBackoffMinutes(e.target.value)}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
           </div>
 
           {/* Category Markup Overrides */}
@@ -1992,6 +2214,15 @@ export function AdminProductSweepPanel({
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
+                checked={enableDuplicateDetection}
+                onChange={(e) => setEnableDuplicateDetection(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-700"
+              />
+              Enable duplicate detection (canonical URL, supplier product ID &amp; GTIN)
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
                 checked={recalcExisting}
                 onChange={(e) => setRecalcExisting(e.target.checked)}
                 className="rounded border-slate-300 text-emerald-700"
@@ -2043,7 +2274,20 @@ export function AdminProductSweepPanel({
                         {run.status}
                       </span>
                     </div>
-                    <span className="text-slate-500">{formatDateShort(run.startedAt)}</span>
+                    <div className="flex items-center gap-2">
+                      {(run.status === 'failed' || run.status === 'partial' || run.status === 'rate_limited') ? (
+                        <button
+                          type="button"
+                          disabled={retryingRunId === run.id}
+                          onClick={() => handleRetryDiscoveryRun(run.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${retryingRunId === run.id ? 'animate-spin' : ''}`} />
+                          {retryingRunId === run.id ? 'Retrying...' : 'Retry Run'}
+                        </button>
+                      ) : null}
+                      <span className="text-slate-500">{formatDateShort(run.startedAt)}</span>
+                    </div>
                   </div>
                   <p className="text-slate-600 tabular-nums">
                     Categories: {run.categoriesCompleted}/{run.categoriesTotal} · Discovered: {run.discoveredCount} · Free RW: {run.freeRwandaCount} · Rejected Shipping: {run.rejectedShippingCount} · Published: {run.publishedCount} · Exceptions: {run.exceptionCount} · Duplicates: {run.duplicateCount}
@@ -2053,6 +2297,52 @@ export function AdminProductSweepPanel({
               ))}
             </div>
           )}
+
+          {publicationHistory.length > 0 ? (
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <h4 className="text-xs font-bold text-[#0f1111]">
+                Recent Publication &amp; Workflow Audit ({publicationHistory.length})
+              </h4>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-[11px]">
+                {publicationHistory.slice(0, 12).map((entry) => (
+                  <div key={entry.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <span className="font-semibold text-slate-900">{entry.action}</span>
+                      <span className="text-slate-500 ml-2">Item {entry.sweepItemId}</span>
+                      {entry.reason ? <p className="text-slate-600">{entry.reason}</p> : null}
+                    </div>
+                    <span className="text-slate-400">
+                      {entry.actor} · {formatDateShort(entry.createdAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {supplierStatusHistory.length > 0 ? (
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <h4 className="text-xs font-bold text-[#0f1111]">
+                Supplier Status &amp; Shipping Transitions ({supplierStatusHistory.length})
+              </h4>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-[11px]">
+                {supplierStatusHistory.slice(0, 12).map((entry) => (
+                  <div key={entry.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <span className="font-semibold text-slate-900">
+                        {entry.previousShippingStatus ?? '—'} → {entry.nextShippingStatus ?? '—'}
+                      </span>
+                      <span className="text-slate-500 ml-2">
+                        {entry.previousStatus ?? '—'} → {entry.nextStatus}
+                      </span>
+                      {entry.note ? <p className="text-slate-600">{entry.note}</p> : null}
+                    </div>
+                    <span className="text-slate-400">{formatDateShort(entry.recordedAt)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
