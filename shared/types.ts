@@ -235,7 +235,12 @@ export interface Product {
   canonicalSlug: string;
   name: string;
   brand: string;
+  manufacturer?: string;
   modelCode: string;
+  gtin?: string;
+  color?: string;
+  sizeLabel?: string;
+  packaging?: string;
   normalizedSpecsKey: string;
   categoryId: string;
   description: string;
@@ -263,6 +268,12 @@ export interface ProductListing {
   deliveryDestinations: string[];
   listingType: ListingType;
   rawTitle: string;
+  manufacturer?: string;
+  gtin?: string;
+  modelNumber?: string;
+  color?: string;
+  sizeLabel?: string;
+  packaging?: string;
   productUrl: string;
   imageUrl?: string;
   condition: ProductCondition;
@@ -689,4 +700,146 @@ export interface InternationalSyncLog {
   actorEmail: string;
   createdAt: string;
 }
+
+// ============================================================================
+// Regional Price Comparison, Price History & Market Intelligence Types
+// ============================================================================
+
+export type RegionalComparisonMarketKey = 'RW' | 'KE' | 'UG' | 'TZ' | 'INTL' | 'OTHER';
+
+export interface OfferComparabilityAssessment {
+  directlyComparable: boolean;
+  equivalenceTier: 'direct_match' | 'landed_cost_adjusted' | 'not_directly_equivalent';
+  differences: string[];
+  note: string;
+}
+
+export interface RegionalComparisonOffer {
+  id: string;
+  sourceKind: 'regional_listing' | 'international_import';
+  marketBucket: RegionalComparisonMarketKey;
+  sellerName: string;
+  sellerLocation: string;
+  sellerCountryCode: CountryCode;
+  sellerCountryName: string;
+  listingType: ListingType;
+  condition: ProductCondition;
+  availability: AvailabilityStatus;
+  stockQuantity: number | null;
+  originalPrice: number;
+  originalCurrency: CurrencyCode;
+  convertedPrice: number;
+  displayCurrency: CurrencyCode;
+  deliveryCostConverted: number | null;
+  deliveryCostKnown: boolean;
+  deliveryEtaLabel: string;
+  estimatedLandedCostConverted: number | null;
+  estimatedDutyConverted: number;
+  estimatedTaxConverted: number;
+  estimatedClearingConverted: number;
+  landedCostDisclaimer: string | null;
+  lastVerifiedAt: string;
+  firstSeenAt: string;
+  dataProvenance: DataProvenance;
+  isVerifiedSeller: boolean;
+  isDemo: boolean;
+  purchaseChannel: PurchaseChannel;
+  productUrl: string;
+  affiliateUrl?: string;
+  matchConfidence: number;
+  comparability: OfferComparabilityAssessment;
+}
+
+export interface RegionalComparisonBucketSummary {
+  bucket: RegionalComparisonMarketKey;
+  label: string;
+  offerCount: number;
+  verifiedOfferCount: number;
+  cheapestItemPriceConverted: number | null;
+  cheapestLandedPriceConverted: number | null;
+  averageItemPriceConverted: number | null;
+}
+
+export interface StockChangeEvent {
+  id: string;
+  listingId: string;
+  source: string;
+  countryCode: CountryCode;
+  fromStatus: AvailabilityStatus;
+  toStatus: AvailabilityStatus;
+  recordedAt: string;
+}
+
+export interface PriceHistorySummary {
+  currencyCode: CurrencyCode;
+  currentPrice: number | null;
+  previousPrice: number | null;
+  priceChangeAmount: number | null;
+  priceChangePercent: number | null;
+  lowestRecordedPrice: number | null;
+  highestRecordedPrice: number | null;
+  trendDirection: 'falling' | 'rising' | 'stable' | 'insufficient_data';
+  firstSeenAt: string | null;
+  lastCheckedAt: string | null;
+  snapshotCount: number;
+  stockChanges: StockChangeEvent[];
+}
+
+export interface RegionalProductComparison {
+  product: Product;
+  destinationCountry: CountryCode;
+  destinationCountryName: string;
+  displayCurrency: CurrencyCode;
+  buckets: RegionalComparisonBucketSummary[];
+  offers: RegionalComparisonOffer[];
+  cheapestVerifiedOfferId: string | null;
+  cheapestVerifiedPrice: number | null;
+  highestVerifiedOfferId: string | null;
+  highestVerifiedPrice: number | null;
+  averageMarketPrice: number | null;
+  directEquivalentCount: number;
+  nonEquivalentCount: number;
+  equivalencePolicyNote: string;
+  historySummary: PriceHistorySummary;
+}
+
+export interface MarketIntelligenceProductItem {
+  product: Product;
+  sellerCount: number;
+  verifiedSellerCount: number;
+  cheapestVerifiedSellerName: string | null;
+  cheapestVerifiedSellerCountry: CountryCode | null;
+  cheapestVerifiedPrice: number | null;
+  highestVerifiedSellerName: string | null;
+  highestVerifiedPrice: number | null;
+  averageMarketPrice: number | null;
+  priceSpreadPercent: number;
+  priceChangePercent: number | null;
+  trendDirection: 'falling' | 'rising' | 'stable' | 'insufficient_data';
+  firstSeenAt: string | null;
+  lastCheckedAt: string | null;
+  demandScore: number;
+  lowStockOfferCount: number;
+  totalStockUnits: number | null;
+  limitedStockReason: string | null;
+}
+
+export interface MarketIntelligenceOverview {
+  countryCode: CountryCode | 'ALL';
+  displayCurrency: CurrencyCode;
+  cheapestVerifiedHighlights: MarketIntelligenceProductItem[];
+  fallingPrices: MarketIntelligenceProductItem[];
+  risingPrices: MarketIntelligenceProductItem[];
+  risingDemand: MarketIntelligenceProductItem[];
+  limitedStock: MarketIntelligenceProductItem[];
+  allProducts: MarketIntelligenceProductItem[];
+  summary: {
+    trackedProducts: number;
+    verifiedSellerOffers: number;
+    fallingCount: number;
+    risingCount: number;
+    limitedStockCount: number;
+  };
+}
+
 

@@ -28,6 +28,7 @@ import { MarketplaceView, type CatalogItem } from './components/MarketplaceView.
 import { ProductDetailView } from './components/ProductDetailModal.tsx';
 import { TrendsView } from './components/TrendsView.tsx';
 import { InternationalImportsView } from './components/InternationalImportsView.tsx';
+import { RegionalComparisonView } from './components/RegionalComparisonView.tsx';
 
 type MainNav = 'explore' | 'imports' | 'compare' | 'trends' | 'stores' | 'workspace';
 type WorkspaceTab = 'customer' | 'vendor' | 'admin';
@@ -530,6 +531,17 @@ export default function App() {
             currencies={currencies}
             onCurrencyChange={setSelectedCurrency}
           />
+        ) : nav === 'compare' ? (
+          <RegionalComparisonView
+            catalog={catalog}
+            compareIds={compareIds}
+            countries={countries}
+            currencies={currencies}
+            selectedCountry={selectedCountry}
+            selectedCurrency={selectedCurrency}
+            onSelectProduct={openProduct}
+            onToggleCompare={toggleCompare}
+          />
         ) : nav === 'trends' ? (
           <TrendsView
             selectedCurrency={selectedCurrency}
@@ -662,7 +674,7 @@ export default function App() {
           </div>
         ) : (
           <MarketplaceView
-            mode={nav === 'compare' ? 'compare' : nav === 'stores' ? 'stores' : 'explore'}
+            mode={nav === 'stores' ? 'stores' : 'explore'}
             items={catalog}
             categories={categories}
             stores={stores}

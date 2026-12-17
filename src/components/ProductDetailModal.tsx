@@ -18,8 +18,10 @@ import type {
   DeliveryDestination,
   PriceAnalyticsSummary,
   PriceHistoryEntry,
+  PriceHistorySummary,
   Product,
   ProductListing,
+  RegionalProductComparison,
 } from '../../shared/types.ts';
 import {
   convertAmount,
@@ -59,6 +61,8 @@ interface ProductDetailPayload {
   listings: ProductListing[];
   analytics: PriceAnalyticsSummary;
   history: PriceHistoryEntry[];
+  historySummary?: PriceHistorySummary;
+  regionalComparison?: RegionalProductComparison;
   deliveryDestinations?: DeliveryDestination[];
   selectedCountry?: CountryRegion;
 }
@@ -210,7 +214,8 @@ export function ProductDetailView({
           Back to Explore Products
         </button>
         <div className="text-xs text-slate-500">
-          {category?.name ?? 'Catalog'} · {product.brand} · SKU {product.modelCode}
+          {category?.name ?? 'Catalog'} · {product.manufacturer || product.brand} · SKU {product.modelCode}
+          {product.gtin ? ` · GTIN ${product.gtin}` : ''}
         </div>
       </div>
 
@@ -344,11 +349,79 @@ export function ProductDetailView({
 
           <PriceHistoryChart
             history={history}
+            summary={data.historySummary}
             displayCurrency={selectedCurrency}
             currencies={currencies}
           />
         </div>
       </div>
+
+      {/* Cross-Border Regional Price Snapshot (RW, KE, UG, TZ, International Imports) */}
+      {data.regionalComparison ? (
+        <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Regional Comparison — Rwanda, Kenya, Uganda, Tanzania &amp; International Imports
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Delivered to {data.regionalComparison.destinationCountryName} ·{' '}
+                {data.regionalComparison.directEquivalentCount} direct local matches ·{' '}
+                {data.regionalComparison.nonEquivalentCount} cross-border or non-equivalent offers
+              </p>
+            </div>
+            {data.regionalComparison.cheapestVerifiedPrice !== null ? (
+              <div className="text-xs text-slate-600 tabular-nums">
+                Verified range:{' '}
+                <strong className="text-emerald-700">
+                  {formatMoney(data.regionalComparison.cheapestVerifiedPrice, selectedCurrency, currencies)}
+                </strong>
+                {data.regionalComparison.highestVerifiedPrice !== null &&
+                data.regionalComparison.highestVerifiedPrice >
+                  data.regionalComparison.cheapestVerifiedPrice ? (
+                  <>
+                    {' '}–{' '}
+                    <strong className="text-slate-900">
+                      {formatMoney(data.regionalComparison.highestVerifiedPrice, selectedCurrency, currencies)}
+                    </strong>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {data.regionalComparison.buckets
+              .filter((b) => ['RW', 'KE', 'UG', 'TZ', 'INTL'].includes(b.bucket))
+              .map((bucket) => (
+                <div
+                  key={bucket.bucket}
+                  className="border border-slate-200 rounded-lg p-3 bg-slate-50/50"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-900">{bucket.label}</span>
+                    <span className="text-slate-500 tabular-nums">{bucket.offerCount}</span>
+                  </div>
+                  <p className="text-sm font-bold text-slate-900 tabular-nums mt-1.5">
+                    {bucket.cheapestItemPriceConverted !== null
+                      ? formatMoney(bucket.cheapestItemPriceConverted, selectedCurrency, currencies)
+                      : 'No offers'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                    {bucket.cheapestLandedPriceConverted !== null
+                      ? `Landed: ${formatMoney(bucket.cheapestLandedPriceConverted, selectedCurrency, currencies)}`
+                      : 'Not listed'}
+                  </p>
+                </div>
+              ))}
+          </div>
+
+          <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+            <strong className="font-semibold">Non-Equivalence Disclosure:</strong>{' '}
+            {data.regionalComparison.equivalencePolicyNote}
+          </p>
+        </section>
+      ) : null}
 
       {/* Delivery Zones & Tax Context for Selected Country */}
       <section className="border border-slate-200 bg-white rounded-xl p-5 space-y-2">
@@ -463,6 +536,19 @@ export function ProductDetailView({
                           ? `Ships to: ${listing.deliveryDestinations.join(', ')}`
                           : `ETA ${landed.estimatedDaysLabel}`}
                       </div>
+                      {listing.condition !== 'new' ? (
+                        <div className="text-[11px] font-medium text-red-700 mt-0.5">
+                          Not directly equivalent (condition: {listing.condition})
+                        </div>
+                      ) : landed.isCrossBorder ? (
+                        <div className="text-[11px] font-medium text-amber-800 mt-0.5">
+                          Cross-border — compare via landed cost
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-emerald-700 mt-0.5">
+                          Direct local equivalent
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-xs">
                       <span

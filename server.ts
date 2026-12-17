@@ -26,7 +26,16 @@ import {
   verifyPassword,
   type AuthedRequest,
 } from './server/auth.ts';
-import { resolveAndValidateExternalUrl } from './server/domain.ts';
+import {
+  computeProductMatchScore,
+  normalizeProductTitle,
+  resolveAndValidateExternalUrl,
+} from './server/domain.ts';
+import {
+  buildMarketIntelligence,
+  buildPriceHistorySummary,
+  buildRegionalProductComparison,
+} from './server/comparison-engine.ts';
 import { evaluateProductMatch, generateMarketIntelligenceBrief } from './server/ai.ts';
 import {
   getDemoRwandaPartnerFeed,
@@ -345,7 +354,141 @@ async function startServer() {
         res.status(404).json({ error: 'Product not found.' });
         return;
       }
-      res.json(detail);
+
+      const bootstrap = await repo.getBootstrapData();
+      const allProductListings = bootstrap.listings.filter(
+        (l) => l.productId === detail.product.id && l.isApproved,
+      );
+      const allProductHistory = await repo.getPriceHistory(detail.product.id);
+      const destCode: CountryCode = country || 'RW';
+      const importsStore = getInternationalImportsStore();
+      const intlCountryCfg = isEastAfricaImportCountry(String(destCode))
+        ? importsStore.getCountryConfig(String(destCode) as 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD')
+        : undefined;
+
+      const regionalComparison = buildRegionalProductComparison({
+        product: detail.product,
+        listings: allProductListings,
+        history: allProductHistory,
+        destinationCountry: destCode,
+        displayCurrency: currency,
+        countries: bootstrap.countries,
+        currencies: bootstrap.currencies,
+        deliveryDestinations: bootstrap.deliveryDestinations,
+        internationalProducts: importsStore.getProducts(),
+        internationalSuppliers: importsStore.getSuppliers(),
+        internationalCountryConfig: intlCountryCfg,
+      });
+
+      const historySummary = buildPriceHistorySummary(
+        detail.history,
+        detail.listings,
+        currency,
+        bootstrap.currencies,
+      );
+
+      res.json({
+        ...detail,
+        regionalComparison,
+        historySummary,
+      });
+    }),
+  );
+
+  // Regional Comparison API (RW, KE, UG, TZ, International Imports + Comparability Guard)
+  app.get(
+    '/api/products/:id/comparison',
+    asyncHandler(async (req, res) => {
+      const currency = (String(req.query.currency ?? 'RWF').toUpperCase() as CurrencyCode) || 'RWF';
+      const destination = (String(req.query.destination ?? req.query.country ?? 'RW')
+        .trim()
+        .toUpperCase() || 'RW') as CountryCode;
+
+      const bootstrap = await repo.getBootstrapData();
+      const idOrSlug = String(req.params.id);
+      const product = bootstrap.products.find(
+        (p) => p.id === idOrSlug || p.canonicalSlug === idOrSlug,
+      );
+      if (!product) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      const allProductListings = bootstrap.listings.filter(
+        (l) => l.productId === product.id && l.isApproved,
+      );
+      const allProductHistory = await repo.getPriceHistory(product.id);
+      const importsStore = getInternationalImportsStore();
+      const intlCountryCfg = isEastAfricaImportCountry(String(destination))
+        ? importsStore.getCountryConfig(String(destination) as 'RW' | 'KE' | 'UG' | 'TZ' | 'BI' | 'CD')
+        : undefined;
+
+      const comparison = buildRegionalProductComparison({
+        product,
+        listings: allProductListings,
+        history: allProductHistory,
+        destinationCountry: destination,
+        displayCurrency: currency,
+        countries: bootstrap.countries,
+        currencies: bootstrap.currencies,
+        deliveryDestinations: bootstrap.deliveryDestinations,
+        internationalProducts: importsStore.getProducts(),
+        internationalSuppliers: importsStore.getSuppliers(),
+        internationalCountryConfig: intlCountryCfg,
+      });
+
+      res.json({
+        comparison,
+        history: allProductHistory,
+      });
+    }),
+  );
+
+  // Market Intelligence Overview (cheapest/highest verified sellers, trends, rising demand, limited stock)
+  app.get(
+    '/api/intelligence/overview',
+    asyncHandler(async (req, res) => {
+      const currency = (String(req.query.currency ?? 'RWF').toUpperCase() as CurrencyCode) || 'RWF';
+      const country = String(req.query.country ?? '').trim().toUpperCase() as CountryCode | '';
+      const [bootstrap, allHistory] = await Promise.all([
+        repo.getBootstrapData(),
+        repo.getPriceHistory(),
+      ]);
+
+      const overview = buildMarketIntelligence({
+        products: bootstrap.products,
+        listings: bootstrap.listings,
+        priceHistory: allHistory,
+        countryCode: country,
+        displayCurrency: currency,
+        currencies: bootstrap.currencies,
+      });
+
+      res.json(overview);
+    }),
+  );
+
+  // Deterministic Product Matching & Variant Compatibility Evaluator
+  app.post(
+    '/api/matching/evaluate',
+    rateLimit(60, 60_000),
+    asyncHandler(async (req, res) => {
+      const titleA = String(req.body?.titleA ?? '').trim().slice(0, 260);
+      const titleB = String(req.body?.titleB ?? '').trim().slice(0, 260);
+      if (titleA.length < 2 || titleB.length < 2) {
+        res.status(400).json({ error: 'Provide both titleA and titleB (at least 2 characters each).' });
+        return;
+      }
+
+      const metaA = req.body?.metaA && typeof req.body.metaA === 'object' ? req.body.metaA : undefined;
+      const metaB = req.body?.metaB && typeof req.body.metaB === 'object' ? req.body.metaB : undefined;
+
+      const evaluation = computeProductMatchScore(titleA, titleB, { metaA, metaB });
+      res.json({
+        evaluation,
+        extractedA: normalizeProductTitle(titleA),
+        extractedB: normalizeProductTitle(titleB),
+      });
     }),
   );
 

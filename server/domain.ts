@@ -41,13 +41,23 @@ export function convertCurrency(
 export interface ExtractedSpecs {
   normalizedTitle: string;
   brand: string;
+  manufacturer: string;
+  gtin: string | null;
+  modelNumber: string | null;
   storageGb: number | null;
   ramGb: number | null;
   screenInches: number | null;
+  sizeLabel: string | null;
   weightGrams: number | null;
   volumeMl: number | null;
+  color: string | null;
+  packaging: string | null;
+  packCount: number | null;
+  connectivityVariant: string | null;
+  conditionHint: 'new' | 'refurbished' | 'used' | null;
   modelVariants: string[];
   modelCodes: string[];
+  variantFingerprint: string;
   tokens: string[];
 }
 
@@ -67,6 +77,20 @@ const KNOWN_BRANDS = [
   'tecno',
   'infinix',
   'hisense',
+  'anker',
+  'ugreen',
+  'garmin',
+  'huawei',
+  'nokia',
+  'google',
+  'asus',
+  'acer',
+  'canon',
+  'nikon',
+  'jbl',
+  'bose',
+  'philips',
+  'inyange',
 ];
 
 const BRAND_ALIASES: Record<string, string> = {
@@ -83,9 +107,124 @@ const BRAND_ALIASES: Record<string, string> = {
   ideapad: 'lenovo',
   bravia: 'sony',
   kivu: 'kivu',
+  pixel: 'google',
+  elitebook: 'hp',
+  pavilion: 'hp',
+  inspiron: 'dell',
+  latitude: 'dell',
+  xps: 'dell',
 };
 
-const VARIANT_MARKERS = ['ultra', 'pro', 'max', 'plus', 'mini', 'lite', 'fe', 'air'];
+const BRAND_TO_MANUFACTURER: Record<string, string> = {
+  samsung: 'samsung electronics',
+  apple: 'apple inc',
+  sony: 'sony corporation',
+  lg: 'lg electronics',
+  lenovo: 'lenovo group',
+  hp: 'hp inc',
+  dell: 'dell technologies',
+  ecoflow: 'ecoflow technology',
+  starlink: 'spacex starlink',
+  logitech: 'logitech international',
+  xiaomi: 'xiaomi corporation',
+  tecno: 'transsion holdings',
+  infinix: 'transsion holdings',
+  hisense: 'hisense group',
+  google: 'google llc',
+  huawei: 'huawei technologies',
+  kivu: 'kivu roasters',
+  anker: 'anker innovations',
+  ugreen: 'ugreen group',
+  jbl: 'harman international',
+};
+
+const VARIANT_MARKERS = [
+  'ultra',
+  'pro',
+  'max',
+  'plus',
+  'mini',
+  'lite',
+  'fe',
+  'air',
+  'se',
+  'fold',
+  'flip',
+  'slim',
+];
+
+const COLOR_ALIASES: Record<string, string> = {
+  'titanium black': 'black',
+  'phantom black': 'black',
+  'space black': 'black',
+  'obsidian black': 'black',
+  'midnight black': 'black',
+  'matte black': 'black',
+  midnight: 'black',
+  obsidian: 'black',
+  onyx: 'black',
+  black: 'black',
+  noir: 'black',
+  'titanium gray': 'gray',
+  'titanium grey': 'gray',
+  'space gray': 'gray',
+  'space grey': 'gray',
+  graphite: 'gray',
+  charcoal: 'gray',
+  slate: 'gray',
+  gray: 'gray',
+  grey: 'gray',
+  'titanium silver': 'silver',
+  starlight: 'silver',
+  platinum: 'silver',
+  silver: 'silver',
+  'titanium violet': 'violet',
+  violet: 'violet',
+  purple: 'violet',
+  lavender: 'violet',
+  'titanium yellow': 'yellow',
+  yellow: 'yellow',
+  amber: 'yellow',
+  'titanium blue': 'blue',
+  navy: 'blue',
+  cobalt: 'blue',
+  sapphire: 'blue',
+  blue: 'blue',
+  bleu: 'blue',
+  'titanium green': 'green',
+  emerald: 'green',
+  olive: 'green',
+  mint: 'green',
+  green: 'green',
+  gold: 'gold',
+  champagne: 'gold',
+  bronze: 'gold',
+  white: 'white',
+  ivory: 'white',
+  pearl: 'white',
+  blanc: 'white',
+  red: 'red',
+  crimson: 'red',
+  pink: 'pink',
+  rose: 'pink',
+  orange: 'orange',
+  titanium: 'titanium',
+};
+
+const PACKAGING_CONTAINER_TERMS = [
+  'tin',
+  'pouch',
+  'sachet',
+  'bottle',
+  'jar',
+  'carton',
+  'canister',
+  'drum',
+  'bag',
+  'bundle',
+  'kit',
+];
+
 const STOP_WORDS = new Set([
   'smartphone',
   'phone',
@@ -97,6 +236,17 @@ const STOP_WORDS = new Set([
   'official',
   'rwanda',
   'kigali',
+  'kenya',
+  'nairobi',
+  'uganda',
+  'kampala',
+  'tanzania',
+  'dar',
+  'burundi',
+  'bujumbura',
+  'drc',
+  'goma',
+  'kinshasa',
   'with',
   'and',
   'for',
@@ -104,7 +254,30 @@ const STOP_WORDS = new Set([
   'edition',
   'authorized',
   'feed',
+  'warranty',
+  'direct',
+  'import',
 ]);
+
+/**
+ * Validates GTIN-8, UPC-12, EAN-13, and GTIN-14 barcodes using the official GS1 Mod-10 check digit.
+ */
+export function validateGtin(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const digits = String(raw).replace(/[^0-9]/g, '');
+  if (![8, 12, 13, 14].includes(digits.length)) return null;
+  if (/^0+$/.test(digits)) return null;
+
+  const body = digits.slice(0, -1);
+  const expectedCheck = Number(digits[digits.length - 1]);
+  let sum = 0;
+  for (let i = 0; i < body.length; i++) {
+    const num = Number(body[body.length - 1 - i]);
+    sum += i % 2 === 0 ? num * 3 : num;
+  }
+  const computedCheck = (10 - (sum % 10)) % 10;
+  return computedCheck === expectedCheck ? digits : null;
+}
 
 export function normalizeBrandName(rawBrand: string, rawTitle = ''): string {
   const combined = `${rawBrand} ${rawTitle}`.toLowerCase();
@@ -118,11 +291,150 @@ export function normalizeBrandName(rawBrand: string, rawTitle = ''): string {
   return direct ?? rawBrand.trim().toLowerCase();
 }
 
+export function normalizeManufacturerName(
+  rawManufacturer = '',
+  rawBrand = '',
+  rawTitle = '',
+): string {
+  const explicit = rawManufacturer.trim().toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (explicit) {
+    for (const [brand, mfr] of Object.entries(BRAND_TO_MANUFACTURER)) {
+      if (explicit === brand || explicit.includes(mfr) || explicit.includes(brand)) {
+        return mfr;
+      }
+    }
+    return explicit;
+  }
+  const brand = normalizeBrandName(rawBrand, rawTitle);
+  return BRAND_TO_MANUFACTURER[brand] ?? brand;
+}
+
+function normalizeColorValue(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const lower = raw.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!lower) return null;
+  // Sort multi-word aliases before single words
+  const keys = Object.keys(COLOR_ALIASES).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (new RegExp(`\\b${key}\\b`, 'i').test(lower)) {
+      return COLOR_ALIASES[key];
+    }
+  }
+  return null;
+}
+
+function extractPackagingInfo(rawText: string): { packaging: string | null; packCount: number | null } {
+  const lower = rawText.toLowerCase();
+  let packCount: number | null = null;
+
+  const packPatterns: RegExp[] = [
+    /\b(?:pack\s*of|set\s*of|box\s*of|case\s*of|carton\s*of)\s*(\d{1,3})\b/i,
+    /\b(\d{1,3})\s*[-]?\s*(?:pack|pk|pcs|pieces|units|count|ct)\b/i,
+    /\b(\d{1,3})\s*x\s*\d+(?:\.\d+)?\s*(?:g|kg|ml|l|oz)\b/i,
+  ];
+  for (const rx of packPatterns) {
+    const m = lower.match(rx);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 1 && n <= 500) {
+        packCount = n;
+        break;
+      }
+    }
+  }
+  if (packCount === null) {
+    if (/\btwin\s*pack\b|\bdouble\s*pack\b|\bduo\s*pack\b/i.test(lower)) packCount = 2;
+    else if (/\btriple\s*pack\b/i.test(lower)) packCount = 3;
+    else if (/\bsingle\s*(?:pack|unit)\b/i.test(lower)) packCount = 1;
+  }
+
+  let packaging: string | null = null;
+  for (const term of PACKAGING_CONTAINER_TERMS) {
+    if (new RegExp(`\\b${term}\\b`, 'i').test(lower)) {
+      packaging = term;
+      break;
+    }
+  }
+  return { packaging, packCount };
+}
+
+function extractSizeLabel(rawText: string): string | null {
+  const lower = rawText.toLowerCase();
+  // Watch/hardware millimeter size (e.g., 42mm, 46mm)
+  const mmMatch = lower.match(/\b(\d{2,3})\s*mm\b/);
+  if (mmMatch) return `${mmMatch[1]}mm`;
+
+  // Dimensions (e.g., 20x30cm, 100x200mm)
+  const dimMatch = lower.match(/\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|in)\b/);
+  if (dimMatch) return `${dimMatch[1]}x${dimMatch[2]}${dimMatch[3]}`;
+
+  // Shoe size (EU/US/UK)
+  const shoeMatch = lower.match(/\b(eu|us|uk)\s*(\d{1,2}(?:\.5)?)\b/);
+  if (shoeMatch) return `${shoeMatch[1].toUpperCase()}-${shoeMatch[2]}`;
+
+  // Explicit apparel size ("size XL", "size M", "(L)")
+  const apparelExplicit = lower.match(/\bsize\s*[:\-]?\s*(xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl)\b/);
+  if (apparelExplicit) return apparelExplicit[1].toUpperCase();
+
+  return null;
+}
+
+function extractModelNumber(rawText: string): string | null {
+  // Match canonical manufacturer SKU/model numbers (e.g. SM-S928B, WH-1000XM5, EFD330-1024, 910-006556, MR7J3, A3108)
+  const hyphenated = rawText.match(/\b([A-Z]{1,4}-[A-Z0-9]{3,10}(?:-[A-Z0-9]{1,6})?|[0-9]{3}-[0-9]{5,7})\b/i);
+  if (hyphenated) {
+    const candidate = hyphenated[1].toUpperCase();
+    if (!/^\d+(?:GB|TB|MB|WH|ML|KG|MM|CM|IN)$/i.test(candidate)) {
+      return candidate;
+    }
+  }
+  const explicit = rawText.match(/\b(?:model|sku|part\s*no\.?|mpn)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9\-/]{3,18})\b/i);
+  if (explicit) {
+    return explicit[1].toUpperCase();
+  }
+  return null;
+}
+
+function extractGtinFromText(rawText: string): string | null {
+  const labeled = rawText.match(/\b(?:gtin|ean|upc|barcode)\s*[:#\-]?\s*([0-9\-\s]{8,18})\b/i);
+  if (labeled) {
+    const valid = validateGtin(labeled[1]);
+    if (valid) return valid;
+  }
+  const standalone = rawText.match(/\b(\d{12,14})\b/g);
+  if (standalone) {
+    for (const token of standalone) {
+      const valid = validateGtin(token);
+      if (valid) return valid;
+    }
+  }
+  return null;
+}
+
 export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
-  const cleaned = rawTitle
-    .toLowerCase()
+  const gtin = extractGtinFromText(rawTitle);
+  const modelNumber = extractModelNumber(rawTitle);
+  const color = normalizeColorValue(rawTitle);
+  const { packaging, packCount } = extractPackagingInfo(rawTitle);
+  const sizeLabel = extractSizeLabel(rawTitle);
+
+  const lowerRaw = rawTitle.toLowerCase();
+  let conditionHint: 'new' | 'refurbished' | 'used' | null = null;
+  if (/\b(refurbished|renewed|reconditioned|certified\s+pre[- ]?owned)\b/i.test(lowerRaw)) {
+    conditionHint = 'refurbished';
+  } else if (/\b(used|second[- ]?hand|pre[- ]?owned|open[- ]?box)\b/i.test(lowerRaw)) {
+    conditionHint = 'used';
+  }
+
+  let connectivityVariant: string | null = null;
+  if (/\b5g\b/i.test(lowerRaw)) connectivityVariant = '5g';
+  else if (/\b4g\b|\blte\b/i.test(lowerRaw)) connectivityVariant = '4g';
+  else if (/\bwi[- ]?fi\s*\+\s*cellular\b|\bcellular\b/i.test(lowerRaw)) connectivityVariant = 'cellular';
+  else if (/\bwi[- ]?fi\s*only\b/i.test(lowerRaw)) connectivityVariant = 'wifi-only';
+
+  const cleaned = lowerRaw
     .replace(/hewlett[\s-]+packard/gi, 'hp')
-    .replace(/(\d+(?:\.\d+)?)\s*(gb|tb|mb|mah|wh|w|kg|g|ml|l|inch|"|in)\b/gi, '$1$2')
+    .replace(/(\d+(?:\.\d+)?)\s*(gb|tb|mb|mah|wh|w|kg|g|oz|lb|ml|cl|l|inch|"|in)\b/gi, '$1$2')
     .replace(/(\d+(?:\.\d+)?)"/g, '$1inch')
     .replace(/[^a-z0-9\s.]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -132,7 +444,7 @@ export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
   const tbMatch = cleaned.match(/\b(\d+(?:\.\d+)?)tb\b/);
   const gbMatches = [...cleaned.matchAll(/\b(\d+)gb\b/g)].map((m) => Number(m[1]));
 
-  const explicitRamMatch = cleaned.match(/\b(\d+)gb\s*(?:ram|memory|ddr\d*|lpddr\d*)\b/);
+  const explicitRamMatch = cleaned.match(/\b(\d+)gb\s*(?:ram|memory|ddr\d*|lpddr\d*|unified)\b/);
   const explicitRam = explicitRamMatch ? Number(explicitRamMatch[1]) : null;
 
   if (tbMatch) {
@@ -164,14 +476,28 @@ export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
 
   let weightGrams: number | null = null;
   const kgMatch = cleaned.match(/\b(\d+(?:\.\d+)?)kg\b/);
-  const gMatch = cleaned.match(/\b(\d+(?:\.\d+)?)g\b/);
+  const gramMatches = [...cleaned.matchAll(/\b(\d+(?:\.\d+)?)(g|gm|grams?)\b/g)].filter((m) => {
+    const val = Number(m[1]);
+    const unit = m[2];
+    // Never treat cellular network generations (2G, 3G, 4G, 5G) as gram weights
+    if (unit === 'g' && Number.isInteger(val) && val >= 2 && val <= 5) {
+      return false;
+    }
+    return true;
+  });
+  const lbMatch = cleaned.match(/\b(\d+(?:\.\d+)?)lb\b/);
+  const ozMatch = cleaned.match(/\b(\d+(?:\.\d+)?)oz\b/);
   if (kgMatch) weightGrams = Math.round(Number(kgMatch[1]) * 1000);
-  else if (gMatch) weightGrams = Math.round(Number(gMatch[1]));
+  else if (gramMatches.length > 0) weightGrams = Math.round(Number(gramMatches[0][1]));
+  else if (lbMatch) weightGrams = Math.round(Number(lbMatch[1]) * 453.592);
+  else if (ozMatch) weightGrams = Math.round(Number(ozMatch[1]) * 28.3495);
 
   let volumeMl: number | null = null;
   const lMatch = cleaned.match(/\b(\d+(?:\.\d+)?)l\b/);
+  const clMatch = cleaned.match(/\b(\d+(?:\.\d+)?)cl\b/);
   const mlMatch = cleaned.match(/\b(\d+)ml\b/);
   if (lMatch) volumeMl = Math.round(Number(lMatch[1]) * 1000);
+  else if (clMatch) volumeMl = Math.round(Number(clMatch[1]) * 10);
   else if (mlMatch) volumeMl = Number(mlMatch[1]);
 
   const tokens = cleaned
@@ -179,21 +505,52 @@ export function normalizeProductTitle(rawTitle: string): ExtractedSpecs {
     .filter((t) => t.length > 1 && !STOP_WORDS.has(t));
 
   const brand = normalizeBrandName('', rawTitle);
+  const manufacturer = normalizeManufacturerName('', brand, rawTitle);
   const modelVariants = VARIANT_MARKERS.filter((m) => tokens.includes(m));
   const modelCodes = tokens.filter(
-    (t) => /[a-z]/.test(t) && /\d/.test(t) && !/^\d+(?:\.\d+)?(gb|tb|w|wh|g|kg|ml|l|inch|in)$/.test(t),
+    (t) =>
+      /[a-z]/.test(t) &&
+      /\d/.test(t) &&
+      !/^\d+(?:\.\d+)?(gb|tb|w|wh|g|kg|oz|lb|ml|cl|l|inch|in|mm|cm|hz|mp|mah)$/.test(t) &&
+      !/^[45]g$/.test(t),
   );
+
+  const fingerprintParts = [
+    brand || 'generic',
+    modelNumber ? modelNumber.toLowerCase() : modelCodes[0] || '',
+    modelVariants.sort().join('-'),
+    storageGb ? `${storageGb}gb` : '',
+    ramGb ? `${ramGb}gbram` : '',
+    screenInches ? `${screenInches}in` : '',
+    sizeLabel ? sizeLabel.toLowerCase() : '',
+    weightGrams ? `${weightGrams}g` : '',
+    volumeMl ? `${volumeMl}ml` : '',
+    packCount && packCount > 1 ? `x${packCount}` : '',
+    packaging || '',
+    color || '',
+    connectivityVariant || '',
+  ].filter(Boolean);
 
   return {
     normalizedTitle: cleaned,
     brand,
+    manufacturer,
+    gtin,
+    modelNumber,
     storageGb,
     ramGb,
     screenInches,
+    sizeLabel,
     weightGrams,
     volumeMl,
+    color,
+    packaging,
+    packCount,
+    connectivityVariant,
+    conditionHint,
     modelVariants,
     modelCodes,
+    variantFingerprint: fingerprintParts.join('|'),
     tokens,
   };
 }
@@ -224,6 +581,19 @@ export function computeImageSimilarity(imageUrlA?: string, imageUrlB?: string): 
   return Number((overlap / union).toFixed(2));
 }
 
+export interface ProductMatchMetadata {
+  manufacturer?: string;
+  brand?: string;
+  modelNumber?: string;
+  gtin?: string;
+  color?: string;
+  sizeLabel?: string;
+  packaging?: string;
+  packCount?: number;
+  condition?: 'new' | 'refurbished' | 'used';
+  specs?: Record<string, string>;
+}
+
 export interface MatchEvaluation {
   compatible: boolean;
   confidence: number;
@@ -231,127 +601,289 @@ export interface MatchEvaluation {
   needsHumanReview: boolean;
   imageSimilarity: number | null;
   mismatchReason: string | null;
+  matchedAttributes?: string[];
+  differingAttributes?: string[];
+  gtinMatched?: boolean;
+}
+
+function mergeTitleWithMeta(title: string, meta?: ProductMatchMetadata): ExtractedSpecs {
+  const specsSuffix = meta?.specs
+    ? Object.entries(meta.specs)
+        .map(([k, v]) => `${k} ${v}`)
+        .join(' ')
+    : '';
+  const combinedTitle = [title, specsSuffix].filter(Boolean).join(' ');
+  const parsed = normalizeProductTitle(combinedTitle);
+
+  const brand = meta?.brand ? normalizeBrandName(meta.brand, combinedTitle) : parsed.brand;
+  const manufacturer = meta?.manufacturer
+    ? normalizeManufacturerName(meta.manufacturer, brand, combinedTitle)
+    : parsed.manufacturer || normalizeManufacturerName('', brand, combinedTitle);
+  const gtin = validateGtin(meta?.gtin) ?? parsed.gtin;
+  const modelNumber = meta?.modelNumber?.trim().toUpperCase() || parsed.modelNumber;
+  const color = normalizeColorValue(meta?.color) ?? parsed.color;
+  const sizeLabel = meta?.sizeLabel?.trim().toUpperCase() || parsed.sizeLabel;
+  const pkgFromMeta = meta?.packaging ? extractPackagingInfo(meta.packaging) : { packaging: null, packCount: null };
+  const packaging = pkgFromMeta.packaging ?? (meta?.packaging ? meta.packaging.trim().toLowerCase() : parsed.packaging);
+  const packCount = meta?.packCount ?? pkgFromMeta.packCount ?? parsed.packCount;
+  const conditionHint = meta?.condition ?? parsed.conditionHint;
+
+  return {
+    ...parsed,
+    brand,
+    manufacturer,
+    gtin,
+    modelNumber,
+    color,
+    sizeLabel,
+    packaging,
+    packCount,
+    conditionHint,
+  };
+}
+
+function normalizeModelSku(code: string): string {
+  // Remove regional SIM suffixes like /DS, /SS and punctuation when comparing canonical SKUs
+  return code
+    .toUpperCase()
+    .replace(/\/(DS|SS|DUAL|GLOBAL)$/i, '')
+    .replace(/[^A-Z0-9]/g, '');
 }
 
 export function computeProductMatchScore(
   titleA: string,
   titleB: string,
-  options: { imageUrlA?: string; imageUrlB?: string } = {},
+  options: {
+    imageUrlA?: string;
+    imageUrlB?: string;
+    metaA?: ProductMatchMetadata;
+    metaB?: ProductMatchMetadata;
+  } = {},
 ): MatchEvaluation {
-  const specA = normalizeProductTitle(titleA);
-  const specB = normalizeProductTitle(titleB);
+  const specA = mergeTitleWithMeta(titleA, options.metaA);
+  const specB = mergeTitleWithMeta(titleB, options.metaB);
   const imageSimilarity = computeImageSimilarity(options.imageUrlA, options.imageUrlB);
 
-  // Strict specification compatibility checks — never combine materially different specs
+  const reject = (confidence: number, mismatchReason: string, diffAttr: string): MatchEvaluation => ({
+    compatible: false,
+    confidence,
+    shouldGroup: false,
+    needsHumanReview: false,
+    imageSimilarity,
+    mismatchReason,
+    matchedAttributes: [],
+    differingAttributes: [diffAttr],
+    gtinMatched: false,
+  });
+
+  // 1. GTIN / EAN / UPC conflict check (authoritative product identifier)
+  let gtinMatched = false;
+  if (specA.gtin && specB.gtin) {
+    if (specA.gtin !== specB.gtin) {
+      return reject(0.05, `GTIN/EAN/UPC mismatch (${specA.gtin} vs ${specB.gtin})`, 'gtin');
+    }
+    gtinMatched = true;
+  }
+
+  // 2. Manufacturer & Brand compatibility
   if (specA.brand && specB.brand && specA.brand !== specB.brand) {
-    return {
-      compatible: false,
-      confidence: 0,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Brand mismatch (${specA.brand} vs ${specB.brand})`,
-    };
+    return reject(0, `Brand mismatch (${specA.brand} vs ${specB.brand})`, 'brand');
+  }
+  if (specA.manufacturer && specB.manufacturer && specA.manufacturer !== specB.manufacturer) {
+    return reject(0, `Manufacturer mismatch (${specA.manufacturer} vs ${specB.manufacturer})`, 'manufacturer');
   }
 
-  if (specA.storageGb !== null && specB.storageGb !== null && specA.storageGb !== specB.storageGb) {
-    return {
-      compatible: false,
-      confidence: 0.15,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Storage capacity mismatch (${specA.storageGb}GB vs ${specB.storageGb}GB)`,
-    };
-  }
-
-  if (specA.ramGb !== null && specB.ramGb !== null && specA.ramGb !== specB.ramGb) {
-    return {
-      compatible: false,
-      confidence: 0.2,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Memory mismatch (${specA.ramGb}GB vs ${specB.ramGb}GB)`,
-    };
-  }
-
-  if (specA.screenInches !== null && specB.screenInches !== null && specA.screenInches !== specB.screenInches) {
-    return {
-      compatible: false,
-      confidence: 0.2,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Screen size mismatch (${specA.screenInches}" vs ${specB.screenInches}")`,
-    };
-  }
-
-  if (specA.weightGrams !== null && specB.weightGrams !== null && specA.weightGrams !== specB.weightGrams) {
-    return {
-      compatible: false,
-      confidence: 0.2,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Weight/pack size mismatch (${specA.weightGrams}g vs ${specB.weightGrams}g)`,
-    };
-  }
-
-  if (specA.volumeMl !== null && specB.volumeMl !== null && specA.volumeMl !== specB.volumeMl) {
-    return {
-      compatible: false,
-      confidence: 0.2,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Volume size mismatch (${specA.volumeMl}ml vs ${specB.volumeMl}ml)`,
-    };
-  }
-
-  const variantsA = [...specA.modelVariants].sort().join(',');
-  const variantsB = [...specB.modelVariants].sort().join(',');
-  if (variantsA !== variantsB) {
-    return {
-      compatible: false,
-      confidence: 0.25,
-      shouldGroup: false,
-      needsHumanReview: false,
-      imageSimilarity,
-      mismatchReason: `Model tier mismatch (${variantsA || 'standard'} vs ${variantsB || 'standard'})`,
-    };
-  }
-
-  if (specA.modelCodes.length > 0 && specB.modelCodes.length > 0) {
-    const overlap = specA.modelCodes.some((c) => specB.modelCodes.includes(c));
-    if (!overlap) {
-      return {
-        compatible: false,
-        confidence: 0.1,
-        shouldGroup: false,
-        needsHumanReview: false,
-        imageSimilarity,
-        mismatchReason: `Model code mismatch (${specA.modelCodes.join(',')} vs ${specB.modelCodes.join(',')})`,
-      };
+  // 3. Explicit Model Number check (e.g., SM-S928B vs SM-S926B)
+  if (specA.modelNumber && specB.modelNumber) {
+    const skuA = normalizeModelSku(specA.modelNumber);
+    const skuB = normalizeModelSku(specB.modelNumber);
+    if (skuA !== skuB && !skuA.startsWith(skuB) && !skuB.startsWith(skuA)) {
+      return reject(0.1, `Model number mismatch (${specA.modelNumber} vs ${specB.modelNumber})`, 'modelNumber');
     }
   }
 
+  // 4. Storage capacity check (e.g., 256GB vs 512GB)
+  if (specA.storageGb !== null && specB.storageGb !== null && specA.storageGb !== specB.storageGb) {
+    return reject(
+      0.15,
+      `Storage capacity mismatch (${specA.storageGb}GB vs ${specB.storageGb}GB)`,
+      'storage',
+    );
+  }
+
+  // 5. RAM / Memory check (e.g., 16GB vs 32GB)
+  if (specA.ramGb !== null && specB.ramGb !== null && specA.ramGb !== specB.ramGb) {
+    return reject(0.2, `Memory mismatch (${specA.ramGb}GB vs ${specB.ramGb}GB)`, 'ram');
+  }
+
+  // 6. Screen size check (e.g., 55" vs 65")
+  if (specA.screenInches !== null && specB.screenInches !== null && specA.screenInches !== specB.screenInches) {
+    return reject(
+      0.2,
+      `Screen size mismatch (${specA.screenInches}" vs ${specB.screenInches}")`,
+      'screenSize',
+    );
+  }
+
+  // 7. Physical / Apparel / Watch Case Size check (e.g., 42mm vs 46mm, M vs XL)
+  if (specA.sizeLabel && specB.sizeLabel && specA.sizeLabel !== specB.sizeLabel) {
+    return reject(0.2, `Size mismatch (${specA.sizeLabel} vs ${specB.sizeLabel})`, 'size');
+  }
+
+  // 8. Weight check (e.g., 250g vs 500g vs 1kg)
+  if (specA.weightGrams !== null && specB.weightGrams !== null && specA.weightGrams !== specB.weightGrams) {
+    return reject(
+      0.2,
+      `Weight/pack size mismatch (${specA.weightGrams}g vs ${specB.weightGrams}g)`,
+      'weight',
+    );
+  }
+
+  // 9. Volume check (e.g., 500ml vs 1L)
+  if (specA.volumeMl !== null && specB.volumeMl !== null && specA.volumeMl !== specB.volumeMl) {
+    return reject(0.2, `Volume size mismatch (${specA.volumeMl}ml vs ${specB.volumeMl}ml)`, 'volume');
+  }
+
+  // 10. Packaging & Multi-pack quantity check (e.g., 2-pack vs single, tin vs pouch)
+  const countA = specA.packCount ?? 1;
+  const countB = specB.packCount ?? 1;
+  if ((specA.packCount !== null || specB.packCount !== null) && countA !== countB) {
+    return reject(
+      0.18,
+      `Packaging quantity mismatch (pack of ${countA} vs pack of ${countB})`,
+      'packaging',
+    );
+  }
+  if (specA.packaging && specB.packaging && specA.packaging !== specB.packaging) {
+    return reject(
+      0.22,
+      `Packaging format mismatch (${specA.packaging} vs ${specB.packaging})`,
+      'packaging',
+    );
+  }
+
+  // 11. Colour check (reject when both listings explicitly specify different colours)
+  if (specA.color && specB.color && specA.color !== specB.color) {
+    return reject(0.28, `Colour variant mismatch (${specA.color} vs ${specB.color})`, 'color');
+  }
+
+  // 12. Model tier / variant markers (e.g., Ultra vs standard, Pro vs Pro Max)
+  const variantsA = [...specA.modelVariants].sort().join(',');
+  const variantsB = [...specB.modelVariants].sort().join(',');
+  if (variantsA !== variantsB) {
+    return reject(
+      0.25,
+      `Model tier mismatch (${variantsA || 'standard'} vs ${variantsB || 'standard'})`,
+      'variant',
+    );
+  }
+
+  // 13. Connectivity variant check (e.g., 4G vs 5G, Wi-Fi only vs Cellular)
+  if (
+    specA.connectivityVariant &&
+    specB.connectivityVariant &&
+    specA.connectivityVariant !== specB.connectivityVariant
+  ) {
+    return reject(
+      0.25,
+      `Connectivity variant mismatch (${specA.connectivityVariant.toUpperCase()} vs ${specB.connectivityVariant.toUpperCase()})`,
+      'connectivity',
+    );
+  }
+
+  // 14. Condition mismatch check (never treat refurbished/used as equivalent to new)
+  if (specA.conditionHint && specB.conditionHint && specA.conditionHint !== specB.conditionHint) {
+    return reject(
+      0.3,
+      `Condition mismatch (${specA.conditionHint} vs ${specB.conditionHint})`,
+      'condition',
+    );
+  }
+  if (
+    (specA.conditionHint && specA.conditionHint !== 'new' && !specB.conditionHint) ||
+    (specB.conditionHint && specB.conditionHint !== 'new' && !specA.conditionHint)
+  ) {
+    return reject(
+      0.32,
+      `Condition mismatch (${specA.conditionHint ?? 'new'} vs ${specB.conditionHint ?? 'new'})`,
+      'condition',
+    );
+  }
+
+  // 15. Alphanumeric model code overlap check
+  if (specA.modelCodes.length > 0 && specB.modelCodes.length > 0) {
+    const overlap = specA.modelCodes.some((c) => specB.modelCodes.includes(c));
+    if (!overlap) {
+      return reject(
+        0.1,
+        `Model code mismatch (${specA.modelCodes.join(',')} vs ${specB.modelCodes.join(',')})`,
+        'modelCode',
+      );
+    }
+  }
+
+  // Compute similarity score + matched / differing attribute audit trail
   const setA = new Set(specA.tokens);
   const setB = new Set(specB.tokens);
   const intersection = [...setA].filter((t) => setB.has(t)).length;
   const union = new Set([...setA, ...setB]).size;
   const jaccard = union === 0 ? 0 : intersection / union;
 
+  const matchedAttributes: string[] = [];
+  const differingAttributes: string[] = [];
+
   let bonus = 0;
-  if (specA.brand && specA.brand === specB.brand) bonus += 0.12;
-  if (specA.storageGb !== null && specA.storageGb === specB.storageGb) bonus += 0.12;
-  if (specA.ramGb !== null && specA.ramGb === specB.ramGb) bonus += 0.08;
-  if (specA.modelCodes.some((c) => specB.modelCodes.includes(c))) bonus += 0.14;
-  if (imageSimilarity !== null && imageSimilarity >= 0.5) bonus += 0.06;
+  if (gtinMatched) {
+    bonus += 0.35;
+    matchedAttributes.push(`GTIN (${specA.gtin})`);
+  }
+  if (specA.brand && specA.brand === specB.brand) {
+    bonus += 0.12;
+    matchedAttributes.push(`Brand (${specA.brand})`);
+  }
+  if (specA.manufacturer && specA.manufacturer === specB.manufacturer) {
+    matchedAttributes.push(`Manufacturer (${specA.manufacturer})`);
+  }
+  if (specA.modelNumber && specB.modelNumber) {
+    bonus += 0.15;
+    matchedAttributes.push(`Model (${specA.modelNumber})`);
+  }
+  if (specA.storageGb !== null && specA.storageGb === specB.storageGb) {
+    bonus += 0.12;
+    matchedAttributes.push(`Storage (${specA.storageGb}GB)`);
+  } else if (specA.storageGb !== null || specB.storageGb !== null) {
+    differingAttributes.push('storage_unspecified_on_one_side');
+  }
+  if (specA.ramGb !== null && specA.ramGb === specB.ramGb) {
+    bonus += 0.08;
+    matchedAttributes.push(`RAM (${specA.ramGb}GB)`);
+  }
+  if (specA.color && specB.color && specA.color === specB.color) {
+    bonus += 0.05;
+    matchedAttributes.push(`Colour (${specA.color})`);
+  } else if (specA.color !== specB.color) {
+    differingAttributes.push('colour_unspecified_on_one_side');
+  }
+  if (specA.weightGrams !== null && specA.weightGrams === specB.weightGrams) {
+    bonus += 0.06;
+    matchedAttributes.push(`Weight (${specA.weightGrams}g)`);
+  }
+  if (specA.sizeLabel && specA.sizeLabel === specB.sizeLabel) {
+    bonus += 0.06;
+    matchedAttributes.push(`Size (${specA.sizeLabel})`);
+  }
+  if (specA.modelCodes.some((c) => specB.modelCodes.includes(c))) {
+    bonus += 0.14;
+    matchedAttributes.push(`Model Code (${specA.modelCodes.filter((c) => specB.modelCodes.includes(c)).join(', ')})`);
+  }
+  if (imageSimilarity !== null && imageSimilarity >= 0.5) {
+    bonus += 0.06;
+    matchedAttributes.push(`Visual Similarity (${Math.round(imageSimilarity * 100)}%)`);
+  }
 
   const confidence = Number(Math.min(0.99, jaccard + bonus).toFixed(2));
-  const shouldGroup = confidence >= 0.68;
-  const needsHumanReview = confidence >= 0.48 && confidence < 0.78;
+  const shouldGroup = gtinMatched ? confidence >= 0.6 : confidence >= 0.68;
+  const needsHumanReview = !gtinMatched && confidence >= 0.48 && confidence < 0.78;
 
   return {
     compatible: true,
@@ -360,6 +892,9 @@ export function computeProductMatchScore(
     needsHumanReview,
     imageSimilarity,
     mismatchReason: null,
+    matchedAttributes,
+    differingAttributes,
+    gtinMatched,
   };
 }
 

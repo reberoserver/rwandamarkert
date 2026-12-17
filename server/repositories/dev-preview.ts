@@ -261,12 +261,14 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       canonicalSlug: 'samsung-galaxy-s24-ultra-256gb',
       name: 'Samsung Galaxy S24 Ultra 256GB',
       brand: 'Samsung',
+      manufacturer: 'Samsung Electronics',
       modelCode: 'SM-S928B',
+      gtin: '8806095308432',
       normalizedSpecsKey: 'samsung|s24|ultra|256gb|12gb',
       categoryId: 'cat-smartphones',
       description: '6.8-inch Dynamic AMOLED 2X display, Snapdragon 8 Gen 3, 256GB UFS 4.0 storage, 12GB RAM, 200MP quad camera, S Pen.',
       images: ['/src/assets/images/prod_samsung_s24_1797525952153.jpg'],
-      specs: { Storage: '256GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM' },
+      specs: { Storage: '256GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM', GTIN: '8806095308432' },
       searchCount: 560,
       viewCount: 1290,
       isApproved: true,
@@ -278,12 +280,14 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       canonicalSlug: 'samsung-galaxy-s24-ultra-512gb',
       name: 'Samsung Galaxy S24 Ultra 512GB',
       brand: 'Samsung',
+      manufacturer: 'Samsung Electronics',
       modelCode: 'SM-S928B-512',
+      gtin: '8806095308449',
       normalizedSpecsKey: 'samsung|s24|ultra|512gb|12gb',
       categoryId: 'cat-smartphones',
       description: 'High-capacity 512GB edition of the Galaxy S24 Ultra. Kept separate from 256GB listings by specification checks.',
       images: ['/src/assets/images/prod_samsung_s24_1797525952153.jpg'],
-      specs: { Storage: '512GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM' },
+      specs: { Storage: '512GB', RAM: '12GB', Display: '6.8" AMOLED 120Hz', Network: '5G Dual SIM', GTIN: '8806095308449' },
       searchCount: 194,
       viewCount: 540,
       isApproved: true,
@@ -925,6 +929,94 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
       lastScannedAt: d(0),
       createdAt: d(5),
     },
+    // Regional comparison DEMO reference offers (UG, TZ, International Import) for flagship S24 Ultra 256GB
+    {
+      id: 'lst-20',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-eac-kampala',
+      sellerName: 'Kampala Central Gadgets (DEMO)',
+      sellerLocation: 'Kampala, Kampala Road',
+      countryCode: 'UG',
+      sellerCountryCode: 'UG',
+      availableCountries: ['UG', 'RW', 'KE'],
+      deliveryDestinations: ['Kampala Central', 'Kigali City', 'Nairobi Metro'],
+      listingType: 'cross_border',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB SM-S928B 5G Dual SIM',
+      gtin: '8806095308432',
+      modelNumber: 'SM-S928B',
+      productUrl: 'https://kampalagadgets.ug/s24-ultra-256',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 6,
+      currentPrice: 4120000,
+      originalPrice: 4350000,
+      currencyCode: 'UGX',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(11),
+    },
+    {
+      id: 'lst-21',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-eac-dar',
+      sellerName: 'Dar Tech Plaza (DEMO)',
+      sellerLocation: 'Dar es Salaam, Kariakoo',
+      countryCode: 'TZ',
+      sellerCountryCode: 'TZ',
+      availableCountries: ['TZ', 'KE', 'RW'],
+      deliveryDestinations: ['Dar es Salaam & Kariakoo Hub', 'Kigali City'],
+      listingType: 'cross_border',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB SM-S928B Official',
+      gtin: '8806095308432',
+      modelNumber: 'SM-S928B',
+      productUrl: 'https://dartechplaza.co.tz/s24-ultra-256',
+      condition: 'new',
+      availability: 'low_stock',
+      stockQuantity: 2,
+      currentPrice: 2980000,
+      originalPrice: 3150000,
+      currencyCode: 'TZS',
+      dataProvenance: 'demo_catalog',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(1),
+      lastScannedAt: d(1),
+      createdAt: d(9),
+    },
+    {
+      id: 'lst-22',
+      productId: 'prd-s24-ultra-256',
+      marketplaceId: 'mkt-intl-imports',
+      sellerName: 'Dubai Direct Freight Hub (Air Cargo)',
+      sellerLocation: 'Dubai JAFZA -> EAC Clearance',
+      countryCode: 'RW',
+      sellerCountryCode: 'AE',
+      availableCountries: ['RW', 'KE', 'UG', 'TZ', 'BI', 'CD'],
+      deliveryDestinations: ['Kigali City', 'Nairobi Metro', 'Kampala Central', 'Dar es Salaam'],
+      listingType: 'international_import',
+      rawTitle: 'Samsung Galaxy S24 Ultra 256GB SM-S928B Direct Import',
+      gtin: '8806095308432',
+      modelNumber: 'SM-S928B',
+      productUrl: 'https://eacimports.markethub.rw/s24-ultra-256-direct',
+      condition: 'new',
+      availability: 'in_stock',
+      stockQuantity: 12,
+      currentPrice: 985,
+      originalPrice: 1099,
+      currencyCode: 'USD',
+      dataProvenance: 'authorized_feed',
+      purchaseChannel: 'external_seller',
+      isSponsored: false,
+      isApproved: true,
+      lastVerifiedAt: d(0),
+      lastScannedAt: d(0),
+      createdAt: d(12),
+    },
   ];
 
   const makeHistory = (
@@ -938,6 +1030,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     normalizedRwf: number,
     source: string,
     recordedAt: string,
+    availabilityBefore: PriceHistoryEntry['availabilityBefore'] = 'in_stock',
+    availabilityAfter: PriceHistoryEntry['availabilityAfter'] = 'in_stock',
   ): PriceHistoryEntry => ({
     id,
     listingId,
@@ -951,8 +1045,8 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     normalizedCurrency: 'RWF',
     normalizedRwf,
     source,
-    availabilityBefore: 'in_stock',
-    availabilityAfter: 'in_stock',
+    availabilityBefore,
+    availabilityAfter,
     recordedAt,
   });
 
@@ -962,8 +1056,12 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     makeHistory('ph-3', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1690000, 1650000, 1650000, 'Kigali Heights Tech (Vendor Portal)', d(14)),
     makeHistory('ph-4', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1650000, 1615000, 1615000, 'Kigali Heights Tech (Vendor Portal)', d(7)),
     makeHistory('ph-5', 'lst-1', 'prd-s24-ultra-256', 'RW', 'RWF', 1615000, 1580000, 1580000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
-    makeHistory('ph-5k', 'lst-3', 'prd-s24-ultra-256', 'KE', 'KES', 158000, 146500, 1567209, 'Nairobi Mobile Hub', d(3)),
+    makeHistory('ph-5k', 'lst-3', 'prd-s24-ultra-256', 'KE', 'KES', 158000, 146500, 1567209, 'Nairobi Mobile Hub', d(3), 'in_stock', 'low_stock'),
+    makeHistory('ph-5u', 'lst-20', 'prd-s24-ultra-256', 'UG', 'UGX', 4350000, 4120000, 1545000, 'Kampala Central Gadgets (DEMO)', d(4)),
+    makeHistory('ph-5t', 'lst-21', 'prd-s24-ultra-256', 'TZ', 'TZS', 3150000, 2980000, 1558000, 'Dar Tech Plaza (DEMO)', d(1), 'in_stock', 'low_stock'),
     makeHistory('ph-5d', 'lst-16', 'prd-s24-ultra-256', 'CD', 'USD', 1260, 1185, 1635300, 'Goma Digital Comptoir DRC', d(2)),
+    makeHistory('ph-5-512a', 'lst-5', 'prd-s24-ultra-512', 'RW', 'RWF', null, 1780000, 1780000, 'Kigali Heights Tech (Vendor Portal)', d(14)),
+    makeHistory('ph-5-512b', 'lst-5', 'prd-s24-ultra-512', 'RW', 'RWF', 1780000, 1840000, 1840000, 'Kigali Heights Tech (Vendor Portal)', d(1)),
     makeHistory('ph-6', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', null, 2650000, 2650000, 'Kigali Heights Tech (Vendor Portal)', d(25)),
     makeHistory('ph-7', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', 2650000, 2590000, 2590000, 'Kigali Heights Tech (Vendor Portal)', d(15)),
     makeHistory('ph-8', 'lst-6', 'prd-macbook-pro-14-m3', 'RW', 'RWF', 2590000, 2510000, 2510000, 'Kigali Heights Tech (Vendor Portal)', d(6)),
@@ -972,6 +1070,7 @@ function buildDevPreviewDatabase(): MarketHubDatabase {
     makeHistory('ph-10', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', null, 515000, 515000, 'Kigali Heights Tech (Vendor Portal)', d(20)),
     makeHistory('ph-11', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', 515000, 495000, 495000, 'Kigali Heights Tech (Vendor Portal)', d(10)),
     makeHistory('ph-12', 'lst-8', 'prd-sony-xm5', 'RW', 'RWF', 495000, 465000, 465000, 'Kigali Heights Tech (Vendor Portal)', d(0)),
+    makeHistory('ph-12r', 'lst-9', 'prd-sony-xm5', 'RW', 'RWF', 410000, 385000, 385000, 'Kimironko Sound Studio', d(2), 'in_stock', 'low_stock'),
     makeHistory('ph-12c', 'lst-17', 'prd-sony-xm5', 'CD', 'CDF', 1090000, 995000, 481789, 'Kinshasa Audio & Tech Hub', d(1)),
     makeHistory('ph-13', 'lst-11', 'prd-solar-station-1024', 'RW', 'RWF', null, 1390000, 1390000, 'Demo Catalog Baseline', d(20)),
     makeHistory('ph-14', 'lst-11', 'prd-solar-station-1024', 'RW', 'RWF', 1390000, 1340000, 1340000, 'Demo Catalog Baseline', d(10)),
@@ -1241,6 +1340,36 @@ function hydrateLegacyDb(db: MarketHubDatabase): MarketHubDatabase {
     duplicatesSkipped: j.duplicatesSkipped ?? 0,
   }));
 
+  // Backfill newly added product GTIN/manufacturer metadata and regional comparison DEMO offers (UG, TZ, INTL)
+  const freshSeed = buildDevPreviewDatabase();
+  const seedProductById = new Map(freshSeed.products.map((p) => [p.id, p]));
+  db.products = (db.products || []).map((p) => {
+    const seedP = seedProductById.get(p.id);
+    if (!seedP) return p;
+    return {
+      ...p,
+      manufacturer: p.manufacturer ?? seedP.manufacturer,
+      gtin: p.gtin ?? seedP.gtin,
+      color: p.color ?? seedP.color,
+      sizeLabel: p.sizeLabel ?? seedP.sizeLabel,
+      packaging: p.packaging ?? seedP.packaging,
+    };
+  });
+
+  const existingListingIds = new Set((db.listings || []).map((l) => l.id));
+  for (const seedListing of freshSeed.listings) {
+    if (['lst-20', 'lst-21', 'lst-22'].includes(seedListing.id) && !existingListingIds.has(seedListing.id)) {
+      db.listings.push(seedListing);
+    }
+  }
+
+  const existingHistoryIds = new Set((db.priceHistory || []).map((h) => h.id));
+  for (const seedHist of freshSeed.priceHistory) {
+    if (!existingHistoryIds.has(seedHist.id) && (seedHist.productId === 'prd-s24-ultra-512' || seedHist.availabilityBefore !== seedHist.availabilityAfter)) {
+      db.priceHistory.push(seedHist);
+    }
+  }
+
   return db;
 }
 
@@ -1447,6 +1576,14 @@ export class DevPreviewRepository implements MarketHubRepository {
       (d) => d.isActive && (!country || d.countryCode === country),
     );
     return { product, category, listings, analytics, history, deliveryDestinations, selectedCountry };
+  }
+
+  async getPriceHistory(productId?: string): Promise<PriceHistoryEntry[]> {
+    const db = this.getDb();
+    const list = productId
+      ? db.priceHistory.filter((h) => h.productId === productId)
+      : db.priceHistory;
+    return [...list].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
   }
 
   async getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult> {

@@ -2706,6 +2706,48 @@ export class PostgresRepository implements MarketHubRepository {
     });
   }
 
+  async getPriceHistory(productId?: string): Promise<PriceHistoryEntry[]> {
+    const res = productId
+      ? await pgQuery(
+          `SELECT ph.*, COALESCE(ph.external_id, ph.id::text) AS ext_id,
+                  COALESCE(l.external_id, l.id::text) AS lst_ext_id,
+                  COALESCE(p.external_id, p.id::text) AS prod_ext_id
+           FROM price_history ph
+           JOIN product_listings l ON l.id = ph.listing_id
+           JOIN products p ON p.id = ph.product_id
+           WHERE p.external_id = $1 OR p.id::text = $1
+           ORDER BY ph.recorded_at ASC`,
+          [productId],
+        )
+      : await pgQuery(
+          `SELECT ph.*, COALESCE(ph.external_id, ph.id::text) AS ext_id,
+                  COALESCE(l.external_id, l.id::text) AS lst_ext_id,
+                  COALESCE(p.external_id, p.id::text) AS prod_ext_id
+           FROM price_history ph
+           JOIN product_listings l ON l.id = ph.listing_id
+           JOIN products p ON p.id = ph.product_id
+           ORDER BY ph.recorded_at ASC`,
+        );
+
+    return res.rows.map((r) => ({
+      id: String(r.ext_id),
+      listingId: String(r.lst_ext_id),
+      productId: String(r.prod_ext_id),
+      countryCode: (r.country_code || 'RW') as CountryCode,
+      previousPrice: r.previous_price !== null ? Number(r.previous_price) : null,
+      newPrice: Number(r.new_price ?? r.price),
+      price: Number(r.price),
+      originalCurrency: (r.original_currency || r.currency_code || 'RWF') as CurrencyCode,
+      currencyCode: (r.currency_code || 'RWF') as CurrencyCode,
+      normalizedCurrency: (r.normalized_currency || 'RWF') as CurrencyCode,
+      normalizedRwf: Number(r.normalized_rwf ?? r.price),
+      source: String(r.source || 'Catalog snapshot'),
+      availabilityBefore: r.availability_before ?? null,
+      availabilityAfter: r.availability_after ?? null,
+      recordedAt: iso(r.recorded_at),
+    }));
+  }
+
   async appendAuditLog(actorEmail: string, action: string, targetType: string, targetId: string, details: string) {
     await pgQuery(
       `INSERT INTO audit_logs (external_id, actor_email, action, target_type, target_id, details_json) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,

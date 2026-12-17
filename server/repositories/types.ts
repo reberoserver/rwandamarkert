@@ -213,6 +213,7 @@ export interface MarketHubRepository {
     currency: CurrencyCode,
     country?: CountryCode | '',
   ): Promise<ProductDetailResult | null>;
+  getPriceHistory(productId?: string): Promise<PriceHistoryEntry[]>;
   getTrends(currency: CurrencyCode, country?: CountryCode | ''): Promise<TrendsResult>;
 
   // Auth & Users
