@@ -2,8 +2,6 @@
 -- Safely extends schema for Rwanda, Kenya, Uganda, Tanzania, Burundi, DR Congo, and future African markets
 -- while preserving all existing records and historical price data.
 
-BEGIN;
-
 -- 1. Ensure regional currencies exist (including BIF for Burundi and CDF for DR Congo)
 INSERT INTO currencies (code, name, symbol, decimal_places, is_active)
 VALUES
@@ -158,4 +156,3 @@ JOIN roles r ON r.id = u.role_id
 WHERE r.slug = 'super_admin'
 ON CONFLICT (user_id, country_code) DO NOTHING;
 
-COMMIT;

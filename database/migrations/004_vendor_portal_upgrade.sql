@@ -2,8 +2,6 @@
 -- Safely extends vendors, stores, listings, subscription plans, and adds merchant store integrations
 -- while preserving all existing user accounts, vendor records, stores, and product listings.
 
-BEGIN;
-
 -- 1. Extend vendors table with full East African merchant onboarding & verification metadata
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS business_address TEXT NOT NULL DEFAULT '';
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS default_currency VARCHAR(8) REFERENCES currencies(code);
@@ -129,4 +127,3 @@ ON CONFLICT (id) DO UPDATE SET
   max_variants_per_product = EXCLUDED.max_variants_per_product,
   is_active = TRUE;
 
-COMMIT;

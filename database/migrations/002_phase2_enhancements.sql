@@ -2,8 +2,6 @@
 -- Adds stable external application identifiers, connector auth/extraction configs,
 -- worker job queue fields, enriched price history tracking, and country/plan tables.
 
-BEGIN;
-
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version VARCHAR(120) PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -101,4 +99,3 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_external_id ON orders(external_id) 
 ALTER TABLE order_items ADD COLUMN IF NOT EXISTS product_name VARCHAR(255);
 ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS external_id VARCHAR(120);
 
-COMMIT;

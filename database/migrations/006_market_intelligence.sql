@@ -2,8 +2,6 @@
 -- Adds business intelligence subscription plans, user/organization BI subscriptions,
 -- report export audit history, and performance indexes for timestamped intelligence queries.
 
-BEGIN;
-
 -- 1. Paid Business Intelligence Subscription Plans
 CREATE TABLE IF NOT EXISTS business_intelligence_plans (
   id VARCHAR(64) PRIMARY KEY,
@@ -136,4 +134,3 @@ ON CONFLICT (id) DO UPDATE SET
   is_active = TRUE,
   updated_at = NOW();
 
-COMMIT;

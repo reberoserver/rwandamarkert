@@ -2,8 +2,6 @@
 -- Adds compliance audit JSON, retry policy settings, demo source flags, test verification tracking,
 -- and expands allowed access_mode values for modular Shopify/WooCommerce/XML/merchant feed connectors.
 
-BEGIN;
-
 ALTER TABLE marketplaces DROP CONSTRAINT IF EXISTS marketplaces_access_mode_check;
 ALTER TABLE marketplaces
   ADD CONSTRAINT marketplaces_access_mode_check
@@ -26,4 +24,3 @@ ALTER TABLE marketplace_connectors ADD COLUMN IF NOT EXISTS compliance_json JSON
 ALTER TABLE marketplace_connectors ADD COLUMN IF NOT EXISTS last_tested_at TIMESTAMPTZ;
 ALTER TABLE marketplace_connectors ADD COLUMN IF NOT EXISTS last_test_passed BOOLEAN NOT NULL DEFAULT FALSE;
 
-COMMIT;

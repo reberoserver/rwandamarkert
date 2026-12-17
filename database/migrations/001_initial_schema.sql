@@ -1,8 +1,6 @@
 -- Rwanda MarketHub: Initial PostgreSQL Relational Schema Migration (001)
 -- Supports Rwanda-first aggregation with East/Central African regional expansion.
 
-BEGIN;
-
 CREATE TABLE IF NOT EXISTS roles (
   id SERIAL PRIMARY KEY,
   slug VARCHAR(64) NOT NULL UNIQUE,
@@ -361,4 +359,3 @@ CREATE TABLE IF NOT EXISTS system_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-COMMIT;
