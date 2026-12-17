@@ -1,0 +1,6 @@
+{
+  "name": "Rwanda MarketHub",
+  "description": "Every Marketplace. One Search. AI-powered e-commerce aggregation, price comparison, and market intelligence platform for Rwanda and East Africa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

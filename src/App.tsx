@@ -1,0 +1,681 @@
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  Category,
+  CountryCode,
+  CountryRegion,
+  CurrencyCode,
+  CurrencyInfo,
+  FavoriteItem,
+  MarketplaceConnector,
+  NotificationItem,
+  OrderRecord,
+  PriceAlertItem,
+  Product,
+  ProductListing,
+  PublicUser,
+  Store,
+  SubscriptionPlan,
+  SystemSettings,
+  Vendor,
+} from '../shared/types.ts';
+import { AuthModal } from './components/AuthModal.tsx';
+import { CustomerDashboard, type CartEntry } from './components/CustomerDashboard.tsx';
+import { VendorDashboard } from './components/VendorDashboard.tsx';
+import { AdminDashboard } from './components/AdminDashboard.tsx';
+import { MarketplaceView, type CatalogItem } from './components/MarketplaceView.tsx';
+import { ProductDetailView } from './components/ProductDetailModal.tsx';
+import { TrendsView } from './components/TrendsView.tsx';
+
+type MainNav = 'explore' | 'compare' | 'trends' | 'stores' | 'workspace';
+type WorkspaceTab = 'customer' | 'vendor' | 'admin';
+
+export default function App() {
+  const [nav, setNav] = useState<MainNav>('explore');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('customer');
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+
+  // Regional & currency state (saved as non-sensitive UI preferences)
+  const [selectedCountry, setSelectedCountry] = useState<CountryCode | ''>(() => {
+    const saved = localStorage.getItem('rmh_country');
+    return (saved as CountryCode | '') ?? 'RW';
+  });
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(() => {
+    const saved = localStorage.getItem('rmh_currency');
+    return (saved as CurrencyCode) || 'RWF';
+  });
+
+  // Search & catalog filter state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedBrand, setSelectedBrand] = useState('');
+  const [selectedCondition, setSelectedCondition] = useState('');
+  const [selectedAvailability, setSelectedAvailability] = useState('');
+  const [sortBy, setSortBy] = useState('popular');
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
+
+  // Bootstrap & catalog state
+  const [countries, setCountries] = useState<CountryRegion[]>([]);
+  const [currencies, setCurrencies] = useState<CurrencyInfo[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [stores, setStores] = useState<Store[]>([]);
+  const [connectors, setConnectors] = useState<MarketplaceConnector[]>([]);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>([]);
+  const [allListings, setAllListings] = useState<ProductListing[]>([]);
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+
+  // Auth state (Bearer token held strictly in memory, never in localStorage)
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<'login' | 'register' | 'admin'>('login');
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
+  const [priceAlerts, setPriceAlerts] = useState<PriceAlertItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [vendor, setVendor] = useState<Vendor | null>(null);
+  const [vendorStore, setVendorStore] = useState<Store | null>(null);
+  const [vendorOrders, setVendorOrders] = useState<OrderRecord[]>([]);
+
+  // Local comparison list, recently viewed, and platform cart
+  const [compareIds, setCompareIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('rmh_compare') || '[]') as string[];
+    } catch {
+      return [];
+    }
+  });
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('rmh_recent') || '[]') as string[];
+    } catch {
+      return [];
+    }
+  });
+  const [cart, setCart] = useState<CartEntry[]>([]);
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('rmh_country', selectedCountry);
+  }, [selectedCountry]);
+
+  useEffect(() => {
+    localStorage.setItem('rmh_currency', selectedCurrency);
+  }, [selectedCurrency]);
+
+  useEffect(() => {
+    localStorage.setItem('rmh_compare', JSON.stringify(compareIds));
+  }, [compareIds]);
+
+  useEffect(() => {
+    localStorage.setItem('rmh_recent', JSON.stringify(recentlyViewedIds));
+  }, [recentlyViewedIds]);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      setBootstrapError(null);
+      const resp = await fetch('/api/bootstrap');
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Failed to load marketplace metadata.');
+      setCountries(data.countries ?? []);
+      setCurrencies(data.currencies ?? []);
+      setCategories(data.categories ?? []);
+      setStores(data.stores ?? []);
+      setConnectors(data.connectors ?? []);
+      setSubscriptionPlans(data.subscriptionPlans ?? []);
+      setAllListings(data.listings ?? []);
+      setSettings(data.settings ?? null);
+    } catch (err) {
+      setBootstrapError(err instanceof Error ? err.message : 'Unable to reach Rwanda MarketHub API.');
+    }
+  }, []);
+
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    try {
+      const params = new URLSearchParams({
+        currency: selectedCurrency,
+        sort: sortBy,
+      });
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (selectedCategory) params.set('category', selectedCategory);
+      if (selectedBrand) params.set('brand', selectedBrand);
+      if (selectedCountry) params.set('country', selectedCountry);
+      if (selectedCondition) params.set('condition', selectedCondition);
+      if (selectedAvailability) params.set('availability', selectedAvailability);
+      if (minPrice) params.set('minPrice', minPrice);
+      if (maxPrice) params.set('maxPrice', maxPrice);
+
+      const resp = await fetch(`/api/products?${params.toString()}`);
+      const data = await resp.json();
+      if (resp.ok) {
+        setCatalog(data.items ?? []);
+      }
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [
+    selectedCurrency,
+    sortBy,
+    searchQuery,
+    selectedCategory,
+    selectedBrand,
+    selectedCountry,
+    selectedCondition,
+    selectedAvailability,
+    minPrice,
+    maxPrice,
+  ]);
+
+  const loadUserProfile = useCallback(async (token: string) => {
+    const resp = await fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    setUser(data.user);
+    setFavorites(data.favorites ?? []);
+    setPriceAlerts(data.priceAlerts ?? []);
+    setNotifications(data.notifications ?? []);
+    setOrders(data.orders ?? []);
+    setVendor(data.vendor ?? null);
+    setVendorStore(data.store ?? null);
+    setVendorOrders(data.vendorOrders ?? []);
+  }, []);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
+
+  function handleAuthSuccess(token: string, loggedUser: PublicUser) {
+    setAuthToken(token);
+    setUser(loggedUser);
+    loadUserProfile(token);
+    if (loggedUser.role === 'admin' || loggedUser.role === 'super_admin') {
+      setWorkspaceTab('admin');
+      setNav('workspace');
+      setSelectedProductId(null);
+    } else if (loggedUser.role === 'vendor') {
+      setWorkspaceTab('vendor');
+      setNav('workspace');
+      setSelectedProductId(null);
+    }
+  }
+
+  function handleSignOut() {
+    setAuthToken(null);
+    setUser(null);
+    setFavorites([]);
+    setPriceAlerts([]);
+    setNotifications([]);
+    setOrders([]);
+    setVendor(null);
+    setVendorStore(null);
+    setVendorOrders([]);
+    setCart([]);
+  }
+
+  function openProduct(productId: string) {
+    setSelectedProductId(productId);
+    setRecentlyViewedIds((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 12));
+  }
+
+  async function toggleFavorite(productId: string) {
+    if (!authToken) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const resp = await fetch('/api/customer/favorites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ productId }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      setFavorites(data.favorites ?? []);
+    }
+  }
+
+  function toggleCompare(productId: string) {
+    setCompareIds((prev) => {
+      if (prev.includes(productId)) return prev.filter((id) => id !== productId);
+      return [productId, ...prev].slice(0, 4);
+    });
+  }
+
+  async function createPriceAlert(productId: string, targetPrice: number, currencyCode: CurrencyCode) {
+    if (!authToken) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const resp = await fetch('/api/customer/alerts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ productId, targetPrice, currencyCode }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Failed to save price alert.');
+    setPriceAlerts(data.priceAlerts ?? []);
+  }
+
+  async function deletePriceAlert(alertId: string) {
+    if (!authToken) return;
+    const resp = await fetch(`/api/customer/alerts/${encodeURIComponent(alertId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (resp.ok) {
+      setPriceAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    }
+  }
+
+  async function markNotificationsRead() {
+    if (!authToken) return;
+    const resp = await fetch('/api/customer/notifications/read', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (resp.ok) {
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    }
+  }
+
+  function addToCart(listing: ProductListing, product: Product) {
+    setCart((prev) => {
+      const existing = prev.find((c) => c.listing.id === listing.id);
+      if (existing) {
+        return prev.map((c) =>
+          c.listing.id === listing.id ? { ...c, quantity: c.quantity + 1 } : c,
+        );
+      }
+      return [...prev, { listing, product, quantity: 1 }];
+    });
+    setBannerNotice(`Added "${product.name}" to your internal platform checkout cart.`);
+    setTimeout(() => setBannerNotice(null), 3500);
+  }
+
+  function updateCartQty(listingId: string, qty: number) {
+    if (qty <= 0) {
+      setCart((prev) => prev.filter((c) => c.listing.id !== listingId));
+      return;
+    }
+    setCart((prev) => prev.map((c) => (c.listing.id === listingId ? { ...c, quantity: qty } : c)));
+  }
+
+  async function reportListing(listingId: string, reason: string) {
+    if (!authToken) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const resp = await fetch(`/api/listings/${encodeURIComponent(listingId)}/report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ reason }),
+    });
+    if (resp.ok) {
+      setBannerNotice('Listing report submitted for administrator review.');
+      setTimeout(() => setBannerNotice(null), 3500);
+    }
+  }
+
+  function resetFilters() {
+    setSearchQuery('');
+    setSelectedCategory('');
+    setSelectedBrand('');
+    setSelectedCondition('');
+    setSelectedAvailability('');
+    setMinPrice('');
+    setMaxPrice('');
+    setSortBy('popular');
+  }
+
+  const vendorListings = vendorStore
+    ? allListings.filter((l) => l.storeId === vendorStore.id)
+    : [];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => { setNav('explore'); setSelectedProductId(null); }}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 text-left"
+          >
+            Rwanda MarketHub
+          </button>
+
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {([
+              { id: 'explore', label: 'Explore' },
+              { id: 'compare', label: 'Compare Prices' },
+              { id: 'trends', label: 'Market Trends' },
+              { id: 'stores', label: 'Stores' },
+              { id: 'workspace', label: 'Workspace' },
+            ] as const).map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                onClick={() => { setNav(link.id); setSelectedProductId(null); }}
+                className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                  nav === link.id && !selectedProductId
+                    ? 'border-emerald-700 text-slate-900'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {link.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="shrink-0">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => { setNav('workspace'); setSelectedProductId(null); }}
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {user.fullName}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Sign In
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Navigation Row + Workspace Regional & Currency Bar */}
+      <div className="bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex md:hidden items-center gap-3 overflow-x-auto text-xs font-medium">
+            {([
+              { id: 'explore', label: 'Explore' },
+              { id: 'compare', label: 'Compare' },
+              { id: 'trends', label: 'Trends' },
+              { id: 'stores', label: 'Stores' },
+              { id: 'workspace', label: 'Workspace' },
+            ] as const).map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                onClick={() => { setNav(link.id); setSelectedProductId(null); }}
+                className={`whitespace-nowrap shrink-0 py-1 ${
+                  nav === link.id ? 'text-emerald-700 font-semibold' : 'text-slate-600'
+                }`}
+              >
+                {link.label}
+              </button>
+            ))}
+          </div>
+
+          <p className="hidden md:block text-xs text-slate-500 truncate max-w-xl">
+            {settings?.activeAdBannerText ?? 'Every Marketplace. One Search.'}
+          </p>
+
+          <div className="flex items-center gap-3 ml-auto">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="region-select" className="text-xs text-slate-500">Market</label>
+              <select
+                id="region-select"
+                value={selectedCountry}
+                onChange={(e) => setSelectedCountry(e.target.value as CountryCode | '')}
+                className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+              >
+                <option value="">All Africa</option>
+                {countries.filter((c) => c.isEnabled).map((c) => (
+                  <option key={c.code} value={c.code}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="currency-select" className="text-xs text-slate-500">Currency</label>
+              <select
+                id="currency-select"
+                value={selectedCurrency}
+                onChange={(e) => setSelectedCurrency(e.target.value as CurrencyCode)}
+                className="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700"
+              >
+                {currencies.map((curr) => (
+                  <option key={curr.code} value={curr.code}>{curr.code}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {bootstrapError ? (
+          <div className="p-4 border border-red-200 bg-red-50 text-red-700 text-sm rounded-xl" role="alert">
+            {bootstrapError}
+          </div>
+        ) : null}
+
+        {bannerNotice ? (
+          <div className="p-3.5 border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium rounded-xl">
+            {bannerNotice}
+          </div>
+        ) : null}
+
+        {selectedProductId ? (
+          <ProductDetailView
+            productId={selectedProductId}
+            selectedCurrency={selectedCurrency}
+            currencies={currencies}
+            isFavorited={favorites.some((f) => f.productId === selectedProductId)}
+            isCompared={compareIds.includes(selectedProductId)}
+            isAuthenticated={Boolean(authToken)}
+            onBack={() => setSelectedProductId(null)}
+            onToggleFavorite={toggleFavorite}
+            onToggleCompare={toggleCompare}
+            onCreateAlert={createPriceAlert}
+            onAddToCart={addToCart}
+            onReportListing={reportListing}
+            onRequireAuth={() => setAuthModalOpen(true)}
+          />
+        ) : nav === 'trends' ? (
+          <TrendsView
+            selectedCurrency={selectedCurrency}
+            selectedCountry={selectedCountry}
+            currencies={currencies}
+            authToken={authToken}
+            onSelectProduct={openProduct}
+            onRequireAuth={() => setAuthModalOpen(true)}
+          />
+        ) : nav === 'workspace' ? (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border border-slate-200 bg-white rounded-xl p-4">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceTab('customer')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    workspaceTab === 'customer' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Customer Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceTab('vendor')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    workspaceTab === 'vendor' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Vendor Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceTab('admin')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    workspaceTab === 'admin' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Super Admin
+                </button>
+              </div>
+
+              {user ? (
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="text-slate-500">
+                    Signed in as <strong className="text-slate-900">{user.email}</strong> ({user.role.replace(/_/g, ' ')})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="px-3 py-1.5 font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                >
+                  Sign In / Switch Account
+                </button>
+              )}
+            </div>
+
+            {workspaceTab === 'customer' ? (
+              <CustomerDashboard
+                user={user}
+                catalog={catalog}
+                currencies={currencies}
+                selectedCurrency={selectedCurrency}
+                favorites={favorites}
+                priceAlerts={priceAlerts}
+                notifications={notifications}
+                orders={orders}
+                compareIds={compareIds}
+                recentlyViewedIds={recentlyViewedIds}
+                cart={cart}
+                authToken={authToken}
+                onRequireAuth={() => setAuthModalOpen(true)}
+                onSelectProduct={openProduct}
+                onToggleFavorite={toggleFavorite}
+                onDeleteAlert={deletePriceAlert}
+                onToggleCompare={toggleCompare}
+                onUpdateCartQty={updateCartQty}
+                onClearCart={() => setCart([])}
+                onMarkNotificationsRead={markNotificationsRead}
+                onOrderCreated={async () => {
+                  if (authToken) await loadUserProfile(authToken);
+                }}
+              />
+            ) : workspaceTab === 'vendor' ? (
+              <VendorDashboard
+                user={user}
+                vendor={vendor}
+                store={vendorStore}
+                vendorListings={vendorListings}
+                vendorOrders={vendorOrders}
+                categories={categories}
+                currencies={currencies}
+                subscriptionPlans={subscriptionPlans}
+                authToken={authToken}
+                onRequireAuth={() => setAuthModalOpen(true)}
+                onRefreshData={async () => {
+                  await loadBootstrap();
+                  await loadCatalog();
+                  if (authToken) await loadUserProfile(authToken);
+                }}
+              />
+            ) : (
+              <AdminDashboard
+                user={user}
+                authToken={authToken}
+                onRequireAuth={() => {
+                  setAuthModalTab('admin');
+                  setAuthModalOpen(true);
+                }}
+                onBootstrapRefresh={async () => {
+                  await loadBootstrap();
+                  await loadCatalog();
+                }}
+              />
+            )}
+          </div>
+        ) : (
+          <MarketplaceView
+            mode={nav === 'compare' ? 'compare' : nav === 'stores' ? 'stores' : 'explore'}
+            items={catalog}
+            categories={categories}
+            stores={stores}
+            connectors={connectors}
+            currencies={currencies}
+            selectedCurrency={selectedCurrency}
+            selectedCountry={selectedCountry}
+            searchQuery={searchQuery}
+            selectedCategory={selectedCategory}
+            selectedBrand={selectedBrand}
+            selectedCondition={selectedCondition}
+            selectedAvailability={selectedAvailability}
+            sortBy={sortBy}
+            minPrice={minPrice}
+            maxPrice={maxPrice}
+            favoriteIds={favorites.map((f) => f.productId)}
+            compareIds={compareIds}
+            loading={catalogLoading}
+            onSearchChange={setSearchQuery}
+            onCategoryChange={setSelectedCategory}
+            onBrandChange={setSelectedBrand}
+            onConditionChange={setSelectedCondition}
+            onAvailabilityChange={setSelectedAvailability}
+            onSortChange={setSortBy}
+            onMinPriceChange={setMinPrice}
+            onMaxPriceChange={setMaxPrice}
+            onResetFilters={resetFilters}
+            onSelectProduct={openProduct}
+            onToggleFavorite={toggleFavorite}
+            onToggleCompare={toggleCompare}
+          />
+        )}
+      </main>
+
+      <footer className="bg-white border-t border-slate-200 mt-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+          <p>Rwanda MarketHub — Every Marketplace. One Search.</p>
+          <div className="flex items-center gap-6">
+            <button type="button" onClick={() => { setNav('stores'); setSelectedProductId(null); }} className="hover:text-slate-900">
+              Source Registry
+            </button>
+            <button type="button" onClick={() => { setNav('trends'); setSelectedProductId(null); }} className="hover:text-slate-900">
+              Market Intelligence
+            </button>
+            <button type="button" onClick={() => { setNav('workspace'); setWorkspaceTab('vendor'); setSelectedProductId(null); }} className="hover:text-slate-900">
+              Sell on MarketHub
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      <AuthModal
+        isOpen={authModalOpen}
+        initialTab={authModalTab}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthModalTab('login');
+        }}
+        onAuthSuccess={handleAuthSuccess}
+      />
+    </div>
+  );
+}
