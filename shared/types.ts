@@ -2009,7 +2009,14 @@ export interface AliExpressMethodProbe {
   method: string;
   required: boolean;
   supported: boolean;
-  status: 'supported' | 'unavailable' | 'auth_failed' | 'rate_limited' | 'not_probed' | 'error';
+  status:
+    | 'supported'
+    | 'unavailable'
+    | 'permission_denied'
+    | 'auth_failed'
+    | 'rate_limited'
+    | 'not_probed'
+    | 'error';
   httpStatus: number | null;
   apiCode: string | null;
   message: string;
@@ -2019,6 +2026,23 @@ export interface AliExpressConnectionDiagnostic {
   passed: boolean;
   authorized: boolean;
   credentialsConfigured: boolean;
+  isLiveVerification?: boolean;
+  diagnosticState?:
+    | 'missing_credentials'
+    | 'auth_failed'
+    | 'rate_limited'
+    | 'permission_denied'
+    | 'method_unavailable'
+    | 'verified'
+    | 'partial'
+    | 'error';
+  productQueryVerified?: boolean;
+  affiliateLinkVerified?: boolean;
+  rwandaShippingVerified?: boolean;
+  rateLimited?: boolean;
+  sampleProductId?: string | null;
+  sampleShippingStatus?: RwandaShippingStatus | null;
+  productsPublishedDuringTest?: number;
   missingEnvVars: string[];
   responseStatus: number | null;
   supportedMethods: string[];

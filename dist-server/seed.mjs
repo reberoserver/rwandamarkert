@@ -12477,6 +12477,9 @@ function buildCoreReferenceData() {
   };
 }
 function isDirectSeedRun() {
+  if (false) {
+    return false;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {

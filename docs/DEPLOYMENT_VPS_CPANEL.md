@@ -235,3 +235,43 @@ sudo certbot --nginx -d markethub.rw -d www.markethub.rw
 2. `POST /api/auth/demo-session` returns HTTP `403` in production.
 3. Visit `/#admin` or Sign In → **Super Admin** tab to claim Super Admin credentials (if `ADMIN_PASSCODE` was omitted).
 4. In Super Admin → **Marketplaces & Scanner**, verify connector health and run **Test Connector** on an authorized partner endpoint before enabling scheduled scans.
+5. In Super Admin → **Product Sweep & Discovery**, run **Test AliExpress Connection** (`POST /api/admin/sweep/aliexpress/live-test`) to execute a read-only check of all 5 official AliExpress Affiliate API methods without publishing test products.
+
+---
+
+## 6. Official AliExpress Affiliate API (IOP) Reference & Permissions
+
+Gateway: `https://api-sg.aliexpress.com/sync` (HMAC-SHA256 uppercase hex signature with `sign_method=sha256` and millisecond Unix `timestamp`).
+
+Required server-side environment variables (never expose to frontend or Git):
+
+- `ALIEXPRESS_APP_KEY` — Open Platform App Key
+- `ALIEXPRESS_APP_SECRET` — Open Platform App Secret
+- `ALIEXPRESS_TRACKING_ID` — AliExpress Affiliate Portal Tracking ID
+- `WORKER_CRON_SECRET` — Shared secret for cPanel HTTP cron triggers (`POST /api/worker/cron/run`)
+
+Probed methods (not every affiliate tier grants all 5 permissions):
+
+1. `aliexpress.affiliate.category.get` — Validates API authorization and fetches official category IDs.
+2. `aliexpress.affiliate.product.query` — Discovers products with pagination (`page_no`, `page_size`, `total_record_count`) and destination filter (`ship_to_country=RW`).
+3. `aliexpress.affiliate.productdetail.get` — Refreshes price, availability, stock, variants, and commission metadata.
+4. `aliexpress.affiliate.link.generate` — Generates tracked affiliate promotion links when absent from query payloads.
+5. `aliexpress.affiliate.product.shipping.get` — Verifies destination-specific Rwanda (`RW`) shipping method, cost (`ae_freight_Result_list` / `freight_list`), free-shipping conditions, and delivery estimate.
+
+### Handling `SHIPPING_UNVERIFIED`
+
+- Free shipping is **never** inferred from product titles, images, or banners.
+- When `aliexpress.affiliate.product.shipping.get` is unavailable, unauthorized, or returns inconclusive data, items are tagged `SHIPPING_UNVERIFIED` and held in `pending_review` under the default strict free-RW auto-publish policy.
+- Administrators can click **Re-verify RW** on any item (`POST /api/admin/sweep/items/:id/reverify-shipping`) or decide explicitly whether to publish it.
+
+### Pricing & Markup Formula
+
+- Default markup: `15%` (`Marketplace Price = Supplier Price × 1.15`).
+- Supplier price, markup percentage, markup amount, and displayed marketplace price are stored separately.
+- Markup is gross pricing spread before FX conversion, payment fees, commission variance, refunds, and taxes — never reported as net profit.
+
+### Automated Tests vs. Live API Verification
+
+- Automated CI runs mocked-transport tests (`npm test`, including `server/aliexpress-production.test.ts`). Mocked diagnostics explicitly report `isLiveVerification: false`.
+- Live verification runs **only** via the admin-only read-only endpoint `POST /api/admin/sweep/aliexpress/live-test` with real server credentials and guarantees `productsPublishedDuringTest: 0`.
+

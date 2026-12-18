@@ -36,6 +36,7 @@ import {
 } from '../domain.ts';
 import type { MarketHubDatabase } from '../repositories/types.ts';
 import {
+  buildRwandaShippingEvidence,
   discoverAliExpressProductsForCategory,
   fetchAliExpressProductDetail,
   inspectAliExpressAutonomousCredentials,
@@ -1603,12 +1604,14 @@ export async function runAutonomousDiscoveryCycle(input: {
 
     const catCheckIso = new Date(getNowMs()).toISOString();
     const runBudgetLeft = Math.max(1, currentConfig.productsPerRun - discoveredCount);
+    const categoryTargetCount = Math.min(perCategoryLimit, runBudgetLeft);
     const discoveryRes = await discoverAliExpressProductsForCategory({
       aliexpressCategoryId: dcat.aliexpressCategoryId,
       keywords: dcat.keywords,
       destinationCountry: currentConfig.destinationCountry ?? 'RW',
       pageNo: 1,
-      pageSize: Math.min(perCategoryLimit, runBudgetLeft),
+      pageSize: Math.min(50, categoryTargetCount),
+      maxProducts: categoryTargetCount,
       minSupplierPriceUsd: currentConfig.minSupplierPriceUsd,
       maxSupplierPriceUsd: currentConfig.maxSupplierPriceUsd,
       remainingApiBudget,
@@ -4088,4 +4091,178 @@ export async function repairMissingImportCatalogLinks(input: {
     report: reportAfter,
   };
 }
+
+/**
+ * Re-verifies Rwanda (or configured EA destination) shipping eligibility for a single sweep item
+ * using the official AliExpress `aliexpress.affiliate.product.shipping.get` endpoint.
+ * Never invents free shipping; preserves SHIPPING_UNVERIFIED when unconfirmed or unavailable.
+ */
+export async function reverifySweepItemRwandaShipping(input: {
+  store: InternationalImportsStore;
+  itemId: string;
+  currencies: CurrencyInfo[];
+  actorEmail: string;
+  destinationCountry?: EastAfricaImportCountry;
+  skuId?: string | null;
+  fetchImpl?: typeof safeFetchExternal;
+  explicitDevDb?: MarketHubDatabase | null;
+}): Promise<{
+  item: SweepImportedProduct;
+  shippingApiStatus: 'verified' | 'method_unavailable' | 'missing_credentials' | 'error';
+  message: string;
+}> {
+  const { store, itemId, currencies, actorEmail } = input;
+  const existing = store.getSweepItemById(itemId);
+  if (!existing) {
+    throw new Error('Sweep item not found.');
+  }
+
+  const destinationCountry = input.destinationCountry ?? existing.shippingDestination ?? 'RW';
+  const now = new Date().toISOString();
+  const primarySku =
+    input.skuId ??
+    existing.variants.find((v) => v.available !== false && v.sku)?.sku ??
+    existing.sku ??
+    null;
+
+  const shipRes = await queryAliExpressProductShipping({
+    productId: existing.supplierProductId,
+    destinationCountry,
+    skuId: primarySku,
+    targetCurrency: 'USD',
+    quantity: 1,
+    fetchImpl: input.fetchImpl,
+  });
+
+  const supplierPriceUsd = convertCurrency(
+    existing.supplierPrice,
+    existing.supplierCurrency,
+    'USD',
+    currencies,
+  );
+  const shipEval = evaluateRwandaShipping({
+    destinationCountry,
+    shipsToDestination: shipRes.shippingOption.shipsToDestination,
+    shippingVerified: shipRes.shippingOption.shippingVerified,
+    shippingCost: shipRes.shippingOption.shippingCost,
+    shippingCurrency: shipRes.shippingOption.shippingCurrency,
+    freeShippingEligible: shipRes.shippingOption.freeShippingEligible,
+    freeShippingCondition: shipRes.shippingOption.freeShippingCondition,
+    freeShippingMinOrderUsd: shipRes.shippingOption.freeShippingMinOrderUsd,
+    freeShippingMinQuantity: shipRes.shippingOption.freeShippingMinQuantity,
+    supplierPriceUsd,
+    carrierOrMethod: shipRes.shippingOption.carrierOrMethod,
+    deliveryRestrictions: shipRes.shippingOption.deliveryRestrictions,
+    estimatedDeliveryMinDays: shipRes.shippingOption.estimatedDeliveryMinDays,
+    estimatedDeliveryMaxDays: shipRes.shippingOption.estimatedDeliveryMaxDays,
+    lastVerifiedAt: now,
+  });
+
+  const evidence = buildRwandaShippingEvidence({
+    option: shipEval.shippingOption,
+    minOrderAmountUsd: shipEval.shippingOption.freeShippingMinOrderUsd,
+    minQuantity: shipEval.shippingOption.freeShippingMinQuantity ?? null,
+    variantEligible: shipEval.status !== 'SHIPPING_UNAVAILABLE',
+    restrictions: shipEval.shippingOption.deliveryRestrictions ?? null,
+    verificationSource:
+      shipRes.shippingApiStatus === 'verified' ? 'aliexpress_shipping_api' : 'aliexpress_product_api',
+  });
+
+  const cfg = store.getSweepConfig();
+  const keepPublished =
+    existing.isPublished &&
+    shipEval.status !== 'SHIPPING_UNAVAILABLE' &&
+    (!cfg.autoPublishRequireFreeRwanda || shipEval.status === 'FREE_TO_RWANDA');
+
+  const updated: SweepImportedProduct = {
+    ...existing,
+    shippingDestination: destinationCountry,
+    rwandaShippingStatus: shipEval.status,
+    shippingCost: shipEval.shippingOption.shippingCost,
+    shippingCurrency: shipEval.shippingOption.shippingCurrency,
+    freeShippingEligible: shipEval.freeShippingEligible,
+    freeShippingCondition: shipEval.shippingOption.freeShippingCondition,
+    freeShippingMinOrderUsd: shipEval.shippingOption.freeShippingMinOrderUsd,
+    freeShippingMinQuantity: shipEval.shippingOption.freeShippingMinQuantity ?? null,
+    shippingMethod: shipEval.shippingOption.carrierOrMethod,
+    deliveryRestrictions: shipEval.shippingOption.deliveryRestrictions ?? null,
+    estimatedDeliveryMinDays: shipEval.shippingOption.estimatedDeliveryMinDays,
+    estimatedDeliveryMaxDays: shipEval.shippingOption.estimatedDeliveryMaxDays,
+    shippingEvidence: evidence,
+    isPublished: keepPublished,
+    importStatus: keepPublished
+      ? 'published'
+      : shipEval.status === 'SHIPPING_UNAVAILABLE'
+        ? 'rejected_shipping'
+        : existing.isPublished && cfg.autoPublishRequireFreeRwanda && shipEval.status !== 'FREE_TO_RWANDA'
+          ? 'rejected_shipping'
+          : existing.importStatus,
+    rejectionReason:
+      shipEval.status === 'SHIPPING_UNAVAILABLE' ||
+      (cfg.autoPublishRequireFreeRwanda && shipEval.status === 'PAID_SHIPPING')
+        ? shipEval.reason
+        : null,
+    exceptionReason:
+      shipEval.status === 'SHIPPING_UNVERIFIED'
+        ? shipRes.errorMessage || evidence.reason
+        : null,
+    lastCheckedAt: now,
+    updatedAt: now,
+  };
+
+  if (updated.isPublished && updated.importStatus === 'published') {
+    const unified = await syncUnifiedCatalogItem({
+      item: updated,
+      currencies,
+      matchedCanonicalProductId: updated.markethubProductId,
+      explicitDevDb: input.explicitDevDb,
+    });
+    updated.markethubProductId = unified.productId;
+    updated.markethubListingId = unified.listingId;
+    const sup = store.getSupplierById(updated.supplierId);
+    store.upsertPublishedSweepProduct(
+      toInternationalImportProduct(updated, sup?.name ?? 'AliExpress Affiliate', currencies),
+    );
+  } else if (existing.isPublished && !updated.isPublished) {
+    if (updated.publishedProductId) {
+      store.removePublishedSweepProduct(updated.publishedProductId);
+    }
+    await deactivateUnifiedCatalogItem({
+      item: updated,
+      reason: shipEval.reason,
+      explicitDevDb: input.explicitDevDb,
+    });
+  }
+
+  const statusHist: SupplierStatusHistoryEntry = {
+    id: uid('sst'),
+    supplierId: updated.supplierId,
+    sweepItemId: updated.id,
+    previousStatus: existing.availability,
+    nextStatus: updated.availability,
+    previousShippingStatus: existing.rwandaShippingStatus,
+    nextShippingStatus: updated.rwandaShippingStatus,
+    note: `Manual shipping re-verification (${actorEmail}): ${existing.rwandaShippingStatus} -> ${updated.rwandaShippingStatus}`,
+    recordedAt: now,
+  };
+  store.upsertSweepItem(updated);
+  store.appendSupplierStatusHistory(statusHist);
+  await persistSweepStateToPostgres({ item: updated, supplierStatusHistoryEntry: statusHist });
+
+  const message =
+    shipRes.shippingApiStatus === 'missing_credentials'
+      ? `AliExpress API credentials missing; shipping remains ${updated.rwandaShippingStatus}.`
+      : shipRes.shippingApiStatus === 'method_unavailable'
+        ? `Shipping API method unavailable (${shipRes.apiErrorCode || 'permission'}); shipping remains ${updated.rwandaShippingStatus} for manual review.`
+        : shipRes.shippingApiStatus === 'error'
+          ? `Shipping API error: ${shipRes.errorMessage || 'unverified response'}. Status remains ${updated.rwandaShippingStatus}.`
+          : `Rwanda shipping verified: ${updated.rwandaShippingStatus} (${updated.shippingMethod}).`;
+
+  return {
+    item: updated,
+    shippingApiStatus: shipRes.shippingApiStatus,
+    message,
+  };
+}
+
 

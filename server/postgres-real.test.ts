@@ -120,10 +120,23 @@ test('Real PostgreSQL end-to-end persistence: migrations, multi-pool lock conten
     await schemaPoolA.query(`SET search_path TO "${schemaName}", public`);
     for (const c of ref.currencies) {
       await schemaPoolA.query(
-        `INSERT INTO currencies (code, name, symbol, decimal_places, rate_from_rwf, source, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (code) DO UPDATE SET rate_from_rwf = EXCLUDED.rate_from_rwf`,
-        [c.code, c.name, c.symbol, c.decimalPlaces, c.rateFromRwf, c.source, c.updatedAt],
+        `INSERT INTO currencies (code, name, symbol, decimal_places, is_active)
+         VALUES ($1,$2,$3,$4,TRUE)
+         ON CONFLICT (code) DO UPDATE SET
+           name = EXCLUDED.name,
+           symbol = EXCLUDED.symbol,
+           decimal_places = EXCLUDED.decimal_places,
+           is_active = TRUE`,
+        [c.code, c.name, c.symbol, c.decimalPlaces],
+      );
+      await schemaPoolA.query(
+        `INSERT INTO exchange_rates (base_currency, quote_currency, rate, source, fetched_at)
+         VALUES ('RWF',$1,$2,$3,$4)
+         ON CONFLICT (base_currency, quote_currency) DO UPDATE SET
+           rate = EXCLUDED.rate,
+           source = EXCLUDED.source,
+           fetched_at = EXCLUDED.fetched_at`,
+        [c.code, c.rateFromRwf, c.source, c.updatedAt],
       );
     }
     const localMkt = await schemaPoolA.query<{ id: number }>(
@@ -142,7 +155,7 @@ test('Real PostgreSQL end-to-end persistence: migrations, multi-pool lock conten
     );
     await schemaPoolA.query(
       `INSERT INTO product_listings (external_id, product_id, marketplace_id, seller_name, seller_location, country_code, seller_country_code, available_countries, delivery_destinations, listing_type, raw_title, product_url, condition, availability, stock_quantity, current_price, original_price, currency_code, data_provenance, purchase_channel, is_approved)
-       VALUES ('lst-local-realpg-1', $1, $2, 'Kigali Local Seller', 'Kigali, RW', 'RW', 'RW', '["RW"]'::jsonb, '["Kigali"]'::jsonb, 'local_stock', 'Kigali Local 20000mAh PowerBank', 'https://markethub.rw/local/pb', 'new', 'in_stock', 9, 45000, 45000, 'RWF', 'vendor_direct', 'local_vendor', TRUE)`,
+       VALUES ('lst-local-realpg-1', $1, $2, 'Kigali Local Seller', 'Kigali, RW', 'RW', 'RW', '["RW"]'::jsonb, '["Kigali"]'::jsonb, 'local_stock', 'Kigali Local 20000mAh PowerBank', 'https://markethub.rw/local/pb', 'new', 'in_stock', 9, 45000, 45000, 'RWF', 'verified_vendor', 'internal_checkout', TRUE)`,
       [localProd.rows[0].id, localMkt.rows[0].id],
     );
 

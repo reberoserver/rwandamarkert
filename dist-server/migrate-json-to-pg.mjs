@@ -12477,6 +12477,9 @@ function buildCoreReferenceData() {
   };
 }
 function isDirectSeedRun() {
+  if (true) {
+    return false;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {
@@ -13246,6 +13249,9 @@ async function migrateJsonToPostgres() {
   console.log("[MigrateJSON] Safely migrated legacy JSON data into PostgreSQL.");
 }
 function isDirectJsonMigrateRun() {
+  if (false) {
+    return false;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {

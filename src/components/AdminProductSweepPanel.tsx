@@ -158,12 +158,29 @@ export function AdminProductSweepPanel({
   const [repairingLinks, setRepairingLinks] = useState(false);
   const [togglingDemo, setTogglingDemo] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
+  const [reverifyingItemId, setReverifyingItemId] = useState<string | null>(null);
   const [connectionTestResult, setConnectionTestResult] = useState<{
     passed: boolean;
     authorized?: boolean;
+    isLiveVerification?: boolean;
+    diagnosticState?: string;
+    productQueryVerified?: boolean;
+    affiliateLinkVerified?: boolean;
+    rwandaShippingVerified?: boolean;
+    sampleShippingStatus?: string | null;
+    productsPublishedDuringTest?: number;
     responseStatus?: number | null;
     supportedMethods?: string[];
     missingPermissions?: string[];
+    methodChecks?: Array<{
+      method: string;
+      required: boolean;
+      supported: boolean;
+      status: string;
+      httpStatus: number | null;
+      apiCode: string | null;
+      message: string;
+    }>;
     message: string;
   } | null>(null);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -382,24 +399,33 @@ export function AdminProductSweepPanel({
   async function handleTestAliExpressConnection() {
     setTestingConnection(true);
     try {
-      const resp = await fetch('/api/admin/imports/suppliers/sup-aliexpress/test', {
+      const resp = await fetch('/api/admin/sweep/aliexpress/live-test', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ destinationCountry: 'RW', verifyLiveApi: true }),
+        body: JSON.stringify({ destinationCountry: 'RW' }),
       });
       const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'AliExpress connection test failed.');
+      if (!resp.ok) throw new Error(json.error || 'AliExpress live API test failed.');
       const passed = Boolean(json.passed);
-      const message = String(json.message || 'Connection test completed.');
+      const message = String(json.message || 'Live API test completed.');
       setConnectionTestResult({
         passed,
         authorized: typeof json.authorized === 'boolean' ? json.authorized : undefined,
+        isLiveVerification: typeof json.isLiveVerification === 'boolean' ? json.isLiveVerification : undefined,
+        diagnosticState: typeof json.diagnosticState === 'string' ? json.diagnosticState : undefined,
+        productQueryVerified: Boolean(json.productQueryVerified),
+        affiliateLinkVerified: Boolean(json.affiliateLinkVerified),
+        rwandaShippingVerified: Boolean(json.rwandaShippingVerified),
+        sampleShippingStatus: typeof json.sampleShippingStatus === 'string' ? json.sampleShippingStatus : null,
+        productsPublishedDuringTest:
+          typeof json.productsPublishedDuringTest === 'number' ? json.productsPublishedDuringTest : 0,
         responseStatus: typeof json.responseStatus === 'number' ? json.responseStatus : null,
         supportedMethods: Array.isArray(json.supportedMethods) ? json.supportedMethods : [],
         missingPermissions: Array.isArray(json.missingPermissions) ? json.missingPermissions : [],
+        methodChecks: Array.isArray(json.methodChecks) ? json.methodChecks : [],
         message,
       });
       if (passed) {
@@ -409,11 +435,34 @@ export function AdminProductSweepPanel({
       }
       await loadOverview();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AliExpress connection test failed.';
+      const msg = err instanceof Error ? err.message : 'AliExpress live API test failed.';
       setConnectionTestResult({ passed: false, message: msg });
       onError(msg);
     } finally {
       setTestingConnection(false);
+    }
+  }
+
+  async function handleReverifyItemShipping(itemId: string) {
+    setReverifyingItemId(itemId);
+    try {
+      const resp = await fetch(`/api/admin/sweep/items/${encodeURIComponent(itemId)}/reverify-shipping`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ destinationCountry: 'RW' }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Shipping re-verification failed.');
+      onFeedback(String(json.message || 'Rwanda shipping re-verification completed.'));
+      await loadOverview();
+      await onRefreshStorefront();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to re-verify Rwanda shipping.');
+    } finally {
+      setReverifyingItemId(null);
     }
   }
 
@@ -994,29 +1043,71 @@ export function AdminProductSweepPanel({
 
         {connectionTestResult ? (
           <div
-            className={`border rounded-lg px-3.5 py-2.5 text-xs space-y-1 ${
+            className={`border rounded-lg px-3.5 py-2.5 text-xs space-y-2 ${
               connectionTestResult.passed
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                 : 'border-amber-200 bg-amber-50 text-amber-900'
             }`}
           >
-            <div>
-              <strong>AliExpress Connection Check:</strong> {connectionTestResult.message}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>AliExpress Live API Diagnostic (Read-Only):</strong> {connectionTestResult.message}
+              </span>
+              {connectionTestResult.diagnosticState ? (
+                <span className="px-2 py-0.5 rounded bg-white/80 border border-current/20 font-mono text-[10px] uppercase">
+                  {connectionTestResult.diagnosticState}
+                </span>
+              ) : null}
             </div>
-            {(connectionTestResult.supportedMethods?.length || connectionTestResult.missingPermissions?.length || connectionTestResult.responseStatus !== null) ? (
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] opacity-90">
-                {typeof connectionTestResult.authorized === 'boolean' ? (
-                  <span>Authorized: <strong>{connectionTestResult.authorized ? 'Yes' : 'No'}</strong></span>
-                ) : null}
-                {connectionTestResult.responseStatus !== null && connectionTestResult.responseStatus !== undefined ? (
-                  <span>HTTP Status: <strong className="tabular-nums">{connectionTestResult.responseStatus}</strong></span>
-                ) : null}
-                {connectionTestResult.supportedMethods && connectionTestResult.supportedMethods.length > 0 ? (
-                  <span>Supported: <span className="font-mono">{connectionTestResult.supportedMethods.join(', ')}</span></span>
-                ) : null}
-                {connectionTestResult.missingPermissions && connectionTestResult.missingPermissions.length > 0 ? (
-                  <span>Missing Permissions: <span className="font-mono">{connectionTestResult.missingPermissions.join(', ')}</span></span>
-                ) : null}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] opacity-90">
+              {typeof connectionTestResult.authorized === 'boolean' ? (
+                <span>Authorized: <strong>{connectionTestResult.authorized ? 'Yes' : 'No'}</strong></span>
+              ) : null}
+              {typeof connectionTestResult.productQueryVerified === 'boolean' ? (
+                <span>Product Query: <strong>{connectionTestResult.productQueryVerified ? 'Verified' : 'No'}</strong></span>
+              ) : null}
+              {typeof connectionTestResult.affiliateLinkVerified === 'boolean' ? (
+                <span>Affiliate Link: <strong>{connectionTestResult.affiliateLinkVerified ? 'Verified' : 'Unverified'}</strong></span>
+              ) : null}
+              {typeof connectionTestResult.rwandaShippingVerified === 'boolean' ? (
+                <span>
+                  RW Shipping: <strong>{connectionTestResult.rwandaShippingVerified ? (connectionTestResult.sampleShippingStatus || 'Verified') : 'SHIPPING_UNVERIFIED'}</strong>
+                </span>
+              ) : null}
+              {connectionTestResult.responseStatus !== null && connectionTestResult.responseStatus !== undefined ? (
+                <span>HTTP Status: <strong className="tabular-nums">{connectionTestResult.responseStatus}</strong></span>
+              ) : null}
+              <span>Published During Test: <strong className="tabular-nums">{connectionTestResult.productsPublishedDuringTest ?? 0}</strong></span>
+              {connectionTestResult.missingPermissions && connectionTestResult.missingPermissions.length > 0 ? (
+                <span>Missing Permissions: <span className="font-mono">{connectionTestResult.missingPermissions.join(', ')}</span></span>
+              ) : null}
+            </div>
+            {connectionTestResult.methodChecks && connectionTestResult.methodChecks.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pt-1">
+                {connectionTestResult.methodChecks.map((check) => (
+                  <div
+                    key={check.method}
+                    className="flex flex-col gap-0.5 rounded bg-white/80 border border-slate-200/80 px-2.5 py-1.5 text-[11px] text-slate-800"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold truncate">{check.method}</span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded font-mono text-[9px] uppercase ${
+                          check.status === 'supported'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : check.status === 'permission_denied' || check.status === 'auth_failed'
+                              ? 'bg-red-100 text-red-800'
+                              : check.status === 'rate_limited'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {check.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-600">{check.message}</span>
+                  </div>
+                ))}
               </div>
             ) : null}
           </div>
@@ -1531,6 +1622,15 @@ export function AdminProductSweepPanel({
                             Reject
                           </button>
                         ) : null}
+                        <button
+                          type="button"
+                          disabled={busy || reverifyingItemId === item.id}
+                          onClick={() => handleReverifyItemShipping(item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg border border-sky-200 disabled:opacity-50"
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          {reverifyingItemId === item.id ? 'Checking...' : 'Re-verify RW'}
+                        </button>
                         <button
                           type="button"
                           disabled={busy}

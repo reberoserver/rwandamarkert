@@ -14,6 +14,7 @@ import type {
   CountryCode,
   CurrencyCode,
   DiscoveryCategoryConfig,
+  EastAfricaImportCountry,
   ListingType,
   MarketplaceConnector,
   ProductCondition,
@@ -75,6 +76,7 @@ import {
 import {
   fetchAliExpressAffiliateCategories,
   inspectAliExpressAutonomousCredentials,
+  testAliExpressGatewayConnection,
 } from './server/imports/aliexpress-adapter.ts';
 import {
   getUnifiedInternationalProductById,
@@ -100,6 +102,7 @@ import {
   repairMissingImportCatalogLinks,
   resolveExceptionItem,
   retryFailedDiscoveryRun,
+  reverifySweepItemRwandaShipping,
   runAutonomousDiscoveryCycle,
   runImportVisibilityDiagnostics,
   runSweepMonitoringCycle,
@@ -4269,6 +4272,91 @@ export async function createMarketHubApp(options: {
         `Ran sweep monitoring pass: checked=${summary.checkedCount}, priceUpdates=${summary.priceUpdates}, shippingWithdrawals=${summary.shippingWithdrawals}, unavailable=${summary.unavailableCount}.`,
       );
       res.json(summary);
+    }),
+  );
+
+  // Admin-controlled read-only live AliExpress Affiliate API diagnostic (never accepts credentials from body, never publishes test products)
+  app.post(
+    '/api/admin/sweep/aliexpress/live-test',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(10, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to run the live AliExpress API test.',
+        });
+        return;
+      }
+      const rawCountry = String(req.body?.destinationCountry ?? 'RW').trim().toUpperCase();
+      if (!isEastAfricaImportCountry(rawCountry)) {
+        res.status(400).json({ error: 'Valid destinationCountry (RW, KE, UG, TZ, BI, CD) is required.' });
+        return;
+      }
+      const diagnostic = await testAliExpressGatewayConnection({
+        destinationCountry: rawCountry,
+      });
+      await repo.appendAuditLog(
+        req.auth!.email,
+        'LIVE_TEST_ALIEXPRESS_API',
+        'product_sweep',
+        'aliexpress-iop',
+        `Read-only live API test (${rawCountry}): state=${diagnostic.diagnosticState}, authorized=${diagnostic.authorized}, supported=[${diagnostic.supportedMethods.join(', ')}], published=0.`,
+      );
+      res.json({
+        ...diagnostic,
+        productsPublishedDuringTest: 0,
+      });
+    }),
+  );
+
+  // Admin-controlled single-item Rwanda shipping re-verification
+  app.post(
+    '/api/admin/sweep/items/:id/reverify-shipping',
+    requireAuth,
+    requireRoles(['admin', 'super_admin']),
+    rateLimit(20, 60_000),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      if (!hasCountryPermission(req.auth, '*', 'canManageConnectors')) {
+        res.status(403).json({
+          error: 'Global connector permission is required to re-verify Rwanda shipping.',
+        });
+        return;
+      }
+      const rawCountry = req.body?.destinationCountry
+        ? String(req.body.destinationCountry).trim().toUpperCase()
+        : undefined;
+      let destinationCountry: EastAfricaImportCountry | undefined;
+      if (rawCountry) {
+        if (!isEastAfricaImportCountry(rawCountry)) {
+          res.status(400).json({ error: 'Valid destinationCountry (RW, KE, UG, TZ, BI, CD) is required.' });
+          return;
+        }
+        destinationCountry = rawCountry;
+      }
+      try {
+        const importsStore = getInternationalImportsStore();
+        const fxState = await repo.getFxState();
+        const result = await reverifySweepItemRwandaShipping({
+          store: importsStore,
+          itemId: String(req.params.id),
+          currencies: fxState.currencies,
+          actorEmail: req.auth!.email,
+          destinationCountry,
+          skuId: req.body?.skuId ? String(req.body.skuId).trim() : null,
+        });
+        await repo.appendAuditLog(
+          req.auth!.email,
+          'REVERIFY_SWEEP_SHIPPING',
+          'sweep_item',
+          result.item.id,
+          `Re-verified shipping for ${result.item.supplierProductId}: apiStatus=${result.shippingApiStatus}, rwandaStatus=${result.item.rwandaShippingStatus}.`,
+        );
+        res.json(result);
+      } catch (err) {
+        const msg = sanitizeErrorMessage(err, 'Unable to re-verify shipping.');
+        res.status(/not found/i.test(msg) ? 404 : 500).json({ error: msg });
+      }
     }),
   );
 

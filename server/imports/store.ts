@@ -1968,6 +1968,15 @@ export class InternationalImportsStore {
     credentialsConfigured: boolean;
     missingEnvVars: string[];
     authorized: boolean;
+    isLiveVerification: boolean;
+    diagnosticState: NonNullable<AliExpressConnectionDiagnostic['diagnosticState']>;
+    productQueryVerified: boolean;
+    affiliateLinkVerified: boolean;
+    rwandaShippingVerified: boolean;
+    rateLimited: boolean;
+    sampleProductId: string | null;
+    sampleShippingStatus: AliExpressConnectionDiagnostic['sampleShippingStatus'];
+    productsPublishedDuringTest: number;
     responseStatus: number | null;
     supportedMethods: string[];
     unavailableMethods: AliExpressConnectionDiagnostic['unavailableMethods'];
@@ -1985,6 +1994,14 @@ export class InternationalImportsStore {
     let passed = false;
     let message = '';
     let authorized = false;
+    let isLiveVerification = false;
+    let diagnosticState: NonNullable<AliExpressConnectionDiagnostic['diagnosticState']> = 'error';
+    let productQueryVerified = false;
+    let affiliateLinkVerified = false;
+    let rwandaShippingVerified = false;
+    let rateLimited = false;
+    let sampleProductId: string | null = null;
+    let sampleShippingStatus: AliExpressConnectionDiagnostic['sampleShippingStatus'] = null;
     let responseStatus: number | null = null;
     let supportedMethods: string[] = [];
     let unavailableMethods: AliExpressConnectionDiagnostic['unavailableMethods'] = [];
@@ -1996,6 +2013,14 @@ export class InternationalImportsStore {
         const liveDiagnostic = await testAliExpressGatewayConnection({ destinationCountry });
         passed = liveDiagnostic.passed;
         authorized = liveDiagnostic.authorized;
+        isLiveVerification = Boolean(liveDiagnostic.isLiveVerification);
+        diagnosticState = liveDiagnostic.diagnosticState ?? (passed ? 'verified' : 'error');
+        productQueryVerified = Boolean(liveDiagnostic.productQueryVerified);
+        affiliateLinkVerified = Boolean(liveDiagnostic.affiliateLinkVerified);
+        rwandaShippingVerified = Boolean(liveDiagnostic.rwandaShippingVerified);
+        rateLimited = Boolean(liveDiagnostic.rateLimited);
+        sampleProductId = liveDiagnostic.sampleProductId ?? null;
+        sampleShippingStatus = liveDiagnostic.sampleShippingStatus ?? null;
         responseStatus = liveDiagnostic.responseStatus;
         supportedMethods = liveDiagnostic.supportedMethods;
         unavailableMethods = liveDiagnostic.unavailableMethods;
@@ -2006,6 +2031,8 @@ export class InternationalImportsStore {
         const selfTest = runAliExpressAdapterSelfTest(destinationCountry);
         passed = selfTest.passed;
         authorized = false;
+        isLiveVerification = false;
+        diagnosticState = supplier.credentialConfig.allCredentialsConfigured ? 'partial' : 'missing_credentials';
         supportedMethods = [];
         unavailableMethods = [];
         missingPermissions = [...supplier.credentialConfig.missingEnvVars];
@@ -2019,10 +2046,14 @@ export class InternationalImportsStore {
       ).length;
       passed = count > 0;
       authorized = true;
+      isLiveVerification = false;
+      diagnosticState = passed ? 'verified' : 'error';
       message = `DEMO reference supplier healthy: ${count} sample product(s) with shipping rules for ${destinationCountry}.`;
     } else {
       passed = Boolean(supplier.endpointUrl && supplier.credentialConfig.allCredentialsConfigured);
       authorized = passed;
+      isLiveVerification = false;
+      diagnosticState = passed ? 'verified' : 'missing_credentials';
       message = passed
         ? 'Authorised international partner feed endpoint and credentials are configured.'
         : 'Configure an authorised HTTPS partner feed URL and INTL_PARTNER_FEED_TOKEN before enabling.';
@@ -2049,6 +2080,15 @@ export class InternationalImportsStore {
       credentialsConfigured: supplier.credentialConfig.allCredentialsConfigured,
       missingEnvVars: supplier.credentialConfig.missingEnvVars,
       authorized,
+      isLiveVerification,
+      diagnosticState,
+      productQueryVerified,
+      affiliateLinkVerified,
+      rwandaShippingVerified,
+      rateLimited,
+      sampleProductId,
+      sampleShippingStatus,
+      productsPublishedDuringTest: 0,
       responseStatus,
       supportedMethods,
       unavailableMethods,

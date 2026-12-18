@@ -240,6 +240,9 @@ async function runMigrations(options = {}) {
   return { applied, skipped };
 }
 function isDirectCliRun() {
+  if (false) {
+    return false;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {
