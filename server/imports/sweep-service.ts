@@ -737,7 +737,8 @@ export async function persistSweepStateToPostgres(input: {
              worker_id = EXCLUDED.worker_id,
              acquired_at = EXCLUDED.acquired_at,
              expires_at = EXCLUDED.expires_at,
-             metadata_json = EXCLUDED.metadata_json`,
+             metadata_json = EXCLUDED.metadata_json
+           WHERE worker_locks.worker_id = EXCLUDED.worker_id OR worker_locks.expires_at <= NOW()`,
           [
             lock.lockName,
             lock.workerId,
@@ -1358,6 +1359,9 @@ export async function runAutonomousDiscoveryCycle(input: {
   }
 
   // Distributed lock acquisition (PG atomic lock when configured + in-memory/file lock)
+  const localLockBefore = store.getWorkerLock('autonomous_discovery_worker');
+  const callerHeldLock = Boolean(localLockBefore && localLockBefore.workerId === workerId);
+
   if (isPostgresConfigured()) {
     await withTransaction(async (client) => {
       // Recover expired stale locks in PostgreSQL before attempting acquisition
@@ -1370,6 +1374,30 @@ export async function runAutonomousDiscoveryCycle(input: {
       );
       await client.query(`DELETE FROM worker_locks WHERE expires_at <= NOW()`).catch(() => undefined);
     });
+
+    const pgLockAcquire = await acquirePersistentWorkerLock({
+      store,
+      ownerId: workerId,
+      ttlMs: 300_000,
+    });
+    if (!pgLockAcquire.acquired) {
+      return {
+        ok: false,
+        status: 'skipped_locked',
+        run: null,
+        discoveredCount: 0,
+        freeRwandaCount: 0,
+        rejectedShippingCount: 0,
+        importedCount: 0,
+        publishedCount: 0,
+        updatedCount: 0,
+        exceptionCount: 0,
+        duplicateCount: 0,
+        failedCount: 0,
+        missingEnvVars: [],
+        message: `Another worker holds the PostgreSQL discovery lock (${pgLockAcquire.lock.workerId}).`,
+      };
+    }
   }
 
   const lockRes = store.tryAcquireDiscoveryLock({
@@ -1381,6 +1409,9 @@ export async function runAutonomousDiscoveryCycle(input: {
   });
 
   if (!lockRes.acquired || !lockRes.run) {
+    if (isPostgresConfigured() && !callerHeldLock) {
+      await releasePersistentWorkerLock({ store, ownerId: workerId }).catch(() => undefined);
+    }
     return {
       ok: false,
       status: 'skipped_locked',
@@ -1411,13 +1442,15 @@ export async function runAutonomousDiscoveryCycle(input: {
       workerLock: workerLockRes.acquired ? { action: 'upsert', lock: workerLockRes.lock } : undefined,
     });
   } catch (pgLockErr) {
-    // Release local running lock if PostgreSQL unique index rejected concurrent insert
+    // Release local/PG lock if PostgreSQL unique index rejected concurrent insert
     store.updateDiscoveryRun(run.id, {
       status: 'failed',
       errorMessage: pgLockErr instanceof Error ? pgLockErr.message : 'PostgreSQL lock conflict.',
       finishedAt: new Date().toISOString(),
     });
-    store.releaseWorkerLock('autonomous_discovery_worker', workerId);
+    if (!callerHeldLock) {
+      await releasePersistentWorkerLock({ store, ownerId: workerId }).catch(() => undefined);
+    }
     return {
       ok: false,
       status: 'skipped_locked',
@@ -1480,6 +1513,7 @@ export async function runAutonomousDiscoveryCycle(input: {
   const maxImportedProducts = currentConfig.maxImportedProducts ?? 500;
   const minQualityScore = currentConfig.minQualityScore ?? 0.45;
 
+  try {
   for (const dcat of selectedCategories) {
     if (discoveredCount >= currentConfig.productsPerRun) {
       break;
@@ -2055,6 +2089,15 @@ export async function runAutonomousDiscoveryCycle(input: {
       });
     }
   }
+  } catch (unexpectedErr) {
+    failedCount += 1;
+    lastError = unexpectedErr instanceof Error ? unexpectedErr.message : 'Unexpected discovery runtime error.';
+    logs.push({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      message: lastError,
+    });
+  }
 
   const finishedIso = new Date().toISOString();
   const finalStatus: DiscoveryRunRecord['status'] = rateLimitedHit
@@ -2100,8 +2143,10 @@ export async function runAutonomousDiscoveryCycle(input: {
     workerId,
   );
 
-  const lockToRelease = store.getWorkerLock();
-  store.releaseWorkerLock('autonomous_discovery_worker', workerId);
+  const lockToRelease = callerHeldLock ? null : store.getWorkerLock();
+  if (!callerHeldLock) {
+    store.releaseWorkerLock('autonomous_discovery_worker', workerId);
+  }
   await persistSweepStateToPostgres({
     config: nextConfig,
     discoveryRun: completedRun ?? undefined,
@@ -3131,6 +3176,8 @@ export async function acquirePersistentWorkerLock(input: {
         `INSERT INTO worker_locks (lock_name, worker_id, acquired_at, expires_at, metadata_json)
          VALUES ($1, $2, NOW(), $3, $4::jsonb)
          ON CONFLICT (lock_name) DO UPDATE SET
+           worker_id = EXCLUDED.worker_id,
+           acquired_at = EXCLUDED.acquired_at,
            expires_at = EXCLUDED.expires_at,
            metadata_json = EXCLUDED.metadata_json
          WHERE worker_locks.worker_id = EXCLUDED.worker_id OR worker_locks.expires_at <= NOW()
@@ -3221,42 +3268,58 @@ export async function recoverStaleRunsAndRetryFailedJobs(input: {
   retriedRun: DiscoveryRunRecord | null;
 }> {
   const nowMs = Date.now();
-  let staleRecovered = input.store.recoverStaleDiscoveryRuns(nowMs);
+  const localRecovered = input.store.recoverStaleDiscoveryRuns(nowMs);
+  let pgRecovered = 0;
   if (isPostgresConfigured()) {
-    const pgStale = await pgQuery<{ cnt?: string }>(
+    const pgStale = await pgQuery<{ external_id?: string }>(
       `UPDATE discovery_runs
        SET status = 'failed',
            error_message = COALESCE(error_message, 'Worker lock expired before completion; recovered automatically.'),
            finished_at = NOW()
-       WHERE status = 'running' AND lock_expires_at <= NOW()`,
-    ).catch(() => ({ rowCount: 0 }));
-    staleRecovered += pgStale.rowCount ?? 0;
+       WHERE status = 'running' AND lock_expires_at <= NOW()
+       RETURNING external_id`,
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+    pgRecovered = pgStale.rowCount ?? pgStale.rows.length;
+    if (pgRecovered > 0) {
+      await hydrateSweepStoreFromPostgres(input.store);
+    }
   }
+  const staleRecovered = Math.max(localRecovered, pgRecovered);
 
   const config = input.store.getSweepConfig();
   if (config.engineStatus !== 'RUNNING') {
     return { staleRecovered, retriedRun: null };
   }
 
-  const latestRun = input.store.getDiscoveryRuns()[0];
+  const allRuns = input.store.getDiscoveryRuns();
+  const latestRun = allRuns[0];
   if (!latestRun || (latestRun.status !== 'failed' && latestRun.status !== 'rate_limited')) {
     return { staleRecovered, retriedRun: null };
   }
 
   const maxRetryAttempts = config.maxRetryAttempts ?? 3;
   const retryBackoffMinutes = config.retryBackoffMinutes ?? 15;
-  const backoffMs = Math.max(1, retryBackoffMinutes) * 60_000;
-  const finishedMs = Date.parse(latestRun.finishedAt || latestRun.startedAt);
-  if (Number.isFinite(finishedMs) && nowMs - finishedMs < backoffMs) {
+  let consecutiveFailures = 0;
+  for (const run of allRuns) {
+    if (run.status === 'failed' || run.status === 'rate_limited') {
+      consecutiveFailures += 1;
+    } else if (run.status === 'completed' || run.status === 'partial') {
+      break;
+    }
+  }
+
+  if (consecutiveFailures >= maxRetryAttempts) {
     return { staleRecovered, retriedRun: null };
   }
 
-  const consecutiveFailures = input.store
-    .getDiscoveryRuns()
-    .slice(0, maxRetryAttempts)
-    .filter((r) => r.status === 'failed' || r.status === 'rate_limited').length;
-
-  if (consecutiveFailures >= maxRetryAttempts) {
+  const baseBackoffMs = Math.max(1, retryBackoffMinutes) * 60_000;
+  // Bounded exponential backoff: base * 2^(failures - 1), capped at 24 hours
+  const backoffMs = Math.min(
+    24 * 60 * 60_000,
+    baseBackoffMs * Math.pow(2, Math.max(0, consecutiveFailures - 1)),
+  );
+  const finishedMs = Date.parse(latestRun.finishedAt || latestRun.startedAt);
+  if (Number.isFinite(finishedMs) && nowMs - finishedMs < backoffMs) {
     return { staleRecovered, retriedRun: null };
   }
 

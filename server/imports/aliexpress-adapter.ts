@@ -736,11 +736,12 @@ export async function fetchAliExpressAffiliateCategories(
   }
   const appKey = process.env[creds.appKeyEnvVar]!.trim();
   const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const trackingId = process.env[creds.trackingIdEnvVar]?.trim();
 
   try {
     const { json } = await callAliExpressIopGateway({
       method: 'aliexpress.affiliate.category.get',
-      methodParams: { app_signature: creds.trackingIdEnvVar },
+      methodParams: trackingId ? { app_signature: trackingId } : {},
       appKey,
       appSecret,
       fetchImpl,

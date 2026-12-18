@@ -226,6 +226,7 @@ function createStatefulPgMockPool() {
   const sweepAlerts: Array<Record<string, unknown>> = [];
   const sweepHistory: Array<Record<string, unknown>> = [];
   const auditLogs: Array<Record<string, unknown>> = [];
+  const workerLocks = new Map<string, { lock_name: string; worker_id: string; acquired_at: string; expires_at: string; metadata_json: Record<string, unknown> }>();
   let sweepSettingsRow: Record<string, unknown> | null = null;
 
   let nextProductSeq = products.length + 10;
@@ -972,6 +973,61 @@ function createStatefulPgMockPool() {
     }
     if (/FROM discovery_runs/i.test(q)) {
       return { rows: discoveryRuns, rowCount: discoveryRuns.length };
+    }
+    if (/DELETE FROM worker_locks/i.test(q)) {
+      if (params.length >= 2) {
+        const lock = workerLocks.get(String(params[0]));
+        if (lock && lock.worker_id === String(params[1])) {
+          workerLocks.delete(String(params[0]));
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (params.length === 1) {
+        const lock = workerLocks.get(String(params[0]));
+        if (lock && (!/EXPIRES_AT <= NOW/i.test(q) || Date.parse(lock.expires_at) <= Date.now())) {
+          workerLocks.delete(String(params[0]));
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      let del = 0;
+      for (const [k, v] of workerLocks.entries()) {
+        if (Date.parse(v.expires_at) <= Date.now()) {
+          workerLocks.delete(k);
+          del += 1;
+        }
+      }
+      return { rows: [], rowCount: del };
+    }
+    if (/INSERT INTO worker_locks/i.test(q)) {
+      const fiveParams = params.length >= 5;
+      const lockName = String(params[0]);
+      const workerId = String(params[1]);
+      const acquiredAt = fiveParams ? String(params[2]) : new Date().toISOString();
+      const expiresAt = String(fiveParams ? params[3] : params[2]);
+      const metaRaw = fiveParams ? params[4] : params[3];
+      const existing = workerLocks.get(lockName);
+      if (existing && existing.worker_id !== workerId && Date.parse(existing.expires_at) > Date.now()) {
+        return { rows: [], rowCount: 0 };
+      }
+      const next = {
+        lock_name: lockName,
+        worker_id: workerId,
+        acquired_at: acquiredAt,
+        expires_at: expiresAt,
+        metadata_json: metaRaw ? JSON.parse(String(metaRaw)) : {},
+      };
+      workerLocks.set(lockName, next);
+      return { rows: [next], rowCount: 1 };
+    }
+    if (/FROM worker_locks/i.test(q)) {
+      if (params.length >= 1) {
+        const lock = workerLocks.get(String(params[0]));
+        return lock ? { rows: [lock], rowCount: 1 } : { rows: [], rowCount: 0 };
+      }
+      const rows = Array.from(workerLocks.values()).filter((l) => Date.parse(l.expires_at) > Date.now());
+      return { rows, rowCount: rows.length };
     }
     if (/INSERT INTO sweep_jobs/i.test(q)) {
       const idx = sweepJobs.findIndex((j) => j.external_id === params[0]);

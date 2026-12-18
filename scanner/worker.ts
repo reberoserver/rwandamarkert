@@ -10,7 +10,10 @@
  */
 import 'dotenv/config';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { closePool } from '../server/db/pool.ts';
+import { hydrateSweepStoreFromPostgres } from '../server/imports/catalog-source.ts';
 import { getInternationalImportsStore } from '../server/imports/store.ts';
 import {
   acquirePersistentWorkerLock,
@@ -57,7 +60,10 @@ async function enqueueOverdueScheduledConnectors(): Promise<number> {
   return queued;
 }
 
-export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boolean } = {}): Promise<number> {
+export async function runWorkerCycle(options: {
+  includeEnabledEvenIfRecent?: boolean;
+  workerId?: string;
+} = {}): Promise<number> {
   const repo = getRepository();
   const concurrency = Math.max(1, Math.min(8, Number(process.env.WORKER_CONCURRENCY || 2)));
 
@@ -109,10 +115,12 @@ export async function runWorkerCycle(options: { includeEnabledEvenIfRecent?: boo
   }
 
   // Autonomous AliExpress Discovery Cycle (when running/due) + Sweep Monitoring Cycle
-  const workerOwnerId = `worker-${os.hostname()}-${process.pid}`;
+  const workerOwnerId = options.workerId || `worker-${os.hostname()}-${process.pid}`;
   try {
     const boot = await repo.getBootstrapData();
     const importsStore = getInternationalImportsStore();
+    await hydrateSweepStoreFromPostgres(importsStore);
+
     const lockRes = await acquirePersistentWorkerLock({
       store: importsStore,
       ownerId: workerOwnerId,
@@ -230,8 +238,16 @@ async function main() {
   }
 }
 
-main().catch(async (err) => {
-  console.error('[Worker] Fatal scan error:', err);
-  await closePool().catch(() => undefined);
-  process.exit(1);
-});
+function isDirectCliRun(): boolean {
+  const entryPath = process.argv[1];
+  if (!entryPath) return false;
+  return path.resolve(entryPath) === path.resolve(fileURLToPath(import.meta.url));
+}
+
+if (isDirectCliRun()) {
+  main().catch(async (err) => {
+    console.error('[Worker] Fatal scan error:', err);
+    await closePool().catch(() => undefined);
+    process.exit(1);
+  });
+}

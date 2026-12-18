@@ -10,6 +10,7 @@ import { createMarketHubApp } from '../server.ts';
 import { signSessionToken } from './auth.ts';
 import { setPoolForTest } from './db/pool.ts';
 import { safeFetchExternal } from './domain.ts';
+import { runWorkerCycle } from '../scanner/worker.ts';
 import { classifyDiscoveredProduct, matchAgainstUnifiedCatalog } from './imports/categorizer.ts';
 import { InternationalImportsStore, setInternationalImportsStoreForTest } from './imports/store.ts';
 import {
@@ -1443,6 +1444,743 @@ test('HTTP routes: /api/worker/cron/run auth, unverified_shipping storefront fil
     if (prevCronSecret === undefined) delete process.env.WORKER_CRON_SECRET;
     else process.env.WORKER_CRON_SECRET = prevCronSecret;
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+function createWorkerConcurrencyPgMock() {
+  const workerLocks = new Map<
+    string,
+    {
+      lock_name: string;
+      worker_id: string;
+      acquired_at: string;
+      expires_at: string;
+      metadata_json: Record<string, unknown>;
+    }
+  >();
+  const discoveryRuns = new Map<string, Record<string, unknown>>();
+  let sweepSettings: Record<string, unknown> = {
+    id: 'default',
+    default_markup_percent: 15,
+    rounding_mode: 'none',
+    category_markup_overrides_json: {},
+    publishing_mode: 'AUTO_PUBLISH',
+    auto_publish_require_free_rwanda: true,
+    monitor_interval_minutes: 180,
+    max_requests_per_minute: 20,
+    engine_status: 'RUNNING',
+    discovery_interval_minutes: 180,
+    products_per_run: 25,
+    products_per_category: 10,
+    daily_api_request_limit: 2000,
+    daily_api_requests_used: 0,
+    daily_quota_reset_at: null,
+    min_quality_score: 0.45,
+    max_imported_products: 500,
+    enable_duplicate_detection: true,
+    max_retry_attempts: 3,
+    retry_backoff_minutes: 10,
+    destination_country: 'RW',
+    min_supplier_price_usd: null,
+    max_supplier_price_usd: null,
+    min_seller_rating: null,
+    min_review_count: null,
+    max_delivery_days: null,
+    last_discovery_at: null,
+    next_discovery_at: null,
+    last_discovery_error: null,
+    api_quota_remaining: null,
+    api_quota_reset_at: null,
+    scheduler_heartbeat_at: null,
+    updated_by: 'system',
+    updated_at: new Date().toISOString(),
+  };
+  const discoveryCategories = [
+    {
+      external_id: 'dcat-phones-electronics',
+      slug: 'phones-electronics',
+      name: 'Phones & Electronics',
+      aliexpress_category_id: '509',
+      markethub_category_slug: 'smartphones',
+      keywords: 'smartwatch charger',
+      is_enabled: true,
+      sort_order: 1,
+      last_discovered_at: null,
+      last_item_count: 0,
+      last_free_rwanda_count: 0,
+    },
+  ];
+  const sweepItems = new Map<string, Record<string, unknown>>();
+  const productCategories = [
+    { id: 1, external_id: 'cat-1', slug: 'smartphones', name: 'Phones & Electronics', sort_order: 1 },
+  ];
+
+  const handleQuery = async (rawSql: string, params: unknown[] = []) => {
+    const sql = rawSql.replace(/\s+/g, ' ').trim();
+    const upper = sql.toUpperCase();
+
+    if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (upper.startsWith('DELETE FROM WORKER_LOCKS WHERE LOCK_NAME = $1 AND EXPIRES_AT <= NOW()')) {
+      const lockName = String(params[0]);
+      const existing = workerLocks.get(lockName);
+      if (existing && Date.parse(existing.expires_at) <= Date.now()) {
+        workerLocks.delete(lockName);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (upper.startsWith('DELETE FROM WORKER_LOCKS WHERE EXPIRES_AT <= NOW()')) {
+      let deleted = 0;
+      for (const [k, v] of workerLocks.entries()) {
+        if (Date.parse(v.expires_at) <= Date.now()) {
+          workerLocks.delete(k);
+          deleted += 1;
+        }
+      }
+      return { rows: [], rowCount: deleted };
+    }
+
+    if (upper.startsWith('DELETE FROM WORKER_LOCKS WHERE LOCK_NAME = $1 AND WORKER_ID = $2')) {
+      const lockName = String(params[0]);
+      const workerId = String(params[1]);
+      const existing = workerLocks.get(lockName);
+      if (existing && existing.worker_id === workerId) {
+        workerLocks.delete(lockName);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    if (upper.startsWith('DELETE FROM WORKER_LOCKS WHERE LOCK_NAME = $1')) {
+      const lockName = String(params[0]);
+      const had = workerLocks.delete(lockName);
+      return { rows: [], rowCount: had ? 1 : 0 };
+    }
+
+    if (upper.startsWith('INSERT INTO WORKER_LOCKS')) {
+      // Distinguish acquirePersistentWorkerLock (4 params: lock_name, worker_id, expires_at, metadata_json)
+      // vs persistSweepStateToPostgres (5 params: lock_name, worker_id, acquired_at, expires_at, metadata_json)
+      const isFiveParams = params.length >= 5;
+      const lockName = String(params[0]);
+      const workerId = String(params[1]);
+      const nowIso = new Date().toISOString();
+      const acquiredAt = isFiveParams ? String(params[2]) : nowIso;
+      const expiresAt = String(isFiveParams ? params[3] : params[2]);
+      const metaRaw = isFiveParams ? params[4] : params[3];
+      const meta = metaRaw ? JSON.parse(String(metaRaw)) : {};
+
+      const existing = workerLocks.get(lockName);
+      if (
+        existing &&
+        existing.worker_id !== workerId &&
+        Date.parse(existing.expires_at) > Date.now()
+      ) {
+        return { rows: [], rowCount: 0 };
+      }
+      const next = {
+        lock_name: lockName,
+        worker_id: workerId,
+        acquired_at: acquiredAt,
+        expires_at: expiresAt,
+        metadata_json: meta,
+      };
+      workerLocks.set(lockName, next);
+      return { rows: [next], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM WORKER_LOCKS')) {
+      if (params.length >= 1) {
+        const lock = workerLocks.get(String(params[0]));
+        if (lock && (!upper.includes('EXPIRES_AT > NOW()') || Date.parse(lock.expires_at) > Date.now())) {
+          return { rows: [lock], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      const rows = Array.from(workerLocks.values()).filter((l) => Date.parse(l.expires_at) > Date.now());
+      return { rows, rowCount: rows.length };
+    }
+
+    if (upper.startsWith('UPDATE DISCOVERY_RUNS SET STATUS = \'FAILED\'')) {
+      const nowIso = new Date().toISOString();
+      const updatedRows: Array<{ external_id: string }> = [];
+      for (const [id, run] of discoveryRuns.entries()) {
+        if (run.status === 'running' && Date.parse(String(run.lock_expires_at)) <= Date.now()) {
+          discoveryRuns.set(id, {
+            ...run,
+            status: 'failed',
+            error_message:
+              run.error_message || 'Worker lock expired before completion; recovered automatically.',
+            finished_at: nowIso,
+          });
+          updatedRows.push({ external_id: String(run.external_id) });
+        }
+      }
+      return { rows: updatedRows, rowCount: updatedRows.length };
+    }
+
+    if (upper.startsWith('INSERT INTO DISCOVERY_RUNS')) {
+      const extId = String(params[0]);
+      const workerId = String(params[1]);
+      const status = String(params[4]);
+      const idempotencyKey = String(params[3]);
+      if (status === 'running') {
+        const conflictRunning = Array.from(discoveryRuns.values()).find(
+          (r) => r.status === 'running' && r.external_id !== extId,
+        );
+        if (conflictRunning) {
+          throw new Error('duplicate key value violates unique constraint "idx_discovery_single_running_lock"');
+        }
+      }
+      const conflictIdem = Array.from(discoveryRuns.values()).find(
+        (r) => r.idempotency_key === idempotencyKey && r.external_id !== extId,
+      );
+      if (conflictIdem) {
+        throw new Error('duplicate key value violates unique constraint "discovery_runs_idempotency_key_key"');
+      }
+      discoveryRuns.set(extId, {
+        external_id: extId,
+        worker_id: workerId,
+        trigger_source: params[2],
+        idempotency_key: idempotencyKey,
+        status,
+        lock_expires_at: params[5],
+        categories_total: params[6],
+        categories_completed: params[7],
+        discovered_count: params[8],
+        free_rwanda_count: params[9],
+        rejected_shipping_count: params[10],
+        imported_count: params[11],
+        published_count: params[12],
+        updated_count: params[13],
+        unavailable_count: params[14],
+        exception_count: params[15],
+        duplicate_count: params[16],
+        failed_count: params[17],
+        error_message: params[18],
+        logs_json: JSON.parse(String(params[19] ?? '[]')),
+        started_at: params[20],
+        finished_at: params[21],
+      });
+      return { rows: [], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM DISCOVERY_RUNS')) {
+      const rows = Array.from(discoveryRuns.values()).sort((a, b) =>
+        String(b.started_at).localeCompare(String(a.started_at)),
+      );
+      return { rows, rowCount: rows.length };
+    }
+
+    if (upper.startsWith('UPDATE SWEEP_SETTINGS SET')) {
+      sweepSettings = {
+        ...sweepSettings,
+        default_markup_percent: params[0],
+        rounding_mode: params[1],
+        category_markup_overrides_json: JSON.parse(String(params[2] ?? '{}')),
+        publishing_mode: params[3],
+        auto_publish_require_free_rwanda: params[4],
+        monitor_interval_minutes: params[5],
+        max_requests_per_minute: params[6],
+        engine_status: params[7],
+        discovery_interval_minutes: params[8],
+        products_per_run: params[9],
+        destination_country: params[10],
+        min_supplier_price_usd: params[11],
+        max_supplier_price_usd: params[12],
+        min_seller_rating: params[13],
+        min_review_count: params[14],
+        max_delivery_days: params[15],
+        last_discovery_at: params[16],
+        next_discovery_at: params[17],
+        last_discovery_error: params[18],
+        api_quota_remaining: params[19],
+        api_quota_reset_at: params[20],
+        scheduler_heartbeat_at: params[21],
+        updated_by: params[22],
+        products_per_category: params[23],
+        daily_api_request_limit: params[24],
+        daily_api_requests_used: params[25],
+        daily_quota_reset_at: params[26],
+        min_quality_score: params[27],
+        max_imported_products: params[28],
+        enable_duplicate_detection: params[29],
+        max_retry_attempts: params[30],
+        retry_backoff_minutes: params[31],
+        updated_at: new Date().toISOString(),
+      };
+      return { rows: [], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM SWEEP_SETTINGS')) {
+      return { rows: [sweepSettings], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM DISCOVERY_CATEGORIES')) {
+      return { rows: discoveryCategories, rowCount: discoveryCategories.length };
+    }
+
+    if (upper.startsWith('INSERT INTO SWEEP_IMPORTED_PRODUCTS')) {
+      sweepItems.set(String(params[0]), { external_id: params[0], title: params[10] });
+      return { rows: [], rowCount: 1 };
+    }
+
+    if (upper.includes('FROM SWEEP_IMPORTED_PRODUCTS')) {
+      return { rows: Array.from(sweepItems.values()), rowCount: sweepItems.size };
+    }
+
+    if (upper.includes('FROM PRODUCT_CATEGORIES')) {
+      return { rows: productCategories, rowCount: productCategories.length };
+    }
+
+    return { rows: [], rowCount: 0 };
+  };
+
+  const mockClient = {
+    query: handleQuery,
+    release: () => undefined,
+  } as unknown as PoolClient;
+
+  const mockPool = {
+    query: handleQuery,
+    connect: async () => mockClient,
+    on: () => undefined,
+    end: async () => undefined,
+  } as unknown as Pool;
+
+  return {
+    mockPool,
+    workerLocks,
+    discoveryRuns,
+    setSweepSettings: (patch: Record<string, unknown>) => {
+      sweepSettings = { ...sweepSettings, ...patch };
+    },
+  };
+}
+
+test('Concurrent PG workers: lock prevents simultaneous execution across processes and parallel invocations', async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://markethub:secret@127.0.0.1:5432/rmh_test';
+  const pgMock = createWorkerConcurrencyPgMock();
+  setPoolForTest(pgMock.mockPool);
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+
+  try {
+    await withAliExpressEnv(
+      { appKey: 'test-key', appSecret: 'test-secret', trackingId: 'test-rw-track' },
+      async () => {
+        const storeA = new InternationalImportsStore(false);
+        const storeB = new InternationalImportsStore(false);
+
+        const lockA = await acquirePersistentWorkerLock({
+          store: storeA,
+          ownerId: 'worker-proc-A',
+          ttlMs: 120_000,
+        });
+        assert.equal(lockA.acquired, true);
+        assert.equal(lockA.lock.workerId, 'worker-proc-A');
+
+        // Separate process storeB cannot acquire worker lock OR run discovery while A holds PG lock
+        const lockB = await acquirePersistentWorkerLock({
+          store: storeB,
+          ownerId: 'worker-proc-B',
+          ttlMs: 120_000,
+        });
+        assert.equal(lockB.acquired, false);
+        assert.equal(lockB.lock.workerId, 'worker-proc-A');
+
+        const blockedB = await runAutonomousDiscoveryCycle({
+          store: storeB,
+          currencies: TEST_CURRENCIES,
+          workerId: 'worker-proc-B',
+          triggerSource: 'worker',
+          force: true,
+          explicitDevDb: devDb,
+          fetchImpl: async () => {
+            throw new Error('Blocked worker B must never call AliExpress API');
+          },
+        });
+        assert.equal(blockedB.ok, false);
+        assert.equal(blockedB.status, 'skipped_locked');
+
+        // Release Worker A's lock cleanly
+        await releasePersistentWorkerLock({ store: storeA, ownerId: 'worker-proc-A' });
+        assert.equal(pgMock.workerLocks.size, 0);
+
+        // Concurrent Promise.all race between A and B -> strictly 1 succeeds, 1 is skipped_locked
+        let releaseSlowFetch!: () => void;
+        const slowFetchGate = new Promise<void>((resolve) => {
+          releaseSlowFetch = resolve;
+        });
+
+        const slowSuccessFetch: typeof safeFetchExternal = async (_url, init) => {
+          await slowFetchGate;
+          const params = new URLSearchParams(String(init?.body ?? ''));
+          if (params.get('method') === 'aliexpress.affiliate.product.query') {
+            return makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            });
+          }
+          return makeFetchJson({});
+        };
+
+        const runA = runAutonomousDiscoveryCycle({
+          store: storeA,
+          currencies: TEST_CURRENCIES,
+          workerId: 'worker-race-A',
+          triggerSource: 'worker',
+          idempotencyKey: 'race-A',
+          force: true,
+          explicitDevDb: devDb,
+          fetchImpl: slowSuccessFetch,
+        });
+        // Give Worker A one microtask tick to persist its PG lock before Worker B races
+        await new Promise((r) => setTimeout(r, 25));
+        const runB = runAutonomousDiscoveryCycle({
+          store: storeB,
+          currencies: TEST_CURRENCIES,
+          workerId: 'worker-race-B',
+          triggerSource: 'worker',
+          idempotencyKey: 'race-B',
+          force: true,
+          explicitDevDb: devDb,
+          fetchImpl: slowSuccessFetch,
+        });
+
+        setTimeout(() => releaseSlowFetch(), 40);
+        const [resA, resB] = await Promise.all([runA, runB]);
+        assert.equal(resA.status, 'completed');
+        assert.equal(resB.status, 'skipped_locked');
+      },
+    );
+  } finally {
+    setPoolForTest(null);
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    cleanup();
+  }
+});
+
+test('Stale PG locks expire safely and recover crashed worker discovery runs', async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://markethub:secret@127.0.0.1:5432/rmh_test';
+  const pgMock = createWorkerConcurrencyPgMock();
+  setPoolForTest(pgMock.mockPool);
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+
+  try {
+    await withAliExpressEnv(
+      { appKey: 'test-key', appSecret: 'test-secret', trackingId: 'test-rw-track' },
+      async () => {
+        const pastIso = new Date(Date.now() - 45 * 60_000).toISOString();
+        const expiredIso = new Date(Date.now() - 25 * 60_000).toISOString();
+
+        // Simulate crashed worker-A leaving both an expired PG worker_lock and an expired 'running' discovery_run
+        pgMock.workerLocks.set('autonomous_discovery_worker', {
+          lock_name: 'autonomous_discovery_worker',
+          worker_id: 'crashed-worker-A',
+          acquired_at: pastIso,
+          expires_at: expiredIso,
+          metadata_json: { runId: 'drun-crashed-1' },
+        });
+        pgMock.discoveryRuns.set('drun-crashed-1', {
+          external_id: 'drun-crashed-1',
+          worker_id: 'crashed-worker-A',
+          trigger_source: 'worker',
+          idempotency_key: 'crashed-1',
+          status: 'running',
+          lock_expires_at: expiredIso,
+          categories_total: 1,
+          categories_completed: 0,
+          discovered_count: 0,
+          free_rwanda_count: 0,
+          rejected_shipping_count: 0,
+          imported_count: 0,
+          published_count: 0,
+          updated_count: 0,
+          unavailable_count: 0,
+          exception_count: 0,
+          duplicate_count: 0,
+          failed_count: 0,
+          error_message: null,
+          logs_json: [],
+          started_at: pastIso,
+          finished_at: null,
+        });
+
+        const freshStoreB = new InternationalImportsStore(false);
+        // Worker B takes over expired PG lock and updates worker_id to worker-B
+        const lockB = await acquirePersistentWorkerLock({
+          store: freshStoreB,
+          ownerId: 'worker-B',
+          ttlMs: 120_000,
+        });
+        assert.equal(lockB.acquired, true);
+        assert.equal(lockB.lock.workerId, 'worker-B');
+        assert.equal(pgMock.workerLocks.get('autonomous_discovery_worker')?.worker_id, 'worker-B');
+
+        // First recovery marks expired PG run as failed (finished_at = NOW()), so backoff waits
+        const recovery = await recoverStaleRunsAndRetryFailedJobs({
+          store: freshStoreB,
+          currencies: TEST_CURRENCIES,
+          workerId: 'worker-B',
+          explicitDevDb: devDb,
+          fetchImpl: async () =>
+            makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            }),
+        });
+        assert.equal(recovery.staleRecovered, 1);
+        assert.equal(pgMock.discoveryRuns.get('drun-crashed-1')?.status, 'failed');
+
+        // Advance finishedAt past 10m backoff -> next recovery pass executes automatic retry
+        freshStoreB.updateDiscoveryRun('drun-crashed-1', {
+          finishedAt: new Date(Date.now() - 15 * 60_000).toISOString(),
+        });
+        const recoveryRetry = await recoverStaleRunsAndRetryFailedJobs({
+          store: freshStoreB,
+          currencies: TEST_CURRENCIES,
+          workerId: 'worker-B',
+          explicitDevDb: devDb,
+          fetchImpl: async () =>
+            makeFetchJson({
+              aliexpress_affiliate_product_query_response: {
+                resp_result: { result: { products: { product: [] } } },
+              },
+            }),
+        });
+        assert.ok(recoveryRetry.retriedRun, 'Recovered stale run triggers retry cleanly after backoff');
+        assert.equal(recoveryRetry.retriedRun.status, 'completed');
+      },
+    );
+  } finally {
+    setPoolForTest(null);
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    cleanup();
+  }
+});
+
+test('Worker restart recovery via runWorkerCycle hydrates PG state, processes pending jobs, and recovers stale runs without losing state', async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://markethub:secret@127.0.0.1:5432/rmh_test';
+  const pgMock = createWorkerConcurrencyPgMock();
+  setPoolForTest(pgMock.mockPool);
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmh-worker-restart-'));
+  const repo = new DevPreviewRepository(path.join(tempDir, 'db.json'));
+  setRepositoryForTest(repo);
+
+  try {
+    await withAliExpressEnv(
+      { appKey: 'test-key', appSecret: 'test-secret', trackingId: 'test-rw-track' },
+      async () => {
+        // Future next_discovery_at prevents live network AliExpress fetch while verifying full hydration & recovery
+        const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+        const pastIso = new Date(Date.now() - 45 * 60_000).toISOString();
+        const expiredIso = new Date(Date.now() - 10 * 60_000).toISOString();
+
+        pgMock.setSweepSettings({
+          engine_status: 'PAUSED',
+          default_markup_percent: 15,
+          next_discovery_at: futureIso,
+        });
+        pgMock.discoveryRuns.set('drun-stale-restart', {
+          external_id: 'drun-stale-restart',
+          worker_id: 'old-worker-pid',
+          trigger_source: 'worker',
+          idempotency_key: 'stale-restart-1',
+          status: 'running',
+          lock_expires_at: expiredIso,
+          categories_total: 1,
+          categories_completed: 0,
+          discovered_count: 0,
+          free_rwanda_count: 0,
+          rejected_shipping_count: 0,
+          imported_count: 0,
+          published_count: 0,
+          updated_count: 0,
+          unavailable_count: 0,
+          exception_count: 0,
+          duplicate_count: 0,
+          failed_count: 0,
+          error_message: null,
+          logs_json: [],
+          started_at: pastIso,
+          finished_at: null,
+        });
+
+        // Queue a pending scan job before simulated worker restart
+        const connectors = await repo.listConnectors();
+        assert.ok(connectors.length > 0);
+        await repo.createScanJob({
+          connectorId: connectors[0].id,
+          connectorName: connectors[0].name,
+          triggerSource: 'scheduler',
+          maxAttempts: 3,
+          timeoutMs: 15_000,
+        });
+
+        // Brand-new store simulating fresh worker process after restart
+        const restartedStore = new InternationalImportsStore(false);
+        restartedStore.updateSweepConfig({ defaultMarkupPercent: 22, engineStatus: 'NEEDS_CONFIGURATION' }, 'local-default');
+        setInternationalImportsStoreForTest(restartedStore);
+
+        const processedCount = await runWorkerCycle({
+          includeEnabledEvenIfRecent: false,
+          workerId: 'restarted-worker-01',
+        });
+
+        assert.equal(processedCount, 1, 'Pending connector scan job survived restart and was executed');
+        assert.equal(
+          restartedStore.getSweepConfig().defaultMarkupPercent,
+          15,
+          'runWorkerCycle hydrated sweep_settings from PostgreSQL on startup',
+        );
+        assert.equal(
+          restartedStore.getSweepConfig().engineStatus,
+          'PAUSED',
+          'runWorkerCycle hydrated PAUSED engine_status from PG',
+        );
+        assert.equal(
+          pgMock.discoveryRuns.get('drun-stale-restart')?.status,
+          'failed',
+          'Stale running discovery run recovered cleanly after restart',
+        );
+        assert.equal(pgMock.workerLocks.size, 0, 'Worker lock released cleanly at end of cycle');
+      },
+    );
+  } finally {
+    setInternationalImportsStoreForTest(null);
+    setRepositoryForTest(null);
+    setPoolForTest(null);
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Failed job retries enforce persistent consecutive failure counts and bounded exponential backoff', async () => {
+  const { db: devDb, cleanup } = createIsolatedDevDb();
+  try {
+    await withAliExpressEnv(
+      { appKey: 'test-key', appSecret: 'test-secret', trackingId: 'test-rw-track' },
+      async () => {
+        const store = new InternationalImportsStore(false);
+        store.updateSweepConfig(
+          {
+            engineStatus: 'RUNNING',
+            retryBackoffMinutes: 10,
+            maxRetryAttempts: 3,
+          },
+          'admin@markethub.rw',
+        );
+
+        const noopFetch: typeof safeFetchExternal = async () =>
+          makeFetchJson({
+            aliexpress_affiliate_product_query_response: {
+              resp_result: { result: { products: { product: [] } } },
+            },
+          });
+
+        // 1 failure finished 11 min ago (> 10m * 2^0 = 10m) -> retries
+        const r1 = store.tryAcquireDiscoveryLock({
+          workerId: 'w-backoff',
+          triggerSource: 'worker',
+          idempotencyKey: 'backoff-1',
+          categoriesTotal: 1,
+        });
+        store.updateDiscoveryRun(r1.run!.id, {
+          status: 'failed',
+          finishedAt: new Date(Date.now() - 11 * 60_000).toISOString(),
+        });
+        const retry1 = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'w-backoff',
+          explicitDevDb: devDb,
+          fetchImpl: noopFetch,
+        });
+        assert.ok(retry1.retriedRun, '1st failure past 10m base backoff triggers retry');
+        assert.equal(retry1.retriedRun.status, 'completed');
+
+        // 2 consecutive failures after last completed run -> backoff = 10m * 2^(2-1) = 20m
+        const r2a = store.tryAcquireDiscoveryLock({
+          workerId: 'w-backoff',
+          triggerSource: 'worker',
+          idempotencyKey: 'backoff-2a',
+          categoriesTotal: 1,
+        });
+        store.updateDiscoveryRun(r2a.run!.id, {
+          status: 'failed',
+          finishedAt: new Date(Date.now() - 35 * 60_000).toISOString(),
+        });
+        const r2b = store.tryAcquireDiscoveryLock({
+          workerId: 'w-backoff',
+          triggerSource: 'worker',
+          idempotencyKey: 'backoff-2b',
+          categoriesTotal: 1,
+        });
+        // 15 minutes < 20m exponential backoff -> must defer retry
+        store.updateDiscoveryRun(r2b.run!.id, {
+          status: 'failed',
+          finishedAt: new Date(Date.now() - 15 * 60_000).toISOString(),
+        });
+
+        const deferred = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'w-backoff',
+          explicitDevDb: devDb,
+          fetchImpl: noopFetch,
+        });
+        assert.equal(deferred.retriedRun, null, '2nd consecutive failure inside 20m exponential backoff must wait');
+
+        // Advance r2b finishedAt to 22m ago (> 20m exponential backoff) -> retries
+        store.updateDiscoveryRun(r2b.run!.id, {
+          finishedAt: new Date(Date.now() - 22 * 60_000).toISOString(),
+        });
+        const retry2 = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'w-backoff',
+          explicitDevDb: devDb,
+          fetchImpl: noopFetch,
+        });
+        assert.ok(retry2.retriedRun, '2nd failure past 20m exponential backoff triggers retry');
+
+        // 3 consecutive failures >= maxRetryAttempts (3) -> never retries even after 180m
+        for (const key of ['cap-1', 'cap-2', 'cap-3']) {
+          const rk = store.tryAcquireDiscoveryLock({
+            workerId: 'w-backoff',
+            triggerSource: 'worker',
+            idempotencyKey: key,
+            categoriesTotal: 1,
+          });
+          store.updateDiscoveryRun(rk.run!.id, {
+            status: 'failed',
+            finishedAt: new Date(Date.now() - 180 * 60_000).toISOString(),
+          });
+        }
+        const capped = await recoverStaleRunsAndRetryFailedJobs({
+          store,
+          currencies: TEST_CURRENCIES,
+          workerId: 'w-backoff',
+          explicitDevDb: devDb,
+          fetchImpl: noopFetch,
+        });
+        assert.equal(capped.retriedRun, null, 'Must stop automatic retries once maxRetryAttempts (3) reached');
+      },
+    );
+  } finally {
+    cleanup();
   }
 });
 

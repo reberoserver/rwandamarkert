@@ -845,6 +845,31 @@ export function AdminProductSweepPanel({
     diagnostics?.missingFromPublicCatalogCount ?? analytics?.missingFromPublicCatalogCount ?? 0;
 
   const engineBadge = ENGINE_STATUS_BADGE[config?.engineStatus ?? 'NEEDS_CONFIGURATION'];
+  const latestRun = discoveryRuns[0] ?? null;
+  const workerRuntimeState: 'running' | 'locked' | 'failing' | 'idle' =
+    latestRun?.status === 'running' || runningDiscovery
+      ? 'running'
+      : workerLockStatus
+        ? 'locked'
+        : latestRun?.status === 'failed' || latestRun?.status === 'rate_limited' || Boolean(config?.lastDiscoveryError)
+          ? 'failing'
+          : 'idle';
+  const workerStateLabel =
+    workerRuntimeState === 'running'
+      ? 'Running'
+      : workerRuntimeState === 'locked'
+        ? `Locked (${workerLockStatus?.workerId ?? 'active'})`
+        : workerRuntimeState === 'failing'
+          ? 'Failing'
+          : 'Idle';
+  const workerStateClass =
+    workerRuntimeState === 'running'
+      ? 'text-blue-700'
+      : workerRuntimeState === 'locked'
+        ? 'text-amber-800'
+        : workerRuntimeState === 'failing'
+          ? 'text-rose-700'
+          : 'text-emerald-700';
 
   return (
     <div className="space-y-6">
@@ -884,9 +909,13 @@ export function AdminProductSweepPanel({
                 </strong>
               </span>
               <span>
+                Worker Status:{' '}
+                <strong className={workerStateClass}>{workerStateLabel}</strong>
+              </span>
+              <span>
                 Worker Lock:{' '}
                 <strong className={workerLockStatus ? 'text-amber-800' : 'text-emerald-700'}>
-                  {workerLockStatus ? `Locked (${workerLockStatus.workerId})` : 'Idle / Available'}
+                  {workerLockStatus ? `Locked (${workerLockStatus.workerId})` : 'Available'}
                 </strong>
               </span>
               {config?.apiQuotaRemaining != null ? (
