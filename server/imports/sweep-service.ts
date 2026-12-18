@@ -301,7 +301,7 @@ export async function persistSweepStateToPostgres(input: {
   historyEntry?: SweepPriceHistoryEntry;
   publicationHistoryEntry?: PublicationHistoryEntry;
   supplierStatusHistoryEntry?: SupplierStatusHistoryEntry;
-  workerLock?: { action: 'upsert' | 'release'; lock: WorkerLockRecord };
+  workerLock?: { action: 'upsert' | 'renew' | 'release'; lock: WorkerLockRecord };
   deletedItemId?: string;
 }): Promise<void> {
   if (!isPostgresConfigured()) return;
@@ -728,6 +728,20 @@ export async function persistSweepStateToPostgres(input: {
         await client.query(
           `DELETE FROM worker_locks WHERE lock_name = $1 AND worker_id = $2`,
           [lock.lockName, lock.workerId],
+        );
+      } else if (action === 'renew') {
+        await client.query(
+          `UPDATE worker_locks
+           SET expires_at = $3,
+               metadata_json = $4::jsonb
+           WHERE lock_name = $1
+             AND worker_id = $2`,
+          [
+            lock.lockName,
+            lock.workerId,
+            lock.expiresAt,
+            JSON.stringify({ runId: lock.runId ?? null }),
+          ],
         );
       } else {
         await client.query(
@@ -1227,12 +1241,16 @@ export async function runAutonomousDiscoveryCycle(input: {
   idempotencyKey?: string;
   force?: boolean;
   categorySlugs?: string[];
+  lockTtlMs?: number;
+  now?: () => number;
   fetchImpl?: typeof safeFetchExternal;
   explicitDevDb?: MarketHubDatabase | null;
   onAdminNotification?: (alert: SweepMonitorAlert) => Promise<void> | void;
 }): Promise<AutonomousDiscoveryCycleResult> {
   const { store, currencies, workerId, triggerSource } = input;
-  const nowIso = new Date().toISOString();
+  const getNowMs = input.now ?? (() => Date.now());
+  const lockTtlMs = Math.max(30_000, input.lockTtlMs ?? 300_000);
+  const nowIso = new Date(getNowMs()).toISOString();
   const creds = inspectAliExpressAutonomousCredentials();
 
   // Strictly block any discovery simulation if official AliExpress Affiliate credentials are missing
@@ -1315,10 +1333,10 @@ export async function runAutonomousDiscoveryCycle(input: {
 
   const idempotencyKey =
     input.idempotencyKey?.trim() ||
-    `auto-${triggerSource}-${Math.floor(Date.now() / 60_000)}-${selectedCategories.length}`;
+    `auto-${triggerSource}-${Math.floor(getNowMs() / 60_000)}-${selectedCategories.length}`;
 
   // Daily API request quota window check & 24h auto-reset
-  const nowMs = Date.now();
+  const nowMs = getNowMs();
   const quotaResetMs = currentConfig.dailyQuotaResetAt ? Date.parse(currentConfig.dailyQuotaResetAt) : 0;
   const dailyApiLimit = currentConfig.dailyApiRequestLimit ?? 2000;
   let dailyRequestsUsed =
@@ -1359,10 +1377,11 @@ export async function runAutonomousDiscoveryCycle(input: {
   }
 
   // Distributed lock acquisition (PG atomic lock when configured + in-memory/file lock)
-  const localLockBefore = store.getWorkerLock('autonomous_discovery_worker');
+  const localLockBefore = store.getWorkerLock('autonomous_discovery_worker', nowMs);
   const callerHeldLock = Boolean(localLockBefore && localLockBefore.workerId === workerId);
 
   if (isPostgresConfigured()) {
+    const nowPgIso = new Date(nowMs).toISOString();
     await withTransaction(async (client) => {
       // Recover expired stale locks in PostgreSQL before attempting acquisition
       await client.query(
@@ -1370,15 +1389,17 @@ export async function runAutonomousDiscoveryCycle(input: {
          SET status = 'failed',
              error_message = COALESCE(error_message, 'Worker lock expired before completion; recovered automatically.'),
              finished_at = NOW()
-         WHERE status = 'running' AND lock_expires_at <= NOW()`,
+         WHERE status = 'running' AND lock_expires_at <= $1`,
+        [nowPgIso],
       );
-      await client.query(`DELETE FROM worker_locks WHERE expires_at <= NOW()`).catch(() => undefined);
+      await client.query(`DELETE FROM worker_locks WHERE expires_at <= $1`, [nowPgIso]).catch(() => undefined);
     });
 
     const pgLockAcquire = await acquirePersistentWorkerLock({
       store,
       ownerId: workerId,
-      ttlMs: 300_000,
+      ttlMs: lockTtlMs,
+      nowMs,
     });
     if (!pgLockAcquire.acquired) {
       return {
@@ -1405,7 +1426,8 @@ export async function runAutonomousDiscoveryCycle(input: {
     triggerSource,
     idempotencyKey,
     categoriesTotal: selectedCategories.length,
-    lockTtlMs: 300_000,
+    lockTtlMs,
+    nowMs,
   });
 
   if (!lockRes.acquired || !lockRes.run) {
@@ -1433,8 +1455,9 @@ export async function runAutonomousDiscoveryCycle(input: {
   const run = lockRes.run;
   const workerLockRes = store.acquireWorkerLock({
     ownerId: workerId,
-    ttlMs: 300_000,
+    ttlMs: lockTtlMs,
     runId: run.id,
+    nowMs,
   });
   try {
     await persistSweepStateToPostgres({
@@ -1446,7 +1469,7 @@ export async function runAutonomousDiscoveryCycle(input: {
     store.updateDiscoveryRun(run.id, {
       status: 'failed',
       errorMessage: pgLockErr instanceof Error ? pgLockErr.message : 'PostgreSQL lock conflict.',
-      finishedAt: new Date().toISOString(),
+      finishedAt: new Date(getNowMs()).toISOString(),
     });
     if (!callerHeldLock) {
       await releasePersistentWorkerLock({ store, ownerId: workerId }).catch(() => undefined);
@@ -1488,7 +1511,55 @@ export async function runAutonomousDiscoveryCycle(input: {
   let failedCount = 0;
   let quotaRemaining: number | null = currentConfig.apiQuotaRemaining;
   let rateLimitedHit = false;
+  let lockLost = false;
   let lastError: string | null = null;
+
+  const checkpointCategoryProgress = async (updatedDcat?: DiscoveryCategoryConfig | null): Promise<boolean> => {
+    const checkpointNowMs = getNowMs();
+    const renewal = await renewPersistentWorkerLock({
+      store,
+      ownerId: workerId,
+      ttlMs: lockTtlMs,
+      runId: run.id,
+      nowMs: checkpointNowMs,
+    });
+
+    if (!renewal.renewed || !renewal.lock) {
+      lockLost = true;
+      failedCount += 1;
+      lastError = renewal.reason || `Worker "${workerId}" lost discovery lock ownership at checkpoint; aborting safely.`;
+      logs.push({
+        timestamp: new Date(checkpointNowMs).toISOString(),
+        level: 'error',
+        message: lastError,
+      });
+      return false;
+    }
+
+    const checkpointRun = store.updateDiscoveryRun(run.id, {
+      lockExpiresAt: renewal.lock.expiresAt,
+      categoriesCompleted,
+      discoveredCount,
+      freeRwandaCount,
+      rejectedShippingCount,
+      importedCount,
+      publishedCount,
+      updatedCount,
+      unavailableCount,
+      exceptionCount,
+      duplicateCount,
+      failedCount,
+      logs,
+    });
+
+    if (updatedDcat || checkpointRun) {
+      await persistSweepStateToPostgres({
+        discoveryCategory: updatedDcat ?? undefined,
+        discoveryRun: checkpointRun ?? undefined,
+      });
+    }
+    return true;
+  };
 
   const activeGenuineImportsCount = () =>
     store
@@ -1523,14 +1594,14 @@ export async function runAutonomousDiscoveryCycle(input: {
       rateLimitedHit = true;
       lastError = `Daily AliExpress API request limit (${dailyApiLimit}) reached mid-run.`;
       logs.push({
-        timestamp: new Date().toISOString(),
+        timestamp: new Date(getNowMs()).toISOString(),
         level: 'warn',
         message: lastError,
       });
       break;
     }
 
-    const catCheckIso = new Date().toISOString();
+    const catCheckIso = new Date(getNowMs()).toISOString();
     const runBudgetLeft = Math.max(1, currentConfig.productsPerRun - discoveredCount);
     const discoveryRes = await discoverAliExpressProductsForCategory({
       aliexpressCategoryId: dcat.aliexpressCategoryId,
@@ -1563,6 +1634,8 @@ export async function runAutonomousDiscoveryCycle(input: {
         break;
       }
       categoriesCompleted += 1;
+      const lockKept = await checkpointCategoryProgress(null);
+      if (!lockKept) break;
       continue;
     }
 
@@ -1909,10 +1982,11 @@ export async function runAutonomousDiscoveryCycle(input: {
         }
       }
 
-      // Decision Gate 1: Reject unavailable shipping OR paid/unverified shipping when strict free-RW policy is enabled
+      // Decision Gate 1: Reject unavailable shipping OR paid shipping under strict free-RW policy;
+      // preserve SHIPPING_UNVERIFIED items in manual review without inventing free shipping or rejecting as unavailable.
       if (
         shipEval.status === 'SHIPPING_UNAVAILABLE' ||
-        (!isFreeRwanda && currentConfig.autoPublishRequireFreeRwanda)
+        (shipEval.status === 'PAID_SHIPPING' && currentConfig.autoPublishRequireFreeRwanda)
       ) {
         built.importStatus = 'rejected_shipping';
         built.workflowStage = 'REJECTED';
@@ -1936,6 +2010,30 @@ export async function runAutonomousDiscoveryCycle(input: {
       }
 
       importedCount += 1;
+
+      if (shipEval.status === 'SHIPPING_UNVERIFIED' && currentConfig.autoPublishRequireFreeRwanda) {
+        built.importStatus = 'pending_review';
+        built.workflowStage = 'REVIEW_REQUIRED';
+        built.isPublished = false;
+        built.freeShippingEligible = false;
+        built.validationErrors = [candidate.shippingEvidence.reason];
+        built.exceptionReason =
+          'Rwanda shipping could not be verified by supplier API (shipping method unavailable or unconfirmed); held out of auto-publish without claiming free shipping.';
+        const unvPubHist: PublicationHistoryEntry = {
+          id: uid('pubh'),
+          sweepItemId: built.id,
+          markethubProductId: built.markethubProductId ?? null,
+          markethubListingId: built.markethubListingId ?? null,
+          action: 'held_shipping_unverified',
+          reason: built.exceptionReason,
+          actor: workerId,
+          createdAt: itemNow,
+        };
+        store.upsertSweepItem(built);
+        store.appendPublicationHistory(unvPubHist);
+        await persistSweepStateToPostgres({ item: built, publicationHistoryEntry: unvPubHist });
+        continue;
+      }
 
       // Decision Gate 2: Route low quality score, uncertain categorization, OR ambiguous canonical matches to Exception Review queue
       if (
@@ -2065,51 +2163,36 @@ export async function runAutonomousDiscoveryCycle(input: {
       message: `[${dcat.name}] Discovered ${catTotal} item(s), ${catFreeCount} verified FREE_TO_RWANDA.`,
     });
 
-    // Checkpoint discovery run progress + extend lock TTL
-    const checkpointRun = store.updateDiscoveryRun(run.id, {
-      lockExpiresAt: new Date(Date.now() + 300_000).toISOString(),
-      categoriesCompleted,
-      discoveredCount,
-      freeRwandaCount,
-      rejectedShippingCount,
-      importedCount,
-      publishedCount,
-      updatedCount,
-      unavailableCount,
-      exceptionCount,
-      duplicateCount,
-      failedCount,
-      logs,
-    });
-    store.acquireWorkerLock({ ownerId: workerId, ttlMs: 300_000, runId: run.id });
-    if (updatedDcat || checkpointRun) {
-      await persistSweepStateToPostgres({
-        discoveryCategory: updatedDcat ?? undefined,
-        discoveryRun: checkpointRun ?? undefined,
-      });
+    // Checkpoint discovery run progress + extend persistent PostgreSQL & in-memory lock TTL
+    const lockKept = await checkpointCategoryProgress(updatedDcat);
+    if (!lockKept) {
+      break;
     }
   }
   } catch (unexpectedErr) {
     failedCount += 1;
     lastError = unexpectedErr instanceof Error ? unexpectedErr.message : 'Unexpected discovery runtime error.';
     logs.push({
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(getNowMs()).toISOString(),
       level: 'error',
       message: lastError,
     });
   }
 
-  const finishedIso = new Date().toISOString();
-  const finalStatus: DiscoveryRunRecord['status'] = rateLimitedHit
-    ? 'rate_limited'
-    : failedCount > 0 && categoriesCompleted > 0
-      ? 'partial'
-      : failedCount > 0 && categoriesCompleted === 0
-        ? 'failed'
-        : 'completed';
+  const finishedNowMs = getNowMs();
+  const finishedIso = new Date(finishedNowMs).toISOString();
+  const finalStatus: DiscoveryRunRecord['status'] = lockLost
+    ? 'failed'
+    : rateLimitedHit
+      ? 'rate_limited'
+      : failedCount > 0 && categoriesCompleted > 0
+        ? 'partial'
+        : failedCount > 0 && categoriesCompleted === 0
+          ? 'failed'
+          : 'completed';
 
   const nextDiscoveryAt = new Date(
-    Date.now() + Math.max(15, currentConfig.discoveryIntervalMinutes) * 60_000,
+    finishedNowMs + Math.max(15, currentConfig.discoveryIntervalMinutes) * 60_000,
   ).toISOString();
 
   const completedRun = store.updateDiscoveryRun(run.id, {
@@ -2143,8 +2226,8 @@ export async function runAutonomousDiscoveryCycle(input: {
     workerId,
   );
 
-  const lockToRelease = callerHeldLock ? null : store.getWorkerLock();
-  if (!callerHeldLock) {
+  const lockToRelease = !callerHeldLock && !lockLost ? store.getWorkerLock('autonomous_discovery_worker', finishedNowMs) : null;
+  if (!callerHeldLock && !lockLost) {
     store.releaseWorkerLock('autonomous_discovery_worker', workerId);
   }
   await persistSweepStateToPostgres({
@@ -3158,14 +3241,17 @@ export async function acquirePersistentWorkerLock(input: {
   lockKey?: string;
   ttlMs?: number;
   runId?: string | null;
+  nowMs?: number;
 }): Promise<{ acquired: boolean; lock: WorkerLockRecord }> {
   const lockName = input.lockKey || 'autonomous_discovery_worker';
   const ttlMs = Math.max(30_000, input.ttlMs ?? 300_000);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   if (isPostgresConfigured()) {
-    const expiresAtIso = new Date(Date.now() + ttlMs).toISOString();
+    const expiresAtIso = new Date(nowMs + ttlMs).toISOString();
     const res = await withTransaction(async (client) => {
-      await client.query(`DELETE FROM worker_locks WHERE lock_name = $1 AND expires_at <= NOW()`, [lockName]);
+      await client.query(`DELETE FROM worker_locks WHERE lock_name = $1 AND expires_at <= $2`, [lockName, nowIso]);
       const up = await client.query<{
         lock_name: string;
         worker_id: string;
@@ -3174,15 +3260,19 @@ export async function acquirePersistentWorkerLock(input: {
         metadata_json: Record<string, unknown> | null;
       }>(
         `INSERT INTO worker_locks (lock_name, worker_id, acquired_at, expires_at, metadata_json)
-         VALUES ($1, $2, NOW(), $3, $4::jsonb)
+         VALUES ($1, $2, $3, $4, $5::jsonb)
          ON CONFLICT (lock_name) DO UPDATE SET
            worker_id = EXCLUDED.worker_id,
-           acquired_at = EXCLUDED.acquired_at,
+           acquired_at = CASE
+             WHEN worker_locks.worker_id = EXCLUDED.worker_id AND worker_locks.expires_at > $3
+               THEN worker_locks.acquired_at
+             ELSE EXCLUDED.acquired_at
+           END,
            expires_at = EXCLUDED.expires_at,
            metadata_json = EXCLUDED.metadata_json
-         WHERE worker_locks.worker_id = EXCLUDED.worker_id OR worker_locks.expires_at <= NOW()
+         WHERE worker_locks.worker_id = EXCLUDED.worker_id OR worker_locks.expires_at <= $3
          RETURNING lock_name, worker_id, acquired_at, expires_at, metadata_json`,
-        [lockName, input.ownerId, expiresAtIso, JSON.stringify({ runId: input.runId ?? null })],
+        [lockName, input.ownerId, nowIso, expiresAtIso, JSON.stringify({ runId: input.runId ?? null })],
       );
       if (up.rowCount && up.rows[0]) {
         const r = up.rows[0];
@@ -3218,19 +3308,149 @@ export async function acquirePersistentWorkerLock(input: {
             expiresAt: er.expires_at instanceof Date ? er.expires_at.toISOString() : String(er.expires_at),
             runId: existingMeta?.runId ? String(existingMeta.runId) : null,
           }
-        : input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: input.runId }).lock;
+        : input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: input.runId, nowMs }).lock;
       return {
         acquired: false,
         lock: fallbackLock,
       };
     });
     if (res.acquired) {
-      input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: res.lock.runId ?? null });
+      input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: res.lock.runId ?? null, nowMs });
     }
     return res;
   }
 
-  return input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: input.runId });
+  return input.store.acquireWorkerLock({ lockName, workerId: input.ownerId, ttlMs, runId: input.runId, nowMs });
+}
+
+/**
+ * Extends the expiry of an active worker lock ONLY when `worker_id` still matches the current owner.
+ * Never steals or overwrites a lock owned by another worker.
+ */
+export async function renewPersistentWorkerLock(input: {
+  store: InternationalImportsStore;
+  ownerId: string;
+  lockKey?: string;
+  ttlMs?: number;
+  runId?: string | null;
+  nowMs?: number;
+}): Promise<{ renewed: boolean; lock: WorkerLockRecord | null; reason?: string }> {
+  const lockName = input.lockKey || 'autonomous_discovery_worker';
+  const ttlMs = Math.max(30_000, input.ttlMs ?? 300_000);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAtIso = new Date(nowMs + ttlMs).toISOString();
+
+  if (isPostgresConfigured()) {
+    const res = await withTransaction(async (client) => {
+      const up = await client.query<{
+        lock_name: string;
+        worker_id: string;
+        acquired_at: Date | string;
+        expires_at: Date | string;
+        metadata_json: Record<string, unknown> | null;
+      }>(
+        `UPDATE worker_locks
+         SET expires_at = $3,
+             metadata_json = $4::jsonb
+         WHERE lock_name = $1
+           AND worker_id = $2
+           AND expires_at > $5
+         RETURNING lock_name, worker_id, acquired_at, expires_at, metadata_json`,
+        [lockName, input.ownerId, expiresAtIso, JSON.stringify({ runId: input.runId ?? null }), nowIso],
+      );
+
+      if (up.rowCount && up.rows[0]) {
+        if (input.runId) {
+          await client.query(
+            `UPDATE discovery_runs
+             SET lock_expires_at = $3
+             WHERE external_id = $1
+               AND worker_id = $2
+               AND status = 'running'`,
+            [input.runId, input.ownerId, expiresAtIso],
+          );
+        }
+        const r = up.rows[0];
+        const meta = r.metadata_json && typeof r.metadata_json === 'object' ? r.metadata_json : null;
+        return {
+          renewed: true,
+          lock: {
+            lockName: String(r.lock_name),
+            workerId: String(r.worker_id),
+            acquiredAt: r.acquired_at instanceof Date ? r.acquired_at.toISOString() : String(r.acquired_at),
+            expiresAt: r.expires_at instanceof Date ? r.expires_at.toISOString() : String(r.expires_at),
+            runId: meta?.runId ? String(meta.runId) : null,
+          } as WorkerLockRecord,
+        };
+      }
+
+      const existing = await client.query<{
+        lock_name: string;
+        worker_id: string;
+        acquired_at: Date | string;
+        expires_at: Date | string;
+        metadata_json: Record<string, unknown> | null;
+      }>(
+        `SELECT lock_name, worker_id, acquired_at, expires_at, metadata_json
+         FROM worker_locks
+         WHERE lock_name = $1
+         LIMIT 1`,
+        [lockName],
+      );
+      const er = existing.rows[0];
+      const existingMeta = er && er.metadata_json && typeof er.metadata_json === 'object' ? er.metadata_json : null;
+      const existingLock: WorkerLockRecord | null = er
+        ? {
+            lockName: String(er.lock_name),
+            workerId: String(er.worker_id),
+            acquiredAt: er.acquired_at instanceof Date ? er.acquired_at.toISOString() : String(er.acquired_at),
+            expiresAt: er.expires_at instanceof Date ? er.expires_at.toISOString() : String(er.expires_at),
+            runId: existingMeta?.runId ? String(existingMeta.runId) : null,
+          }
+        : null;
+      return {
+        renewed: false,
+        lock: existingLock,
+        reason: existingLock
+          ? `Lock ownership held by "${existingLock.workerId}" until ${existingLock.expiresAt}.`
+          : 'PostgreSQL worker lock expired or was released before checkpoint renewal.',
+      };
+    });
+
+    if (res.renewed && res.lock) {
+      input.store.acquireWorkerLock({
+        lockName,
+        workerId: input.ownerId,
+        ttlMs,
+        runId: res.lock.runId ?? input.runId ?? null,
+        nowMs,
+      });
+    }
+    return res;
+  }
+
+  const cur = input.store.getWorkerLock(lockName, nowMs);
+  if (!cur || cur.workerId !== input.ownerId) {
+    return {
+      renewed: false,
+      lock: cur,
+      reason: cur
+        ? `Lock ownership held by "${cur.workerId}" until ${cur.expiresAt}.`
+        : 'Worker lock expired or released before checkpoint renewal.',
+    };
+  }
+  const renewedLock = input.store.acquireWorkerLock({
+    lockName,
+    workerId: input.ownerId,
+    ttlMs,
+    runId: input.runId ?? cur.runId ?? null,
+    nowMs,
+  });
+  return {
+    renewed: renewedLock.acquired,
+    lock: renewedLock.lock,
+  };
 }
 
 export async function releasePersistentWorkerLock(input: {

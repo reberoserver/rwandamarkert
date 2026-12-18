@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type {
+  AliExpressConnectionDiagnostic,
+  AliExpressMethodProbe,
   AvailabilityStatus,
   CurrencyCode,
   EastAfricaImportCountry,
@@ -624,9 +626,69 @@ export interface AliExpressCategoryNode {
   parentCategoryId: string | null;
 }
 
+export interface AliExpressGatewayError extends Error {
+  httpStatus?: number | null;
+  apiCode?: string | null;
+  apiMessage?: string | null;
+  rateLimited?: boolean;
+  authError?: boolean;
+  permissionDenied?: boolean;
+  methodUnavailable?: boolean;
+}
+
+function classifyAliExpressError(code: string, msg: string, httpStatus: number | null): {
+  rateLimited: boolean;
+  authError: boolean;
+  permissionDenied: boolean;
+  methodUnavailable: boolean;
+} {
+  const lcCode = code.toLowerCase();
+  const lcMsg = msg.toLowerCase();
+  const rateLimited =
+    httpStatus === 429 ||
+    lcCode.includes('limit') ||
+    lcCode.includes('quota') ||
+    lcMsg.includes('rate') ||
+    lcMsg.includes('quota') ||
+    lcMsg.includes('limit');
+  const authError =
+    httpStatus === 401 ||
+    lcCode.includes('invalidappkey') ||
+    lcCode.includes('invalidsignature') ||
+    lcCode.includes('signature') ||
+    lcCode.includes('invalidtimestamp') ||
+    lcCode.includes('appkey') ||
+    lcMsg.includes('invalid signature') ||
+    lcMsg.includes('invalid appkey') ||
+    lcMsg.includes('app_key');
+  const methodUnavailable =
+    httpStatus === 404 ||
+    lcCode.includes('invalidmethod') ||
+    lcCode.includes('methodnotfound') ||
+    lcCode.includes('invalid-method') ||
+    lcMsg.includes('invalid method') ||
+    lcMsg.includes('method not found') ||
+    lcMsg.includes('not exist') ||
+    lcMsg.includes('not available') ||
+    lcMsg.includes('sku_id');
+  const permissionDenied =
+    httpStatus === 403 ||
+    methodUnavailable ||
+    lcCode.includes('permission') ||
+    lcCode.includes('unauthorized') ||
+    lcCode.includes('forbidden') ||
+    lcCode.includes('isv') ||
+    lcMsg.includes('permission') ||
+    lcMsg.includes('not authorized') ||
+    lcMsg.includes('not subscribed') ||
+    lcMsg.includes('access denied');
+
+  return { rateLimited, authError, permissionDenied, methodUnavailable };
+}
+
 /**
- * Shared signed caller for AliExpress Open Platform (IOP) gateway with rate-limit inspection
- * and bounded exponential retry on transient 429/5xx network responses.
+ * Shared signed caller for AliExpress Open Platform (IOP) gateway with rate-limit,
+ * authorization, and method-permission inspection.
  */
 export async function callAliExpressIopGateway(input: {
   method: string;
@@ -638,10 +700,11 @@ export async function callAliExpressIopGateway(input: {
 }): Promise<{
   json: Record<string, unknown>;
   quotaRemaining: number | null;
+  httpStatus: number;
 }> {
   const fetchFn = input.fetchImpl ?? safeFetchExternal;
   const maxAttempts = Math.min(3, Math.max(1, input.maxAttempts ?? 2));
-  let lastError: Error | null = null;
+  let lastError: AliExpressGatewayError | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const allParams: Record<string, string> = {
@@ -676,8 +739,9 @@ export async function callAliExpressIopGateway(input: {
       : null;
 
     if (resp.status === 429) {
-      const retryErr = new Error('AliExpress API rate limit (HTTP 429) reached.');
-      (retryErr as Error & { rateLimited?: boolean }).rateLimited = true;
+      const retryErr: AliExpressGatewayError = new Error('AliExpress API rate limit (HTTP 429) reached.');
+      retryErr.httpStatus = 429;
+      retryErr.rateLimited = true;
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
         lastError = retryErr;
@@ -687,7 +751,14 @@ export async function callAliExpressIopGateway(input: {
     }
 
     if (!resp.ok) {
-      const httpErr = new Error(`AliExpress Open Platform gateway returned HTTP ${resp.status}.`);
+      const httpErr: AliExpressGatewayError = new Error(
+        `AliExpress Open Platform gateway returned HTTP ${resp.status}.`,
+      );
+      httpErr.httpStatus = resp.status;
+      const cls = classifyAliExpressError('', `HTTP ${resp.status}`, resp.status);
+      httpErr.authError = cls.authError;
+      httpErr.permissionDenied = cls.permissionDenied;
+      httpErr.methodUnavailable = cls.methodUnavailable;
       if (resp.status >= 500 && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 350 * attempt));
         lastError = httpErr;
@@ -699,16 +770,21 @@ export async function callAliExpressIopGateway(input: {
     const json = (await resp.json()) as Record<string, unknown>;
     if (json.error_response && typeof json.error_response === 'object') {
       const errObj = json.error_response as Record<string, unknown>;
-      const code = String(errObj.code ?? 'unknown');
-      const msg = String(errObj.msg ?? 'Authorization or parameter error');
-      const apiErr = new Error(`AliExpress API error (${code}): ${msg}`);
-      if (code.toLowerCase().includes('limit') || msg.toLowerCase().includes('rate') || msg.toLowerCase().includes('quota')) {
-        (apiErr as Error & { rateLimited?: boolean }).rateLimited = true;
-      }
+      const code = String(errObj.sub_code || errObj.code || 'unknown');
+      const msg = String(errObj.sub_msg || errObj.msg || 'Authorization or parameter error');
+      const apiErr: AliExpressGatewayError = new Error(`AliExpress API error (${code}): ${msg}`);
+      const cls = classifyAliExpressError(code, msg, resp.status);
+      apiErr.httpStatus = resp.status;
+      apiErr.apiCode = code;
+      apiErr.apiMessage = msg;
+      apiErr.rateLimited = cls.rateLimited;
+      apiErr.authError = cls.authError;
+      apiErr.permissionDenied = cls.permissionDenied;
+      apiErr.methodUnavailable = cls.methodUnavailable;
       throw apiErr;
     }
 
-    return { json, quotaRemaining };
+    return { json, quotaRemaining, httpStatus: resp.status };
   }
 
   throw lastError ?? new Error('AliExpress Open Platform gateway call failed.');
@@ -723,6 +799,10 @@ export async function fetchAliExpressAffiliateCategories(
   ok: boolean;
   categories: AliExpressCategoryNode[];
   missingEnvVars: string[];
+  httpStatus: number | null;
+  apiCode: string | null;
+  authError: boolean;
+  permissionDenied: boolean;
   message: string;
 }> {
   const creds = inspectAliExpressAutonomousCredentials();
@@ -731,6 +811,10 @@ export async function fetchAliExpressAffiliateCategories(
       ok: false,
       categories: [],
       missingEnvVars: creds.missingEnvVars,
+      httpStatus: null,
+      apiCode: null,
+      authError: true,
+      permissionDenied: true,
       message: `Missing AliExpress Affiliate credentials (${creds.missingEnvVars.join(', ')}).`,
     };
   }
@@ -739,12 +823,13 @@ export async function fetchAliExpressAffiliateCategories(
   const trackingId = process.env[creds.trackingIdEnvVar]?.trim();
 
   try {
-    const { json } = await callAliExpressIopGateway({
+    const { json, httpStatus } = await callAliExpressIopGateway({
       method: 'aliexpress.affiliate.category.get',
       methodParams: trackingId ? { app_signature: trackingId } : {},
       appKey,
       appSecret,
       fetchImpl,
+      maxAttempts: 1,
     });
     const resp =
       (json.aliexpress_affiliate_category_get_response as Record<string, unknown> | undefined) ?? json;
@@ -769,13 +854,22 @@ export async function fetchAliExpressAffiliateCategories(
       ok: true,
       categories,
       missingEnvVars: [],
+      httpStatus,
+      apiCode: null,
+      authError: false,
+      permissionDenied: false,
       message: `Fetched ${categories.length} official AliExpress affiliate category nodes.`,
     };
   } catch (err) {
+    const gErr = err as AliExpressGatewayError;
     return {
       ok: false,
       categories: [],
       missingEnvVars: [],
+      httpStatus: gErr.httpStatus ?? null,
+      apiCode: gErr.apiCode ?? null,
+      authError: Boolean(gErr.authError),
+      permissionDenied: Boolean(gErr.permissionDenied),
       message: err instanceof Error ? err.message : 'Failed to fetch AliExpress categories.',
     };
   }
@@ -919,6 +1013,8 @@ export async function fetchAliExpressProductDetail(input: {
 /**
  * Checks shipping eligibility for a single AliExpress product (and optional SKU variant)
  * to the target destination country via `aliexpress.affiliate.product.shipping.get`.
+ * Never assumes free shipping and preserves SHIPPING_UNVERIFIED when the shipping method
+ * is unavailable or unauthorized on the publisher's AliExpress API tier.
  */
 export async function queryAliExpressProductShipping(input: {
   productId: string;
@@ -932,6 +1028,10 @@ export async function queryAliExpressProductShipping(input: {
   quotaRemaining: number | null;
   apiCallsMade: number;
   rateLimited: boolean;
+  methodUnavailable: boolean;
+  shippingApiStatus: 'verified' | 'method_unavailable' | 'missing_credentials' | 'error';
+  apiErrorCode: string | null;
+  errorMessage: string | null;
 }> {
   const creds = inspectAliExpressAutonomousCredentials();
   const destinationCountry = input.destinationCountry ?? 'RW';
@@ -940,22 +1040,27 @@ export async function queryAliExpressProductShipping(input: {
     return {
       shippingOption: {
         destinationCountry,
-        shipsToDestination: false,
+        shipsToDestination: true,
         shippingVerified: false,
         shippingCost: null,
         shippingCurrency: 'USD',
         freeShippingEligible: false,
-        freeShippingCondition: 'Credentials missing',
+        freeShippingCondition: 'AliExpress API credentials missing; Rwanda shipping unverified.',
         freeShippingMinOrderUsd: null,
+        rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
         estimatedDeliveryMinDays: null,
         estimatedDeliveryMaxDays: null,
-        carrierOrMethod: 'Unverified',
+        carrierOrMethod: 'Unverified (credentials missing)',
         isFastDelivery: false,
         lastVerifiedAt: now,
       },
       quotaRemaining: null,
       apiCallsMade: 0,
       rateLimited: false,
+      methodUnavailable: false,
+      shippingApiStatus: 'missing_credentials',
+      apiErrorCode: null,
+      errorMessage: 'Credentials missing',
     };
   }
 
@@ -965,6 +1070,7 @@ export async function queryAliExpressProductShipping(input: {
     product_id: input.productId,
     ship_to_country: destinationCountry,
     target_currency: input.targetCurrency ?? 'USD',
+    target_language: 'EN',
     quantity: String(Math.max(1, input.quantity ?? 1)),
   };
   if (input.skuId?.trim()) {
@@ -978,34 +1084,56 @@ export async function queryAliExpressProductShipping(input: {
       appKey,
       appSecret,
       fetchImpl: input.fetchImpl,
+      maxAttempts: 1,
     });
+    const parsedOption = parseAliExpressShippingResponse(shipResp.json, destinationCountry, now);
     return {
-      shippingOption: parseAliExpressShippingResponse(shipResp.json, destinationCountry, now),
+      shippingOption: parsedOption,
       quotaRemaining: shipResp.quotaRemaining,
       apiCallsMade: 1,
       rateLimited: false,
+      methodUnavailable: false,
+      shippingApiStatus: 'verified',
+      apiErrorCode: null,
+      errorMessage: null,
     };
   } catch (err) {
-    const rateLimited = Boolean((err as Error & { rateLimited?: boolean })?.rateLimited);
+    const gErr = err as AliExpressGatewayError;
+    const rateLimited = Boolean(gErr?.rateLimited);
+    const methodUnavailable = Boolean(gErr?.methodUnavailable || gErr?.permissionDenied);
+    const reasonText =
+      err instanceof Error
+        ? err.message
+        : 'Shipping API unavailable or returned an unverified response.';
     return {
       shippingOption: {
         destinationCountry,
-        shipsToDestination: false,
+        // Preserve unknown destination eligibility so evaluateRwandaShipping keeps SHIPPING_UNVERIFIED instead of SHIPPING_UNAVAILABLE
+        shipsToDestination: true,
         shippingVerified: false,
         shippingCost: null,
         shippingCurrency: 'USD',
         freeShippingEligible: false,
-        freeShippingCondition: null,
+        freeShippingCondition: methodUnavailable
+          ? `Shipping API method unavailable (${gErr?.apiCode || gErr?.httpStatus || 'permission'}); Rwanda shipping unverified.`
+          : 'Supplier shipping API response unverified; never claim free shipping.',
         freeShippingMinOrderUsd: null,
+        rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
         estimatedDeliveryMinDays: null,
         estimatedDeliveryMaxDays: null,
-        carrierOrMethod: 'Unverified shipping response',
+        carrierOrMethod: methodUnavailable
+          ? 'Shipping API unavailable (Unverified)'
+          : 'Unverified shipping response',
         isFastDelivery: false,
         lastVerifiedAt: now,
       },
       quotaRemaining: null,
       apiCallsMade: 1,
       rateLimited,
+      methodUnavailable,
+      shippingApiStatus: methodUnavailable ? 'method_unavailable' : 'error',
+      apiErrorCode: gErr?.apiCode ?? null,
+      errorMessage: reasonText,
     };
   }
 }
@@ -1158,40 +1286,74 @@ export async function discoverAliExpressProductsForCategory(input: {
 
     const candidates: AliExpressDiscoveredCandidate[] = [];
     const now = new Date().toISOString();
+    let shippingMethodUnavailableNote: string | null = null;
 
     for (const product of parsedProducts) {
       if (input.remainingApiBudget !== undefined && apiCallsMade >= input.remainingApiBudget) {
         break;
       }
-      const primarySku = product.variants.find((v) => v.available !== false && v.sku)?.sku;
-      const shipRes = await queryAliExpressProductShipping({
-        productId: product.externalProductId,
-        destinationCountry,
-        skuId: primarySku ?? null,
-        targetCurrency: 'USD',
-        quantity: 1,
-        fetchImpl: input.fetchImpl,
-      });
-      apiCallsMade += shipRes.apiCallsMade;
-      if (shipRes.quotaRemaining !== null) {
-        quotaRemaining = shipRes.quotaRemaining;
-      }
-      if (shipRes.rateLimited) {
-        const rateErr = new Error('AliExpress API rate limit (HTTP 429) reached.');
-        (rateErr as Error & { rateLimited?: boolean }).rateLimited = true;
-        throw rateErr;
+
+      let shippingOption: InternationalShippingOption;
+      let verificationSource: RwandaShippingEvidence['verificationSource'] = 'aliexpress_shipping_api';
+
+      if (shippingMethodUnavailableNote) {
+        verificationSource = 'aliexpress_product_api';
+        shippingOption = {
+          destinationCountry,
+          shipsToDestination: true,
+          shippingVerified: false,
+          shippingCost: null,
+          shippingCurrency: 'USD',
+          freeShippingEligible: false,
+          freeShippingCondition: shippingMethodUnavailableNote,
+          freeShippingMinOrderUsd: null,
+          rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
+          estimatedDeliveryMinDays: null,
+          estimatedDeliveryMaxDays: null,
+          carrierOrMethod: 'Shipping API unavailable (Unverified)',
+          isFastDelivery: false,
+          lastVerifiedAt: now,
+        };
+      } else {
+        const primarySku = product.variants.find((v) => v.available !== false && v.sku)?.sku ?? product.sku ?? null;
+        const shipRes = await queryAliExpressProductShipping({
+          productId: product.externalProductId,
+          destinationCountry,
+          skuId: primarySku,
+          targetCurrency: 'USD',
+          quantity: 1,
+          fetchImpl: input.fetchImpl,
+        });
+        apiCallsMade += shipRes.apiCallsMade;
+        if (shipRes.quotaRemaining !== null) {
+          quotaRemaining = shipRes.quotaRemaining;
+        }
+        if (shipRes.rateLimited) {
+          const rateErr = new Error('AliExpress API rate limit (HTTP 429) reached.');
+          (rateErr as Error & { rateLimited?: boolean }).rateLimited = true;
+          throw rateErr;
+        }
+        shippingOption = shipRes.shippingOption;
+        if (shipRes.methodUnavailable) {
+          verificationSource = 'aliexpress_product_api';
+          if (shipRes.apiErrorCode && !shipRes.apiErrorCode.toLowerCase().includes('sku')) {
+            shippingMethodUnavailableNote =
+              shippingOption.freeShippingCondition ||
+              `aliexpress.affiliate.product.shipping.get unavailable (${shipRes.apiErrorCode}); shipping unverified.`;
+          }
+        }
       }
 
-      const shippingOption = shipRes.shippingOption;
+      const hasAvailableVariant = product.variants.length === 0 || product.variants.some((v) => v.available !== false);
       const shippingEvidence = buildRwandaShippingEvidence({
         option: shippingOption,
         minOrderAmountUsd: shippingOption.freeShippingMinOrderUsd,
         minQuantity: shippingOption.freeShippingMinQuantity ?? null,
-        variantEligible:
-          shippingOption.shipsToDestination &&
-          (product.variants.length === 0 || product.variants.some((v) => v.available !== false)),
+        variantEligible: shippingOption.shippingVerified
+          ? shippingOption.shipsToDestination && hasAvailableVariant
+          : hasAvailableVariant,
         restrictions: shippingOption.deliveryRestrictions ?? null,
-        verificationSource: 'aliexpress_shipping_api',
+        verificationSource,
       });
 
       candidates.push({
@@ -1212,7 +1374,9 @@ export async function discoverAliExpressProductsForCategory(input: {
       apiCallsMade,
       rateLimited: false,
       retryAfterSeconds: null,
-      message: `Discovered ${candidates.length} candidate(s) in category ${input.aliexpressCategoryId} for ${destinationCountry}.`,
+      message: shippingMethodUnavailableNote
+        ? `Discovered ${candidates.length} candidate(s) in category ${input.aliexpressCategoryId}; shipping endpoint unavailable (${shippingMethodUnavailableNote}) so items remain SHIPPING_UNVERIFIED.`
+        : `Discovered ${candidates.length} candidate(s) in category ${input.aliexpressCategoryId} for ${destinationCountry}.`,
     };
   } catch (err) {
     const isRateLimited = Boolean((err as Error & { rateLimited?: boolean })?.rateLimited);
@@ -1295,39 +1459,14 @@ export async function syncAliExpressProductsForCountry(input: {
     const imported: InternationalImportProduct[] = [];
 
     for (const p of parsedProducts) {
-      let shippingOption: InternationalShippingOption;
-      try {
-        const shipJson = (
-          await callAliExpressIopGateway({
-            method: 'aliexpress.affiliate.product.shipping.get',
-            methodParams: {
-              product_id: p.externalProductId,
-              ship_to_country: input.destinationCountry,
-              target_currency: 'USD',
-              quantity: '1',
-            },
-            appKey,
-            appSecret,
-          })
-        ).json;
-        shippingOption = parseAliExpressShippingResponse(shipJson, input.destinationCountry, now);
-      } catch {
-        shippingOption = {
-          destinationCountry: input.destinationCountry,
-          shipsToDestination: false,
-          shippingVerified: false,
-          shippingCost: null,
-          shippingCurrency: 'USD',
-          freeShippingEligible: false,
-          freeShippingCondition: null,
-          freeShippingMinOrderUsd: null,
-          estimatedDeliveryMinDays: null,
-          estimatedDeliveryMaxDays: null,
-          carrierOrMethod: 'Unverified shipping response',
-          isFastDelivery: false,
-          lastVerifiedAt: now,
-        };
-      }
+      const shipRes = await queryAliExpressProductShipping({
+        productId: p.externalProductId,
+        destinationCountry: input.destinationCountry,
+        skuId: p.variants.find((v) => v.available !== false && v.sku)?.sku ?? p.sku ?? null,
+        targetCurrency: 'USD',
+        quantity: 1,
+      });
+      const shippingOption = shipRes.shippingOption;
 
       if (!shippingOption.shipsToDestination) {
         continue;
@@ -1457,3 +1596,242 @@ export function runAliExpressAdapterSelfTest(destinationCountry: EastAfricaImpor
       : 'AliExpress IOP adapter self-test failed.',
   };
 }
+
+/**
+ * Performs a real authenticated connection check against the AliExpress Open Platform IOP gateway
+ * (`aliexpress.affiliate.category.get`, `aliexpress.affiliate.product.query`, and optionally
+ * `aliexpress.affiliate.product.shipping.get` when a live product ID is returned).
+ * Never simulates API authorization or invents free shipping if shipping endpoints are unavailable.
+ */
+export async function testAliExpressGatewayConnection(input: {
+  destinationCountry: EastAfricaImportCountry;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<AliExpressConnectionDiagnostic> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  if (!creds.allCredentialsConfigured) {
+    return {
+      passed: false,
+      authorized: false,
+      credentialsConfigured: false,
+      missingEnvVars: creds.missingEnvVars,
+      responseStatus: null,
+      supportedMethods: [],
+      unavailableMethods: [],
+      missingPermissions: [...creds.missingEnvVars],
+      methodChecks: [],
+      message: `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}). Live API test aborted without simulation.`,
+    };
+  }
+
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const trackingId = process.env[creds.trackingIdEnvVar]!.trim();
+
+  const methodChecks: AliExpressMethodProbe[] = [];
+  const supportedMethods: string[] = [];
+  const unavailableMethods: AliExpressConnectionDiagnostic['unavailableMethods'] = [];
+  const missingPermissions: string[] = [];
+  let authorized = false;
+  let lastResponseStatus: number | null = null;
+  let sampleProduct: ParsedAliExpressProduct | null = null;
+
+  // 1. Probe aliexpress.affiliate.category.get (validates app_key & HMAC-SHA256 signature)
+  const catCheck = await fetchAliExpressAffiliateCategories(input.fetchImpl);
+  lastResponseStatus = catCheck.httpStatus ?? lastResponseStatus;
+  if (catCheck.ok) {
+    authorized = true;
+    supportedMethods.push('aliexpress.affiliate.category.get');
+    methodChecks.push({
+      method: 'aliexpress.affiliate.category.get',
+      required: true,
+      supported: true,
+      status: 'supported',
+      httpStatus: catCheck.httpStatus,
+      apiCode: null,
+      message: `Returned ${catCheck.categories.length} category node(s).`,
+    });
+  } else {
+    const status: AliExpressMethodProbe['status'] = catCheck.authError
+      ? 'auth_failed'
+      : catCheck.permissionDenied
+        ? 'unavailable'
+        : 'error';
+    if (!catCheck.authError && catCheck.permissionDenied) {
+      authorized = true;
+      unavailableMethods.push({
+        method: 'aliexpress.affiliate.category.get',
+        code: catCheck.apiCode,
+        httpStatus: catCheck.httpStatus,
+        message: catCheck.message,
+      });
+      missingPermissions.push('aliexpress.affiliate.category.get');
+    } else if (catCheck.authError) {
+      missingPermissions.push('api_authorization (check ALIEXPRESS_APP_KEY / ALIEXPRESS_APP_SECRET)');
+    }
+    methodChecks.push({
+      method: 'aliexpress.affiliate.category.get',
+      required: true,
+      supported: false,
+      status,
+      httpStatus: catCheck.httpStatus,
+      apiCode: catCheck.apiCode,
+      message: catCheck.message,
+    });
+  }
+
+  // 2. Probe aliexpress.affiliate.product.query (core catalog search endpoint)
+  try {
+    const queryResp = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.product.query',
+      methodParams: {
+        keywords: 'usb charger',
+        ship_to_country: input.destinationCountry,
+        target_currency: 'USD',
+        target_language: 'EN',
+        tracking_id: trackingId,
+        page_no: '1',
+        page_size: '1',
+      },
+      appKey,
+      appSecret,
+      fetchImpl: input.fetchImpl,
+      maxAttempts: 1,
+    });
+    lastResponseStatus = queryResp.httpStatus;
+    authorized = true;
+    const parsed = parseAliExpressProductQueryResponse(queryResp.json);
+    sampleProduct = parsed[0] ?? null;
+    supportedMethods.push('aliexpress.affiliate.product.query');
+    methodChecks.push({
+      method: 'aliexpress.affiliate.product.query',
+      required: true,
+      supported: true,
+      status: 'supported',
+      httpStatus: queryResp.httpStatus,
+      apiCode: null,
+      message: `Search endpoint responded HTTP ${queryResp.httpStatus} (${parsed.length} product sample returned).`,
+    });
+  } catch (err) {
+    const gErr = err as AliExpressGatewayError;
+    lastResponseStatus = gErr.httpStatus ?? lastResponseStatus;
+    const status: AliExpressMethodProbe['status'] = gErr.authError
+      ? 'auth_failed'
+      : gErr.rateLimited
+        ? 'rate_limited'
+        : gErr.permissionDenied || gErr.methodUnavailable
+          ? 'unavailable'
+          : 'error';
+    if (gErr.authError) {
+      authorized = false;
+      if (!missingPermissions.some((p) => p.startsWith('api_authorization'))) {
+        missingPermissions.push('api_authorization');
+      }
+    } else if (gErr.permissionDenied || gErr.methodUnavailable) {
+      unavailableMethods.push({
+        method: 'aliexpress.affiliate.product.query',
+        code: gErr.apiCode ?? null,
+        httpStatus: gErr.httpStatus ?? null,
+        message: gErr.message,
+      });
+      missingPermissions.push('aliexpress.affiliate.product.query');
+    }
+    methodChecks.push({
+      method: 'aliexpress.affiliate.product.query',
+      required: true,
+      supported: false,
+      status,
+      httpStatus: gErr.httpStatus ?? null,
+      apiCode: gErr.apiCode ?? null,
+      message: err instanceof Error ? err.message : 'product.query check failed.',
+    });
+  }
+
+  // 3. Probe optional aliexpress.affiliate.product.shipping.get if product.query returned a sample item
+  if (sampleProduct) {
+    const primarySku = sampleProduct.variants.find((v) => v.available !== false && v.sku)?.sku ?? sampleProduct.sku ?? null;
+    try {
+      const shipResp = await callAliExpressIopGateway({
+        method: 'aliexpress.affiliate.product.shipping.get',
+        methodParams: {
+          product_id: sampleProduct.externalProductId,
+          ship_to_country: input.destinationCountry,
+          target_currency: 'USD',
+          target_language: 'EN',
+          quantity: '1',
+          ...(primarySku ? { sku_id: primarySku } : {}),
+        },
+        appKey,
+        appSecret,
+        fetchImpl: input.fetchImpl,
+        maxAttempts: 1,
+      });
+      lastResponseStatus = shipResp.httpStatus;
+      supportedMethods.push('aliexpress.affiliate.product.shipping.get');
+      methodChecks.push({
+        method: 'aliexpress.affiliate.product.shipping.get',
+        required: false,
+        supported: true,
+        status: 'supported',
+        httpStatus: shipResp.httpStatus,
+        apiCode: null,
+        message: `Shipping endpoint responded HTTP ${shipResp.httpStatus} for destination ${input.destinationCountry}.`,
+      });
+    } catch (err) {
+      const gErr = err as AliExpressGatewayError;
+      lastResponseStatus = gErr.httpStatus ?? lastResponseStatus;
+      unavailableMethods.push({
+        method: 'aliexpress.affiliate.product.shipping.get',
+        code: gErr.apiCode ?? null,
+        httpStatus: gErr.httpStatus ?? null,
+        message: err instanceof Error ? err.message : 'Shipping endpoint unavailable.',
+      });
+      missingPermissions.push('aliexpress.affiliate.product.shipping.get');
+      methodChecks.push({
+        method: 'aliexpress.affiliate.product.shipping.get',
+        required: false,
+        supported: false,
+        status: gErr.rateLimited ? 'rate_limited' : 'unavailable',
+        httpStatus: gErr.httpStatus ?? null,
+        apiCode: gErr.apiCode ?? null,
+        message:
+          err instanceof Error
+            ? `${err.message} (Items preserve SHIPPING_UNVERIFIED without inventing free shipping.)`
+            : 'Shipping endpoint unavailable.',
+      });
+    }
+  } else {
+    methodChecks.push({
+      method: 'aliexpress.affiliate.product.shipping.get',
+      required: false,
+      supported: false,
+      status: 'not_probed',
+      httpStatus: null,
+      apiCode: null,
+      message: 'Not probed (product.query returned no sample product ID; unverified shipping preserves SHIPPING_UNVERIFIED).',
+    });
+  }
+
+  const productQuerySupported = supportedMethods.includes('aliexpress.affiliate.product.query');
+  const passed = authorized && productQuerySupported;
+  const message = !authorized
+    ? `AliExpress API authorization failed (HTTP ${lastResponseStatus ?? 'error'}). Check credentials and signature.`
+    : !productQuerySupported
+      ? `AliExpress API authorized, but required method aliexpress.affiliate.product.query is unavailable (${missingPermissions.join(', ') || 'check account permissions'}).`
+      : unavailableMethods.length > 0
+        ? `AliExpress API authorized (HTTP ${lastResponseStatus ?? 200}); supported=[${supportedMethods.join(', ')}]; unavailable=[${unavailableMethods.map((u) => u.method).join(', ')}] (SHIPPING_UNVERIFIED preserved).`
+        : `AliExpress live API verified (HTTP ${lastResponseStatus ?? 200}); supported=[${supportedMethods.join(', ')}].`;
+
+  return {
+    passed,
+    authorized,
+    credentialsConfigured: true,
+    missingEnvVars: [],
+    responseStatus: lastResponseStatus,
+    supportedMethods,
+    unavailableMethods,
+    missingPermissions,
+    methodChecks,
+    message,
+  };
+}
+

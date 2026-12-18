@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { MarketHubDatabase } from '../server/repositories/types.ts';
 import { closePool, isPostgresConfigured, withTransaction } from '../server/db/pool.ts';
 import { buildCoreReferenceData } from './seed.ts';
@@ -497,8 +498,23 @@ async function migrateJsonToPostgres() {
   console.log('[MigrateJSON] Safely migrated legacy JSON data into PostgreSQL.');
 }
 
-migrateJsonToPostgres().catch(async (err) => {
-  console.error('[MigrateJSON] Failed:', err);
-  await closePool();
-  process.exit(1);
-});
+function isDirectJsonMigrateRun(): boolean {
+  if (process.env.RMH_BUNDLE_ENTRY && process.env.RMH_BUNDLE_ENTRY !== 'migrate-json-to-pg') {
+    return false;
+  }
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isDirectJsonMigrateRun()) {
+  migrateJsonToPostgres().catch(async (err) => {
+    console.error('[MigrateJSON] Failed:', err);
+    await closePool();
+    process.exit(1);
+  });
+}

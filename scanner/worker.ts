@@ -3,12 +3,13 @@
  *
  * One-shot cron execution:
  *   npm run worker
- *   npx tsx scanner/worker.ts
+ *   node dist-server/worker.mjs
  *
  * Continuous background daemon with concurrency + scheduler polling:
- *   npx tsx scanner/worker.ts --daemon
+ *   node dist-server/worker.mjs --daemon
  */
 import 'dotenv/config';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -239,9 +240,16 @@ async function main() {
 }
 
 function isDirectCliRun(): boolean {
+  if (process.env.RMH_BUNDLE_ENTRY && process.env.RMH_BUNDLE_ENTRY !== 'worker') {
+    return false;
+  }
   const entryPath = process.argv[1];
   if (!entryPath) return false;
-  return path.resolve(entryPath) === path.resolve(fileURLToPath(import.meta.url));
+  try {
+    return fs.realpathSync(path.resolve(entryPath)) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entryPath) === path.resolve(fileURLToPath(import.meta.url));
+  }
 }
 
 if (isDirectCliRun()) {

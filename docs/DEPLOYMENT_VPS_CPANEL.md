@@ -64,15 +64,23 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 SQL
 ```
 
-### Step B — Run Schema Migrations & Seed Core Reference Data
+### Step B — Build, Run Schema Migrations & Seed Core Reference Data
 
 ```bash
-npm install
+npm ci --no-audit --no-fund
+npm run build
 npm run migrate
 npm run seed
 ```
 
-- `npm run migrate` executes `/database/migrations/001_initial_schema.sql` and `/database/migrations/002_phase2_enhancements.sql` inside transactions and records applied versions in `schema_migrations`.
+Optional production dependency prune (removes `tsx`, `esbuild`, `typescript`, and test devDependencies while keeping compiled `dist/` + `dist-server/`):
+
+```bash
+npm prune --omit=dev
+```
+
+- `npm run build` compiles both the React client bundle (`dist/`) and standalone Node.js production entrypoints (`dist-server/server.mjs`, `dist-server/worker.mjs`, `dist-server/migrate.mjs`, `dist-server/seed.mjs`, `dist-server/passenger.cjs`) with zero runtime dependency on `tsx`.
+- `npm run migrate` executes `/database/migrations/001` through `010` inside transactions and records applied versions in `schema_migrations`.
 - `npm run seed` idempotently populates countries, currencies, exchange rates, categories, subscription plans, and Rwanda marketplace connectors **without creating demo user accounts**.
 
 ### Step C — Optional Migration of Existing Phase 1 JSON Data
@@ -92,8 +100,10 @@ npm run migrate:json -- --skip-demo
 ### 1. Build Application
 
 ```bash
-npm ci
+npm ci --no-audit --no-fund
 npm run build
+# Optional: prune devDependencies after build so production only keeps runtime packages:
+npm prune --omit=dev
 ```
 
 ### 2. Configure systemd Service for Web Server
@@ -110,7 +120,7 @@ Type=simple
 User=www-data
 WorkingDirectory=/var/www/rwandamarkethub
 EnvironmentFile=/var/www/rwandamarkethub/.env
-ExecStart=/usr/bin/npx tsx server.ts
+ExecStart=/usr/bin/node /var/www/rwandamarkethub/dist-server/server.mjs
 Restart=always
 RestartSec=5
 
@@ -134,7 +144,7 @@ Type=simple
 User=www-data
 WorkingDirectory=/var/www/rwandamarkethub
 EnvironmentFile=/var/www/rwandamarkethub/.env
-ExecStart=/usr/bin/npx tsx scanner/worker.ts --daemon
+ExecStart=/usr/bin/node /var/www/rwandamarkethub/dist-server/worker.mjs --daemon
 Restart=always
 RestartSec=10
 
@@ -152,7 +162,7 @@ sudo systemctl enable --now rwandamarkethub-web rwandamarkethub-worker
 **Option 3b (Cron One-Shot):**
 
 ```cron
-0 */4 * * * cd /var/www/rwandamarkethub && /usr/bin/npx tsx scanner/worker.ts >> /var/log/rmh-worker.log 2>&1
+0 */4 * * * cd /var/www/rwandamarkethub && /usr/bin/node /var/www/rwandamarkethub/dist-server/worker.mjs >> /var/log/rmh-worker.log 2>&1
 ```
 
 ### 4. Configure Nginx Reverse Proxy + TLS
@@ -186,31 +196,35 @@ sudo certbot --nginx -d markethub.rw -d www.markethub.rw
 1. **Create PostgreSQL Database in cPanel**:
    - Open **PostgreSQL Databases** in cPanel.
    - Create database `cpaneluser_rwandamarkethub` and user `cpaneluser_rmh`, and grant all privileges.
-2. **Upload Repository & Create Startup Shim**:
+2. **Upload Repository & Build Production Artifacts**:
    - Upload project files to `/home/cpaneluser/rwandamarkethub` (via Git Version Control or File Manager).
-   - cPanel Phusion Passenger expects a JS startup file or custom command. Create a small `app.cjs` launcher or configure `npm run start` (`tsx server.ts`) if supported, OR build/bundle with `npx esbuild server.ts --bundle --platform=node --packages=external --outfile=dist-server.cjs` and set **Application startup file** to `dist-server.cjs`.
+   - If building on a CI runner or staging host and deploying only production dependencies (`npm ci --omit=dev`), copy the built `dist/` and `dist-server/` directories along with `package.json`, `package-lock.json`, and `database/`.
+   - In cPanel **Setup Node.js App**, set **Application startup file** to `dist-server/passenger.cjs` (a generated CommonJS Phusion Passenger shim that boots `dist-server/server.mjs` without needing `tsx`).
 3. **Configure Environment Variables in cPanel Node.js App UI**:
    - Set **Node.js version** to `20.x` or `22.x`.
    - Set **Application mode** to `Production`.
-   - Add environment variables: `NODE_ENV=production`, `DATABASE_URL=...`, `SESSION_SECRET=...`, `ALLOW_DEMO_ACCOUNTS=false`, and optional `GEMINI_API_KEY`.
-4. **Install Dependencies, Migrate & Build via cPanel Terminal**:
+   - Add environment variables: `NODE_ENV=production`, `DATABASE_URL=...`, `SESSION_SECRET=...`, `ALLOW_DEMO_ACCOUNTS=false`, `WORKER_CRON_SECRET=...`, `ALIEXPRESS_APP_KEY=...`, `ALIEXPRESS_APP_SECRET=...`, `ALIEXPRESS_TRACKING_ID=...`, and optional `GEMINI_API_KEY`.
+4. **Install Dependencies, Build, Migrate & Seed via cPanel Terminal**:
    ```bash
-   source /home/cpaneluser/nodevenv/rwandamarkethub/20/bin/activate
+   source /home/cpaneluser/nodevenv/rwandamarkethub/22/bin/activate
    cd /home/cpaneluser/rwandamarkethub
-   npm install
+   npm ci --no-audit --no-fund
+   npm run build
    npm run migrate
    npm run seed
-   npm run build
+   # Optional: prune devDependencies after building if desired:
+   npm prune --omit=dev
    ```
+   (If deploying prebuilt `dist/` and `dist-server/` directly to cPanel, run `npm ci --omit=dev --no-audit --no-fund`, then `npm run migrate && npm run seed`.)
    Restart the Node.js application from cPanel UI.
 5. **Configure cPanel Cron Job for Scanning Worker**:
-   - Open **Cron Jobs** in cPanel and add (e.g. every 6 hours):
-   ```bash
-   /home/cpaneluser/nodevenv/rwandamarkethub/20/bin/npx --prefix /home/cpaneluser/rwandamarkethub tsx /home/cpaneluser/rwandamarkethub/scanner/worker.ts >> /home/cpaneluser/logs/rmh-worker.log 2>&1
+   - Open **Cron Jobs** in cPanel and execute the compiled Node worker (no `tsx` required, every 15 minutes):
+   ```cron
+   */15 * * * * cd /home/cpaneluser/rwandamarkethub && /home/cpaneluser/nodevenv/rwandamarkethub/22/bin/node dist-server/worker.mjs >> /home/cpaneluser/logs/rmh-worker.log 2>&1
    ```
-   - Or, if preferred on shared hosting where CLI cron memory is restricted, set `WORKER_CRON_SECRET` in `.env` (`openssl rand -hex 32`) and invoke the persistent-locked HTTP cron endpoint securely:
-   ```bash
-   curl -fsS -X POST -H "X-Cron-Secret: $WORKER_CRON_SECRET" https://yourdomain.rw/api/worker/cron/run >> /home/cpaneluser/logs/rmh-cron-http.log 2>&1
+   - Or, on shared hosting where CLI cron memory limits apply, keep `WORKER_CRON_SECRET` in `.env` (`openssl rand -hex 32`) and invoke the persistent-locked HTTP cron endpoint securely:
+   ```cron
+   */15 * * * * curl -fsS -X POST -H "X-Cron-Secret: $WORKER_CRON_SECRET" https://yourdomain.rw/api/worker/cron/run >> /home/cpaneluser/logs/rmh-cron-http.log 2>&1
    ```
 
 ---

@@ -126,7 +126,15 @@ export function findTopLevelTransactionStatements(sql: string): string[] {
   return matches;
 }
 
-export function loadMigrationFiles(migrationsDir = path.resolve(process.cwd(), 'database/migrations')): string[] {
+export function resolveDefaultMigrationsDir(): string {
+  const cwdPath = path.resolve(process.cwd(), 'database/migrations');
+  if (fs.existsSync(cwdPath)) {
+    return cwdPath;
+  }
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../database/migrations');
+}
+
+export function loadMigrationFiles(migrationsDir = resolveDefaultMigrationsDir()): string[] {
   return fs
     .readdirSync(migrationsDir)
     .filter((f) => f.endsWith('.sql'))
@@ -140,7 +148,7 @@ export async function runMigrations(options: MigrationRunOptions = {}): Promise<
     );
   }
 
-  const migrationsDir = options.migrationsDir ?? path.resolve(process.cwd(), 'database/migrations');
+  const migrationsDir = options.migrationsDir ?? resolveDefaultMigrationsDir();
   const log = options.log ?? ((msg: string) => console.log(msg));
   const files = loadMigrationFiles(migrationsDir);
 
@@ -195,6 +203,9 @@ export async function runMigrations(options: MigrationRunOptions = {}): Promise<
 }
 
 function isDirectCliRun(): boolean {
+  if (process.env.RMH_BUNDLE_ENTRY && process.env.RMH_BUNDLE_ENTRY !== 'migrate') {
+    return false;
+  }
   const entry = process.argv[1];
   if (!entry) return false;
   try {

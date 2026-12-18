@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AliExpressConnectionDiagnostic,
   DiscoveryCategoryConfig,
   DiscoveryRunRecord,
   EastAfricaImportCountry,
@@ -23,11 +24,11 @@ import {
   ALIEXPRESS_OFFICIAL_METHODS,
   ALIEXPRESS_OPEN_PLATFORM_URL,
   ALIEXPRESS_PORTAL_URL,
-  fetchAliExpressAffiliateCategories,
   inspectAliExpressAutonomousCredentials,
   inspectSupplierCredentials,
   runAliExpressAdapterSelfTest,
   syncAliExpressProductsForCountry,
+  testAliExpressGatewayConnection,
 } from './aliexpress-adapter.ts';
 import { isEastAfricaImportCountry } from './estimator.ts';
 import { buildDefaultSweepConfig } from './markup.ts';
@@ -1966,6 +1967,12 @@ export class InternationalImportsStore {
     passed: boolean;
     credentialsConfigured: boolean;
     missingEnvVars: string[];
+    authorized: boolean;
+    responseStatus: number | null;
+    supportedMethods: string[];
+    unavailableMethods: AliExpressConnectionDiagnostic['unavailableMethods'];
+    missingPermissions: string[];
+    methodChecks: AliExpressConnectionDiagnostic['methodChecks'];
     message: string;
     log: InternationalSyncLog;
   }> {
@@ -1977,19 +1984,33 @@ export class InternationalImportsStore {
     const now = new Date().toISOString();
     let passed = false;
     let message = '';
+    let authorized = false;
+    let responseStatus: number | null = null;
+    let supportedMethods: string[] = [];
+    let unavailableMethods: AliExpressConnectionDiagnostic['unavailableMethods'] = [];
+    let missingPermissions: string[] = [...supplier.credentialConfig.missingEnvVars];
+    let methodChecks: AliExpressConnectionDiagnostic['methodChecks'] = [];
 
     if (supplier.supplierType === 'aliexpress_iop') {
-      const selfTest = runAliExpressAdapterSelfTest(destinationCountry);
-      if (options.verifyLiveApi && supplier.credentialConfig.allCredentialsConfigured) {
-        const liveCatCheck = await fetchAliExpressAffiliateCategories();
-        passed = selfTest.passed && liveCatCheck.ok;
-        message = liveCatCheck.ok
-          ? `Live AliExpress IOP gateway verified (${liveCatCheck.categories.length} category nodes returned).`
-          : `AliExpress live connection check failed: ${liveCatCheck.message}`;
+      if (options.verifyLiveApi || process.env.NODE_ENV === 'production') {
+        const liveDiagnostic = await testAliExpressGatewayConnection({ destinationCountry });
+        passed = liveDiagnostic.passed;
+        authorized = liveDiagnostic.authorized;
+        responseStatus = liveDiagnostic.responseStatus;
+        supportedMethods = liveDiagnostic.supportedMethods;
+        unavailableMethods = liveDiagnostic.unavailableMethods;
+        missingPermissions = liveDiagnostic.missingPermissions;
+        methodChecks = liveDiagnostic.methodChecks;
+        message = liveDiagnostic.message;
       } else {
-        passed = options.verifyLiveApi ? false : selfTest.passed;
+        const selfTest = runAliExpressAdapterSelfTest(destinationCountry);
+        passed = selfTest.passed;
+        authorized = false;
+        supportedMethods = [];
+        unavailableMethods = [];
+        missingPermissions = [...supplier.credentialConfig.missingEnvVars];
         message = supplier.credentialConfig.allCredentialsConfigured
-          ? `${selfTest.message} Credentials are configured in server environment.`
+          ? `${selfTest.message} Credentials are configured in server environment (non-live parser dry-run).`
           : `${selfTest.message} Missing credentials: ${supplier.credentialConfig.missingEnvVars.join(', ')}.`;
       }
     } else if (supplier.supplierType === 'demo_reference') {
@@ -1997,9 +2018,11 @@ export class InternationalImportsStore {
         (p) => p.supplierId === supplier.id && p.shippingOptions[destinationCountry]?.shipsToDestination,
       ).length;
       passed = count > 0;
+      authorized = true;
       message = `DEMO reference supplier healthy: ${count} sample product(s) with shipping rules for ${destinationCountry}.`;
     } else {
       passed = Boolean(supplier.endpointUrl && supplier.credentialConfig.allCredentialsConfigured);
+      authorized = passed;
       message = passed
         ? 'Authorised international partner feed endpoint and credentials are configured.'
         : 'Configure an authorised HTTPS partner feed URL and INTL_PARTNER_FEED_TOKEN before enabling.';
@@ -2025,6 +2048,12 @@ export class InternationalImportsStore {
       passed,
       credentialsConfigured: supplier.credentialConfig.allCredentialsConfigured,
       missingEnvVars: supplier.credentialConfig.missingEnvVars,
+      authorized,
+      responseStatus,
+      supportedMethods,
+      unavailableMethods,
+      missingPermissions,
+      methodChecks,
       message,
       log,
     };
@@ -2427,8 +2456,9 @@ export class InternationalImportsStore {
     idempotencyKey: string;
     categoriesTotal: number;
     lockTtlMs?: number;
+    nowMs?: number;
   }): { acquired: boolean; existingRun?: DiscoveryRunRecord; run?: DiscoveryRunRecord } {
-    const nowMs = Date.now();
+    const nowMs = input.nowMs ?? Date.now();
     this.recoverStaleDiscoveryRuns(nowMs);
 
     const existingIdem = this.state.discoveryRuns.find((r) => r.idempotencyKey === input.idempotencyKey);
@@ -2632,10 +2662,10 @@ export class InternationalImportsStore {
     this.persist();
   }
 
-  getWorkerLock(lockName = 'autonomous_discovery_worker'): WorkerLockRecord | null {
+  getWorkerLock(lockName = 'autonomous_discovery_worker', nowMs = Date.now()): WorkerLockRecord | null {
     const cur = this.state.workerLock;
     if (!cur || cur.lockName !== lockName) return null;
-    if (Date.parse(cur.expiresAt) <= Date.now()) {
+    if (Date.parse(cur.expiresAt) <= nowMs) {
       this.state.workerLock = null;
       this.persist();
       return null;
@@ -2650,10 +2680,11 @@ export class InternationalImportsStore {
     ownerId?: string;
     ttlMs?: number;
     runId?: string | null;
+    nowMs?: number;
   }): { acquired: boolean; lock: WorkerLockRecord } {
     const lockName = input.lockName || input.lockKey || 'autonomous_discovery_worker';
     const workerId = input.workerId || input.ownerId || 'worker';
-    const nowMs = Date.now();
+    const nowMs = input.nowMs ?? Date.now();
     const cur = this.state.workerLock;
     if (cur && cur.lockName === lockName && Date.parse(cur.expiresAt) > nowMs && cur.workerId !== workerId) {
       return { acquired: false, lock: { ...cur } };
@@ -2663,7 +2694,7 @@ export class InternationalImportsStore {
     const nextLock: WorkerLockRecord = {
       lockName,
       workerId,
-      acquiredAt: cur && cur.workerId === workerId ? cur.acquiredAt : nowIso,
+      acquiredAt: cur && cur.workerId === workerId && Date.parse(cur.expiresAt) > nowMs ? cur.acquiredAt : nowIso,
       expiresAt: expiresIso,
       runId: input.runId !== undefined ? input.runId : cur?.runId ?? null,
     };

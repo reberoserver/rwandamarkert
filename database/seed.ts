@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   BusinessIntelligencePlan,
   Category,
@@ -438,9 +441,21 @@ export function buildCoreReferenceData() {
   };
 }
 
-// Standalone CLI execution when invoked via `npm run seed`
-const isMain = process.argv[1]?.endsWith('seed.ts');
-if (isMain) {
+// Standalone CLI execution when invoked via `npm run seed` or `node dist-server/seed.mjs`
+function isDirectSeedRun(): boolean {
+  if (process.env.RMH_BUNDLE_ENTRY && process.env.RMH_BUNDLE_ENTRY !== 'seed') {
+    return false;
+  }
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isDirectSeedRun()) {
   (async () => {
     await import('dotenv/config');
     const { closePool, isPostgresConfigured, withTransaction } = await import('../server/db/pool.ts');

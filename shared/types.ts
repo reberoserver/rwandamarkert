@@ -1603,7 +1603,11 @@ export interface RwandaShippingEvidence {
   estimatedDeliveryMinDays: number | null;
   estimatedDeliveryMaxDays: number | null;
   restrictions: string | null;
-  verificationSource: 'aliexpress_shipping_api' | 'authorized_feed' | 'manual_url_check';
+  verificationSource:
+    | 'aliexpress_shipping_api'
+    | 'aliexpress_product_api'
+    | 'authorized_feed'
+    | 'manual_url_check';
   checkedAt: string;
   reason: string;
 }
@@ -1999,6 +2003,34 @@ export interface AutonomousDiscoveryOverview {
   credentialStatus: InternationalSupplierCredentialStatus;
   categories: Category[];
   marketplaceProducts: Array<{ id: string; name: string; brand: string; categoryId: string }>;
+}
+
+export interface AliExpressMethodProbe {
+  method: string;
+  required: boolean;
+  supported: boolean;
+  status: 'supported' | 'unavailable' | 'auth_failed' | 'rate_limited' | 'not_probed' | 'error';
+  httpStatus: number | null;
+  apiCode: string | null;
+  message: string;
+}
+
+export interface AliExpressConnectionDiagnostic {
+  passed: boolean;
+  authorized: boolean;
+  credentialsConfigured: boolean;
+  missingEnvVars: string[];
+  responseStatus: number | null;
+  supportedMethods: string[];
+  unavailableMethods: Array<{
+    method: string;
+    code: string | null;
+    httpStatus: number | null;
+    message: string;
+  }>;
+  missingPermissions: string[];
+  methodChecks: AliExpressMethodProbe[];
+  message: string;
 }
 
 

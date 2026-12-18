@@ -144,12 +144,16 @@ export function AdminInternationalImportsPanel({
       const resp = await fetch(`/api/admin/imports/suppliers/${encodeURIComponent(sup.id)}/test`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-        body: JSON.stringify({ destinationCountry: syncCountry }),
+        body: JSON.stringify({ destinationCountry: syncCountry, verifyLiveApi: true }),
       });
       const json = await resp.json();
       if (!resp.ok) throw new Error(json.error || 'Adapter test failed.');
       await loadOverview();
-      onFeedback(json.message);
+      if (json.passed) {
+        onFeedback(json.message);
+      } else {
+        onError(json.message);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Adapter test failed.');
     } finally {

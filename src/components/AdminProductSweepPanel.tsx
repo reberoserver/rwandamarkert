@@ -158,7 +158,14 @@ export function AdminProductSweepPanel({
   const [repairingLinks, setRepairingLinks] = useState(false);
   const [togglingDemo, setTogglingDemo] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
-  const [connectionTestResult, setConnectionTestResult] = useState<{ passed: boolean; message: string } | null>(null);
+  const [connectionTestResult, setConnectionTestResult] = useState<{
+    passed: boolean;
+    authorized?: boolean;
+    responseStatus?: number | null;
+    supportedMethods?: string[];
+    missingPermissions?: string[];
+    message: string;
+  } | null>(null);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
   const [lastRepairResult, setLastRepairResult] = useState<ImportVisibilityRepairResult | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -387,7 +394,14 @@ export function AdminProductSweepPanel({
       if (!resp.ok) throw new Error(json.error || 'AliExpress connection test failed.');
       const passed = Boolean(json.passed);
       const message = String(json.message || 'Connection test completed.');
-      setConnectionTestResult({ passed, message });
+      setConnectionTestResult({
+        passed,
+        authorized: typeof json.authorized === 'boolean' ? json.authorized : undefined,
+        responseStatus: typeof json.responseStatus === 'number' ? json.responseStatus : null,
+        supportedMethods: Array.isArray(json.supportedMethods) ? json.supportedMethods : [],
+        missingPermissions: Array.isArray(json.missingPermissions) ? json.missingPermissions : [],
+        message,
+      });
       if (passed) {
         onFeedback(message);
       } else {
@@ -980,13 +994,31 @@ export function AdminProductSweepPanel({
 
         {connectionTestResult ? (
           <div
-            className={`border rounded-lg px-3.5 py-2.5 text-xs ${
+            className={`border rounded-lg px-3.5 py-2.5 text-xs space-y-1 ${
               connectionTestResult.passed
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                 : 'border-amber-200 bg-amber-50 text-amber-900'
             }`}
           >
-            <strong>AliExpress Connection Check:</strong> {connectionTestResult.message}
+            <div>
+              <strong>AliExpress Connection Check:</strong> {connectionTestResult.message}
+            </div>
+            {(connectionTestResult.supportedMethods?.length || connectionTestResult.missingPermissions?.length || connectionTestResult.responseStatus !== null) ? (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] opacity-90">
+                {typeof connectionTestResult.authorized === 'boolean' ? (
+                  <span>Authorized: <strong>{connectionTestResult.authorized ? 'Yes' : 'No'}</strong></span>
+                ) : null}
+                {connectionTestResult.responseStatus !== null && connectionTestResult.responseStatus !== undefined ? (
+                  <span>HTTP Status: <strong className="tabular-nums">{connectionTestResult.responseStatus}</strong></span>
+                ) : null}
+                {connectionTestResult.supportedMethods && connectionTestResult.supportedMethods.length > 0 ? (
+                  <span>Supported: <span className="font-mono">{connectionTestResult.supportedMethods.join(', ')}</span></span>
+                ) : null}
+                {connectionTestResult.missingPermissions && connectionTestResult.missingPermissions.length > 0 ? (
+                  <span>Missing Permissions: <span className="font-mono">{connectionTestResult.missingPermissions.join(', ')}</span></span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

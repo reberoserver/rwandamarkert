@@ -969,13 +969,44 @@ function createStatefulPgMockPool() {
       return { rows: [], rowCount: 1 };
     }
     if (/UPDATE discovery_runs/i.test(q)) {
+      if (/SET lock_expires_at\s*=/i.test(q)) {
+        const run = discoveryRuns.find(
+          (r) => r.external_id === String(params[0]) && r.worker_id === String(params[1]) && r.status === 'running',
+        );
+        if (run) {
+          run.lock_expires_at = params[2];
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (/SET status\s*=\s*'failed'/i.test(q)) {
+        const cutoffMs = params.length >= 1 ? Date.parse(String(params[0])) : Date.now();
+        const updatedRows: Array<{ external_id: unknown }> = [];
+        for (const run of discoveryRuns) {
+          if (run.status === 'running' && Date.parse(String(run.lock_expires_at)) <= cutoffMs) {
+            run.status = 'failed';
+            run.finished_at = new Date().toISOString();
+            updatedRows.push({ external_id: run.external_id });
+          }
+        }
+        return { rows: updatedRows, rowCount: updatedRows.length };
+      }
       return { rows: [], rowCount: 0 };
     }
     if (/FROM discovery_runs/i.test(q)) {
       return { rows: discoveryRuns, rowCount: discoveryRuns.length };
     }
     if (/DELETE FROM worker_locks/i.test(q)) {
-      if (params.length >= 2) {
+      if (/WHERE lock_name\s*=\s*\$1\s+AND\s+expires_at\s*<=/i.test(q)) {
+        const lock = workerLocks.get(String(params[0]));
+        const cutoffMs = params.length >= 2 ? Date.parse(String(params[1])) : Date.now();
+        if (lock && Date.parse(lock.expires_at) <= cutoffMs) {
+          workerLocks.delete(String(params[0]));
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (/WHERE lock_name\s*=\s*\$1\s+AND\s+worker_id\s*=\s*\$2/i.test(q)) {
         const lock = workerLocks.get(String(params[0]));
         if (lock && lock.worker_id === String(params[1])) {
           workerLocks.delete(String(params[0]));
@@ -983,38 +1014,63 @@ function createStatefulPgMockPool() {
         }
         return { rows: [], rowCount: 0 };
       }
-      if (params.length === 1) {
-        const lock = workerLocks.get(String(params[0]));
-        if (lock && (!/EXPIRES_AT <= NOW/i.test(q) || Date.parse(lock.expires_at) <= Date.now())) {
-          workerLocks.delete(String(params[0]));
-          return { rows: [], rowCount: 1 };
+      if (/WHERE expires_at\s*<=/i.test(q)) {
+        const cutoffMs = params.length >= 1 ? Date.parse(String(params[0])) : Date.now();
+        let del = 0;
+        for (const [k, v] of workerLocks.entries()) {
+          if (Date.parse(v.expires_at) <= cutoffMs) {
+            workerLocks.delete(k);
+            del += 1;
+          }
         }
+        return { rows: [], rowCount: del };
+      }
+      if (/WHERE lock_name\s*=\s*\$1/i.test(q) && params.length >= 1) {
+        const had = workerLocks.delete(String(params[0]));
+        return { rows: [], rowCount: had ? 1 : 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/UPDATE worker_locks/i.test(q)) {
+      const lockName = String(params[0]);
+      const workerId = String(params[1]);
+      const expiresAt = String(params[2]);
+      const metaRaw = params[3];
+      const checkMs = params.length >= 5 ? Date.parse(String(params[4])) : null;
+      const existing = workerLocks.get(lockName);
+      if (
+        !existing ||
+        existing.worker_id !== workerId ||
+        (checkMs !== null && Date.parse(existing.expires_at) <= checkMs)
+      ) {
         return { rows: [], rowCount: 0 };
       }
-      let del = 0;
-      for (const [k, v] of workerLocks.entries()) {
-        if (Date.parse(v.expires_at) <= Date.now()) {
-          workerLocks.delete(k);
-          del += 1;
-        }
-      }
-      return { rows: [], rowCount: del };
+      const next = {
+        ...existing,
+        expires_at: expiresAt,
+        metadata_json: metaRaw ? JSON.parse(String(metaRaw)) : existing.metadata_json,
+      };
+      workerLocks.set(lockName, next);
+      return { rows: [next], rowCount: 1 };
     }
     if (/INSERT INTO worker_locks/i.test(q)) {
       const fiveParams = params.length >= 5;
       const lockName = String(params[0]);
       const workerId = String(params[1]);
-      const acquiredAt = fiveParams ? String(params[2]) : new Date().toISOString();
+      const nowIso = fiveParams ? String(params[2]) : new Date().toISOString();
+      const nowCompareMs = fiveParams ? Date.parse(nowIso) : Date.now();
       const expiresAt = String(fiveParams ? params[3] : params[2]);
       const metaRaw = fiveParams ? params[4] : params[3];
       const existing = workerLocks.get(lockName);
-      if (existing && existing.worker_id !== workerId && Date.parse(existing.expires_at) > Date.now()) {
+      if (existing && existing.worker_id !== workerId && Date.parse(existing.expires_at) > nowCompareMs) {
         return { rows: [], rowCount: 0 };
       }
+      const preserveAcquired =
+        existing && existing.worker_id === workerId && Date.parse(existing.expires_at) > nowCompareMs;
       const next = {
         lock_name: lockName,
         worker_id: workerId,
-        acquired_at: acquiredAt,
+        acquired_at: preserveAcquired ? existing.acquired_at : nowIso,
         expires_at: expiresAt,
         metadata_json: metaRaw ? JSON.parse(String(metaRaw)) : {},
       };

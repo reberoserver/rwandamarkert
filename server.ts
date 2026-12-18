@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import type {
   BiSubscriptionStatus,
   BusinessIntelAccessStatus,
@@ -4405,8 +4405,9 @@ export async function createMarketHubApp(options: {
   const isNodeTestRunner = process.env.NODE_ENV === 'test' || process.argv.includes('--test');
   const shouldServeClientAssets = options.serveClientAssets ?? !isNodeTestRunner;
   if (shouldServeClientAssets) {
-    // Mount Vite middlewares in development or serve production dist/
+    // Mount Vite middlewares dynamically in development or serve production dist/
     if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',
@@ -4468,11 +4469,23 @@ export async function startServer() {
   });
 }
 
-const isEntrypoint =
-  Boolean(process.argv[1]) &&
-  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+function isServerEntrypoint(): boolean {
+  if (process.env.RMH_BUNDLE_ENTRY && process.env.RMH_BUNDLE_ENTRY !== 'server') {
+    return false;
+  }
+  if (process.env.RMH_PASSENGER_ENTRY === '1') {
+    return true;
+  }
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(path.resolve(entry)) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
 
-if (isEntrypoint) {
+if (isServerEntrypoint()) {
   startServer().catch((err) => {
     console.error('Failed to start Rwanda MarketHub server:', err);
     process.exit(1);
