@@ -199,8 +199,19 @@ test('Real PostgreSQL end-to-end persistence: migrations, multi-pool lock conten
     });
     assert.equal(foreignRenew.renewed, false);
 
-    // Worker A renews past 5 minutes (> 300s from baseMs) while preserving acquiredAt
+    // Worker A renews before initial 5-minute TTL expires (at +180s -> expires at +480s),
+    // then renews again past the original 5-minute mark (at +360s -> expires at +660s) while preserving acquiredAt.
     setPoolForTest(schemaPoolA);
+    const renew3m = await renewPersistentWorkerLock({
+      store: storeA,
+      ownerId: 'pg-real-worker-A',
+      ttlMs: 300_000,
+      runId: 'drun-pg-real-1',
+      nowMs: baseMs + 180_000,
+    });
+    assert.equal(renew3m.renewed, true);
+    assert.equal(renew3m.lock?.acquiredAt, lockA.lock.acquiredAt);
+
     const renew5m = await renewPersistentWorkerLock({
       store: storeA,
       ownerId: 'pg-real-worker-A',
@@ -210,8 +221,9 @@ test('Real PostgreSQL end-to-end persistence: migrations, multi-pool lock conten
     });
     assert.equal(renew5m.renewed, true);
     assert.equal(renew5m.lock?.acquiredAt, lockA.lock.acquiredAt);
+    assert.ok(new Date(renew5m.lock!.expiresAt).getTime() > baseMs + 300_000);
 
-    // Simulated crash: leave expired lock at baseMs - 600_000 and expired discovery_run
+    // Simulated crash: leave expired lock at baseMs - 60_000 and expired discovery_run
     await releasePersistentWorkerLock({ store: storeA, ownerId: 'pg-real-worker-A' });
     const expiredIso = new Date(baseMs - 60_000).toISOString();
     await schemaPoolA.query(
@@ -224,6 +236,15 @@ test('Real PostgreSQL end-to-end persistence: migrations, multi-pool lock conten
        VALUES ('drun-crashed-real', 'crashed-real-worker', 'worker', 'idem-crashed-real', 'running', $1, 1)`,
       [expiredIso],
     );
+
+    // An already-expired lock must never be resurrectable via renewal
+    const expiredRenew = await renewPersistentWorkerLock({
+      store: storeA,
+      ownerId: 'crashed-real-worker',
+      ttlMs: 300_000,
+      nowMs: baseMs,
+    });
+    assert.equal(expiredRenew.renewed, false);
 
     // 4. Full real PG discovery -> shipping check -> 15% markup -> unified catalog SELECT
     process.env.ALIEXPRESS_APP_KEY = 'real-pg-test-key';
