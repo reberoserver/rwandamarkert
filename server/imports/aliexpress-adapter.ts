@@ -525,36 +525,40 @@ export function parseAliExpressShippingResponse(
     };
   }
 
-  const freightList: unknown[] = Array.isArray(result.ae_freight_Result_list)
-    ? result.ae_freight_Result_list
-    : Array.isArray(result.ae_freight_result_list)
-      ? result.ae_freight_result_list
-      : Array.isArray(result.freight_list)
-        ? result.freight_list
-        : Array.isArray(result.shipping_options)
-          ? result.shipping_options
-          : result.freight !== undefined ||
-              result.freight_value !== undefined ||
-              result.delivery_days !== undefined ||
-              result.estimated_delivery_time !== undefined ||
-              result.service_name !== undefined ||
-              result.shipping_method !== undefined
-            ? [result]
-            : [];
+  const explicitFreightList = [
+    result.ae_freight_Result_list,
+    result.ae_freight_result_list,
+    result.freight_list,
+    result.shipping_options,
+  ].find(Array.isArray) as unknown[] | undefined;
+  const freightList: unknown[] = explicitFreightList ?? (
+    result.freight !== undefined ||
+    result.freight_value !== undefined ||
+    result.delivery_days !== undefined ||
+    result.estimated_delivery_time !== undefined ||
+    result.service_name !== undefined ||
+    result.shipping_method !== undefined
+      ? [result]
+      : []
+  );
 
   if (freightList.length === 0) {
+    const explicitlyNoMethods = explicitFreightList !== undefined;
     return {
       destinationCountry,
-      shipsToDestination: false,
-      shippingVerified: true,
+      shipsToDestination: !explicitlyNoMethods,
+      shippingVerified: explicitlyNoMethods,
       shippingCost: null,
       shippingCurrency: 'USD',
       freeShippingEligible: false,
-      freeShippingCondition: null,
+      freeShippingCondition: explicitlyNoMethods
+        ? `AliExpress returned no shipping methods for ${destinationCountry}.`
+        : 'AliExpress did not return a verifiable shipping list.',
       freeShippingMinOrderUsd: null,
+      rwandaShippingStatus: explicitlyNoMethods ? 'SHIPPING_UNAVAILABLE' : 'SHIPPING_UNVERIFIED',
       estimatedDeliveryMinDays: null,
       estimatedDeliveryMaxDays: null,
-      carrierOrMethod: 'Does not ship to selected destination',
+      carrierOrMethod: explicitlyNoMethods ? 'No shipping methods returned' : 'Unverified shipping response',
       isFastDelivery: false,
       lastVerifiedAt: now,
     };
