@@ -2871,6 +2871,7 @@ export async function runSweepMonitoringCycle(input: {
           const primarySku = foundProd.variants.find((v) => v.sku)?.sku ?? item.sku ?? null;
           const shipRes = await queryAliExpressProductShipping({
             productId: foundProd.externalProductId,
+            targetSalePrice: foundProd.originalPrice,
             destinationCountry: item.shippingDestination,
             skuId: primarySku,
             fetchImpl: input.aliExpressFetch,
@@ -2998,7 +2999,7 @@ export async function runSweepMonitoringCycle(input: {
         rwandaShippingStatus: item.rwandaShippingStatus,
         shippingCost: item.shippingCost,
         availability: nextAvail,
-        note: imageDeadReason || 'Monitoring detected product unavailable — hidden from active storefront.',
+        note: imageDeadReason || 'Monitoring detected product unavailable â€” hidden from active storefront.',
         recordedAt: checkIso,
       };
       store.appendSweepHistory(unavailHistory);
@@ -3844,7 +3845,7 @@ export async function runImportVisibilityDiagnostics(input: {
   }
   if (missingFromPublicCatalogCount > 0) {
     actionableErrors.push(
-      `${missingFromPublicCatalogCount} published sweep product(s) are disconnected from unified products/product_listings — run "Repair Visibility Links".`,
+      `${missingFromPublicCatalogCount} published sweep product(s) are disconnected from unified products/product_listings â€” run "Repair Visibility Links".`,
     );
   }
   if (awaitingValidationCount > 0) {
@@ -3875,7 +3876,7 @@ export async function runImportVisibilityDiagnostics(input: {
     savedToPostgres:
       storageMode === 'postgres'
         ? 'PostgreSQL: SELECT COUNT(*) FROM sweep_imported_products'
-        : 'DevPreview JSON mode (PostgreSQL inactive — persisted in data/markethub-imports.json)',
+        : 'DevPreview JSON mode (PostgreSQL inactive â€” persisted in data/markethub-imports.json)',
     awaitingValidation:
       storageMode === 'postgres'
         ? `${srcPrefix}: SELECT COUNT(*) FROM sweep_imported_products WHERE is_duplicate = FALSE AND import_status IN ('pending_review','exception_review')`
@@ -4124,9 +4125,16 @@ export async function reverifySweepItemRwandaShipping(input: {
     existing.variants.find((v) => v.available !== false && v.sku)?.sku ??
     existing.sku ??
     null;
+  const supplierPriceUsd = convertCurrency(
+    existing.supplierPrice,
+    existing.supplierCurrency,
+    'USD',
+    currencies,
+  );
 
   const shipRes = await queryAliExpressProductShipping({
     productId: existing.supplierProductId,
+    targetSalePrice: supplierPriceUsd,
     destinationCountry,
     skuId: primarySku,
     targetCurrency: 'USD',
@@ -4134,12 +4142,6 @@ export async function reverifySweepItemRwandaShipping(input: {
     fetchImpl: input.fetchImpl,
   });
 
-  const supplierPriceUsd = convertCurrency(
-    existing.supplierPrice,
-    existing.supplierCurrency,
-    'USD',
-    currencies,
-  );
   const shipEval = evaluateRwandaShipping({
     destinationCountry,
     shipsToDestination: shipRes.shippingOption.shipsToDestination,
@@ -4264,5 +4266,6 @@ export async function reverifySweepItemRwandaShipping(input: {
     message,
   };
 }
+
 
 
