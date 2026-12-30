@@ -118,7 +118,7 @@ function parsePriceNumber(raw: unknown): number {
 function parseDeliveryWindowDays(raw: unknown): { min: number | null; max: number | null } {
   const text = String(raw ?? '').trim();
   if (!text) return { min: null, max: null };
-  const rangeMatch = text.match(/(\d{1,3})\s*[-â€“to]+\s*(\d{1,3})/i);
+  const rangeMatch = text.match(/(\d{1,3})\s*[-–to]+\s*(\d{1,3})/i);
   if (rangeMatch) {
     const a = Number(rangeMatch[1]);
     const b = Number(rangeMatch[2]);
@@ -1148,6 +1148,10 @@ export async function fetchAliExpressProductDetail(input: {
 export async function searchAliExpressAffiliateProducts(input: {
   keywords?: string;
   categoryId?: string;
+  minSalePrice?: number;
+  maxSalePrice?: number;
+  deliveryDays?: 3 | 5 | 7 | 10;
+  sort?: 'LAST_VOLUME_DESC' | 'SALE_PRICE_ASC' | 'SALE_PRICE_DESC';
   page?: number;
   pageSize?: number;
   country?: EastAfricaImportCountry;
@@ -1167,10 +1171,17 @@ export async function searchAliExpressAffiliateProducts(input: {
     tracking_id: 'aurum',
     page_no: String(Math.max(1, Math.min(100, Math.floor(input.page ?? 1)))),
     page_size: String(Math.max(1, Math.min(40, Math.floor(input.pageSize ?? 24)))),
-    sort: 'LAST_VOLUME_DESC',
+    sort: input.sort ?? 'LAST_VOLUME_DESC',
   };
   if (input.keywords?.trim()) params.keywords = input.keywords.trim().slice(0, 120);
   if (input.categoryId?.trim()) params.category_ids = input.categoryId.trim().slice(0, 80);
+  if (Number.isFinite(input.minSalePrice) && (input.minSalePrice ?? 0) >= 0) {
+    params.min_sale_price = String(Math.round(input.minSalePrice! * 100));
+  }
+  if (Number.isFinite(input.maxSalePrice) && (input.maxSalePrice ?? 0) >= 0) {
+    params.max_sale_price = String(Math.round(input.maxSalePrice! * 100));
+  }
+  if (input.deliveryDays) params.delivery_days = String(input.deliveryDays);
   try {
     const response = await callAliExpressIopGateway({
       method: 'aliexpress.affiliate.product.query',
@@ -1904,7 +1915,7 @@ export async function testAliExpressGatewayConnection(input: {
         status: 'not_probed',
         httpStatus: null,
         apiCode: null,
-        message: `Not probed â€” missing server env var(s): ${creds.missingEnvVars.join(', ')}.`,
+        message: `Not probed — missing server env var(s): ${creds.missingEnvVars.join(', ')}.`,
       })),
       message: `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}). Live API test aborted without simulation.`,
     };
