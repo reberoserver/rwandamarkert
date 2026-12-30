@@ -1226,6 +1226,7 @@ export async function queryAliExpressProductShipping(input: {
   targetSalePrice: number;
   destinationCountry?: EastAfricaImportCountry;
   skuId?: string | null;
+  taxRate?: number;
   targetCurrency?: CurrencyCode;
   quantity?: number;
   fetchImpl?: typeof safeFetchExternal;
@@ -1297,6 +1298,33 @@ export async function queryAliExpressProductShipping(input: {
     };
   }
 
+  if (!input.skuId?.trim()) {
+    return {
+      shippingOption: {
+        destinationCountry,
+        shipsToDestination: true,
+        shippingVerified: false,
+        shippingCost: null,
+        shippingCurrency: input.targetCurrency ?? 'USD',
+        freeShippingEligible: false,
+        freeShippingCondition: 'AliExpress requires a product SKU to verify shipping; no SKU was available.',
+        freeShippingMinOrderUsd: null,
+        rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
+        estimatedDeliveryMinDays: null,
+        estimatedDeliveryMaxDays: null,
+        carrierOrMethod: 'Unverified (SKU unavailable)',
+        isFastDelivery: false,
+        lastVerifiedAt: now,
+      },
+      quotaRemaining: null,
+      apiCallsMade: 0,
+      rateLimited: false,
+      methodUnavailable: false,
+      shippingApiStatus: 'error' as const,
+      apiErrorCode: null,
+      errorMessage: 'A product SKU is required to verify shipping.',
+    };
+  }
   const appKey = process.env[creds.appKeyEnvVar]!.trim();
   const appSecret = process.env[creds.appSecretEnvVar]!.trim();
   const params: Record<string, string> = {
@@ -1305,11 +1333,9 @@ export async function queryAliExpressProductShipping(input: {
     ship_to_country: destinationCountry,
     target_currency: input.targetCurrency ?? 'USD',
     target_language: 'EN',
-    quantity: String(Math.max(1, input.quantity ?? 1)),
+    tax_rate: String(Math.max(0, input.taxRate ?? 0)),
+    sku_id: input.skuId.trim(),
   };
-  if (input.skuId?.trim()) {
-    params.sku_id = input.skuId.trim();
-  }
 
   try {
     const shipResp = await callAliExpressIopGateway({
