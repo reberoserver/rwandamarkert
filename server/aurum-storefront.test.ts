@@ -15,6 +15,7 @@ const product = {
   product_main_image_url: 'https://ae01.alicdn.com/kf/test-image.jpg',
   target_sale_price: '12.50',
   target_sale_price_currency: 'USD',
+  sku_info_list: [{ sku_id: '1005001234567001', sku_property: 'Standard', sku_sale_price: '12.50' }],
 };
 
 function mockResponse(value: unknown, status = 200): Response {
@@ -80,16 +81,18 @@ test('Aurum product detail uses its tracking id', async () => {
   }
 });
 
-test('shipping request includes target_sale_price and unavailable shipping stays unverified', async () => {
+test('shipping request includes required price, SKU, and tax inputs and unavailable shipping stays unverified', async () => {
   const original = { key: process.env.ALIEXPRESS_APP_KEY, secret: process.env.ALIEXPRESS_APP_SECRET, tracking: process.env.ALIEXPRESS_TRACKING_ID };
   process.env.ALIEXPRESS_APP_KEY = 'test-key'; process.env.ALIEXPRESS_APP_SECRET = 'test-secret'; process.env.ALIEXPRESS_TRACKING_ID = 'default';
   let params = new URLSearchParams();
   try {
-    const result = await queryAliExpressProductShipping({ productId: product.product_id, targetSalePrice: 12.5, destinationCountry: 'RW', fetchImpl: (async (_url: string, init?: { body?: string | URLSearchParams }) => {
+    const result = await queryAliExpressProductShipping({ productId: product.product_id, targetSalePrice: 12.5, destinationCountry: 'RW', skuId: '1005001234567001', fetchImpl: (async (_url: string, init?: { body?: string | URLSearchParams }) => {
       params = new URLSearchParams(String(init?.body ?? ''));
       return mockResponse({ error_response: { code: '403', msg: 'permission denied' } }, 403);
     }) as never });
     assert.equal(params.get('target_sale_price'), '12.5');
+    assert.equal(params.get('sku_id'), '1005001234567001');
+    assert.equal(params.get('tax_rate'), '0');
     assert.equal(result.shippingApiStatus, 'method_unavailable');
     assert.equal(result.shippingOption.rwandaShippingStatus, 'SHIPPING_UNVERIFIED');
     assert.equal(result.shippingOption.shippingVerified, false);
@@ -108,3 +111,11 @@ test('missing shipping price does not call AliExpress and remains unverified', a
   assert.equal(result.shippingOption.rwandaShippingStatus, 'SHIPPING_UNVERIFIED');
 });
 
+
+test('missing product SKU does not call AliExpress and remains unverified', async () => {
+  let called = false;
+  const result = await queryAliExpressProductShipping({ productId: product.product_id, targetSalePrice: 12.5, fetchImpl: (async () => { called = true; return mockResponse({}); }) as never });
+  assert.equal(called, false);
+  assert.equal(result.shippingOption.rwandaShippingStatus, 'SHIPPING_UNVERIFIED');
+  assert.equal(result.shippingOption.freeShippingEligible, false);
+});
