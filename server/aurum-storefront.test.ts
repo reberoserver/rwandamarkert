@@ -42,12 +42,16 @@ test('Aurum product query uses tracking id aurum and returns only affiliate-link
   process.env.ALIEXPRESS_APP_KEY = 'test-key'; process.env.ALIEXPRESS_APP_SECRET = 'test-secret'; process.env.ALIEXPRESS_TRACKING_ID = 'default';
   let params = new URLSearchParams();
   try {
-    const result = await searchAliExpressAffiliateProducts({ keywords: 'lamp', fetchImpl: (async (_url, init) => {
+    const result = await searchAliExpressAffiliateProducts({ keywords: 'lamp', minSalePrice: 5, maxSalePrice: 25, deliveryDays: 7, sort: 'SALE_PRICE_ASC', fetchImpl: (async (_url: string, init?: { body?: string | URLSearchParams }) => {
       params = new URLSearchParams(String(init?.body ?? ''));
       return mockResponse({ aliexpress_affiliate_product_query_response: { resp_result: { result: { products: { product: [product] }, total_record_count: 1 } } } });
     }) as never });
     assert.equal(params.get('tracking_id'), 'aurum');
     assert.equal(params.get('keywords'), 'lamp');
+    assert.equal(params.get('min_sale_price'), '500');
+    assert.equal(params.get('max_sale_price'), '2500');
+    assert.equal(params.get('delivery_days'), '7');
+    assert.equal(params.get('sort'), 'SALE_PRICE_ASC');
     assert.equal(result.ok, true);
     assert.equal(result.products.length, 1);
     assert.equal(result.products[0].affiliateUrl, product.promotion_link);
@@ -63,7 +67,7 @@ test('Aurum product detail uses its tracking id', async () => {
   process.env.ALIEXPRESS_APP_KEY = 'test-key'; process.env.ALIEXPRESS_APP_SECRET = 'test-secret'; process.env.ALIEXPRESS_TRACKING_ID = 'default';
   let params = new URLSearchParams();
   try {
-    const result = await fetchAliExpressProductDetail({ productIds: [product.product_id], trackingId: 'aurum', fetchImpl: (async (_url, init) => {
+    const result = await fetchAliExpressProductDetail({ productIds: [product.product_id], trackingId: 'aurum', fetchImpl: (async (_url: string, init?: { body?: string | URLSearchParams }) => {
       params = new URLSearchParams(String(init?.body ?? ''));
       return mockResponse({ aliexpress_affiliate_productdetail_get_response: { resp_result: { result: { products: { product: [product] } } } } });
     }) as never });
@@ -81,7 +85,7 @@ test('shipping request includes target_sale_price and unavailable shipping stays
   process.env.ALIEXPRESS_APP_KEY = 'test-key'; process.env.ALIEXPRESS_APP_SECRET = 'test-secret'; process.env.ALIEXPRESS_TRACKING_ID = 'default';
   let params = new URLSearchParams();
   try {
-    const result = await queryAliExpressProductShipping({ productId: product.product_id, targetSalePrice: 12.5, destinationCountry: 'RW', fetchImpl: (async (_url, init) => {
+    const result = await queryAliExpressProductShipping({ productId: product.product_id, targetSalePrice: 12.5, destinationCountry: 'RW', fetchImpl: (async (_url: string, init?: { body?: string | URLSearchParams }) => {
       params = new URLSearchParams(String(init?.body ?? ''));
       return mockResponse({ error_response: { code: '403', msg: 'permission denied' } }, 403);
     }) as never });
