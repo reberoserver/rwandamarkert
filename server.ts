@@ -2705,7 +2705,7 @@ export async function createMarketHubApp(options: {
   app.get('/api/aurum/products/:id', rateLimit(60, 60_000), asyncHandler(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const id = String(req.params.id ?? '');
-    if (!/^\\d{5,30}$/.test(id)) { res.status(400).json({ error: 'Invalid product id.' }); return; }
+    if (!/^\d{5,30}$/.test(id)) { res.status(400).json({ error: 'Invalid product id.' }); return; }
     const result = await fetchAliExpressProductDetail({ productIds: [id], country: 'RW', targetCurrency: 'USD', trackingId: 'aurum' });
     const product = result.products.find((entry) => entry.externalProductId === id);
     if (!result.ok || !product) { res.status(404).json({ error: 'Product details are unavailable.' }); return; }
