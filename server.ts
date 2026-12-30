@@ -291,7 +291,7 @@ export async function createMarketHubApp(options: {
     assertProductionSecurityConfig();
   } catch (err) {
     console.warn(
-      '[AI Studio] SESSION_SECRET not configured â€” generating ephemeral runtime secret:',
+      '[AI Studio] SESSION_SECRET not configured — generating ephemeral runtime secret:',
       err instanceof Error ? err.message : err,
     );
     process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
@@ -305,7 +305,7 @@ export async function createMarketHubApp(options: {
       repo = getRepository();
     } catch (err) {
       console.warn(
-        '[AI Studio] PostgreSQL not configured â€” falling back to in-memory DevPreviewRepository:',
+        '[AI Studio] PostgreSQL not configured — falling back to in-memory DevPreviewRepository:',
         err instanceof Error ? err.message : err,
       );
       repo = new DevPreviewRepository();
@@ -316,7 +316,7 @@ export async function createMarketHubApp(options: {
       const health = await repo.healthCheck();
       if (!health.ok) {
         console.warn(
-          '[AI Studio] PostgreSQL is unreachable â€” falling back to in-memory DevPreviewRepository:',
+          '[AI Studio] PostgreSQL is unreachable — falling back to in-memory DevPreviewRepository:',
           health.error ?? 'connection failed',
         );
         repo = new DevPreviewRepository();
@@ -2687,6 +2687,14 @@ export async function createMarketHubApp(options: {
     const result = await searchAliExpressAffiliateProducts({
       keywords: typeof req.query.q === 'string' ? req.query.q : '',
       categoryId: typeof req.query.category === 'string' ? req.query.category : '',
+      minSalePrice: typeof req.query.minPrice === 'string' && req.query.minPrice.trim() ? Number(req.query.minPrice) : undefined,
+      maxSalePrice: typeof req.query.maxPrice === 'string' && req.query.maxPrice.trim() ? Number(req.query.maxPrice) : undefined,
+      deliveryDays: typeof req.query.deliveryDays === 'string' && ['3', '5', '7', '10'].includes(req.query.deliveryDays)
+        ? Number(req.query.deliveryDays) as 3 | 5 | 7 | 10
+        : undefined,
+      sort: typeof req.query.sort === 'string' && ['SALE_PRICE_ASC', 'SALE_PRICE_DESC'].includes(req.query.sort)
+        ? req.query.sort as 'SALE_PRICE_ASC' | 'SALE_PRICE_DESC'
+        : 'LAST_VOLUME_DESC',
       page: Number(req.query.page ?? 1),
       pageSize: 24,
       country: 'RW',
