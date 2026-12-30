@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   fetchAliExpressAffiliateCategories,
   fetchAliExpressProductDetail,
+  parseAliExpressShippingResponse,
   queryAliExpressProductShipping,
   searchAliExpressAffiliateProducts,
 } from './imports/aliexpress-adapter.ts';
@@ -118,4 +119,20 @@ test('missing product SKU does not call AliExpress and remains unverified', asyn
   assert.equal(called, false);
   assert.equal(result.shippingOption.rwandaShippingStatus, 'SHIPPING_UNVERIFIED');
   assert.equal(result.shippingOption.freeShippingEligible, false);
+});
+test('only an explicit empty shipping-method list verifies that Rwanda shipping is unavailable', () => {
+  const noMethods = parseAliExpressShippingResponse({
+    aliexpress_affiliate_product_shipping_get_response: {
+      resp_result: { result: { ship_to_country: 'RW', ae_freight_Result_list: [] } },
+    },
+  }, 'RW');
+  assert.equal(noMethods.shippingVerified, true);
+  assert.equal(noMethods.rwandaShippingStatus, 'SHIPPING_UNAVAILABLE');
+  assert.equal(noMethods.freeShippingEligible, false);
+
+  const malformed = parseAliExpressShippingResponse({
+    aliexpress_affiliate_product_shipping_get_response: { resp_result: { result: { ship_to_country: 'RW' } } },
+  }, 'RW');
+  assert.equal(malformed.shippingVerified, false);
+  assert.equal(malformed.rwandaShippingStatus, 'SHIPPING_UNVERIFIED');
 });
