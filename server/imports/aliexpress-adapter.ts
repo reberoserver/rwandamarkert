@@ -118,7 +118,7 @@ function parsePriceNumber(raw: unknown): number {
 function parseDeliveryWindowDays(raw: unknown): { min: number | null; max: number | null } {
   const text = String(raw ?? '').trim();
   if (!text) return { min: null, max: null };
-  const rangeMatch = text.match(/(\d{1,3})\s*[-–to]+\s*(\d{1,3})/i);
+  const rangeMatch = text.match(/(\d{1,3})\s*[-â€“to]+\s*(\d{1,3})/i);
   if (rangeMatch) {
     const a = Number(rangeMatch[1]);
     const b = Number(rangeMatch[2]);
@@ -1079,6 +1079,7 @@ export async function fetchAliExpressProductDetail(input: {
   productIds: string[];
   targetCurrency?: CurrencyCode;
   country?: EastAfricaImportCountry;
+  trackingId?: string;
   fetchImpl?: typeof safeFetchExternal;
 }): Promise<{
   ok: boolean;
@@ -1105,7 +1106,7 @@ export async function fetchAliExpressProductDetail(input: {
 
   const appKey = process.env[creds.appKeyEnvVar]!.trim();
   const appSecret = process.env[creds.appSecretEnvVar]!.trim();
-  const trackingId = process.env[creds.trackingIdEnvVar]!.trim();
+  const trackingId = input.trackingId?.trim() || process.env[creds.trackingIdEnvVar]!.trim();
 
   try {
     const { json, quotaRemaining } = await callAliExpressIopGateway({
@@ -1143,6 +1144,66 @@ export async function fetchAliExpressProductDetail(input: {
   }
 }
 
+/** Public, read-only Aurum catalog search. It never writes products into MarketHub. */
+export async function searchAliExpressAffiliateProducts(input: {
+  keywords?: string;
+  categoryId?: string;
+  page?: number;
+  pageSize?: number;
+  country?: EastAfricaImportCountry;
+  currency?: CurrencyCode;
+  fetchImpl?: typeof safeFetchExternal;
+}): Promise<{ ok: boolean; products: ParsedAliExpressProduct[]; totalRecordCount: number | null; message: string }> {
+  const creds = inspectAliExpressAutonomousCredentials();
+  if (!creds.allCredentialsConfigured) {
+    return { ok: false, products: [], totalRecordCount: null, message: 'AliExpress Affiliate API is not configured.' };
+  }
+  const appKey = process.env[creds.appKeyEnvVar]!.trim();
+  const appSecret = process.env[creds.appSecretEnvVar]!.trim();
+  const params: Record<string, string> = {
+    ship_to_country: input.country ?? 'RW',
+    target_currency: input.currency ?? 'USD',
+    target_language: 'EN',
+    tracking_id: 'aurum',
+    page_no: String(Math.max(1, Math.min(100, Math.floor(input.page ?? 1)))),
+    page_size: String(Math.max(1, Math.min(40, Math.floor(input.pageSize ?? 24)))),
+    sort: 'LAST_VOLUME_DESC',
+  };
+  if (input.keywords?.trim()) params.keywords = input.keywords.trim().slice(0, 120);
+  if (input.categoryId?.trim()) params.category_ids = input.categoryId.trim().slice(0, 80);
+  try {
+    const response = await callAliExpressIopGateway({
+      method: 'aliexpress.affiliate.product.query',
+      methodParams: params,
+      appKey,
+      appSecret,
+      fetchImpl: input.fetchImpl,
+    });
+    const envelope = parseAliExpressProductQueryEnvelope(response.json, Number(params.page_no), Number(params.page_size));
+    const products = envelope.products;
+    const needsLink = products.filter((product) => !product.hasPromotionLink);
+    if (needsLink.length) {
+      const generated = await generateAliExpressAffiliateLink({
+        sourceUrls: needsLink.map((product) => product.productUrl),
+        trackingId: 'aurum',
+        fetchImpl: input.fetchImpl,
+      });
+      for (const product of needsLink) {
+        const url = generated.links.get(product.productUrl);
+        if (url) { product.affiliateUrl = url; product.hasPromotionLink = true; }
+      }
+    }
+    return {
+      ok: true,
+      products: products.filter((product) => product.hasPromotionLink && product.affiliateUrl !== product.productUrl),
+      totalRecordCount: envelope.totalRecordCount,
+      message: 'Live AliExpress affiliate results.',
+    };
+  } catch {
+    return { ok: false, products: [], totalRecordCount: null, message: 'AliExpress product search is temporarily unavailable.' };
+  }
+}
+
 /**
  * Checks shipping eligibility for a single AliExpress product (and optional SKU variant)
  * to the target destination country via `aliexpress.affiliate.product.shipping.get`.
@@ -1151,6 +1212,7 @@ export async function fetchAliExpressProductDetail(input: {
  */
 export async function queryAliExpressProductShipping(input: {
   productId: string;
+  targetSalePrice: number;
   destinationCountry?: EastAfricaImportCountry;
   skuId?: string | null;
   targetCurrency?: CurrencyCode;
@@ -1169,6 +1231,33 @@ export async function queryAliExpressProductShipping(input: {
   const creds = inspectAliExpressAutonomousCredentials();
   const destinationCountry = input.destinationCountry ?? 'RW';
   const now = new Date().toISOString();
+  if (!Number.isFinite(input.targetSalePrice) || input.targetSalePrice <= 0) {
+    return {
+      shippingOption: {
+        destinationCountry,
+        shipsToDestination: true,
+        shippingVerified: false,
+        shippingCost: null,
+        shippingCurrency: input.targetCurrency ?? 'USD',
+        freeShippingEligible: false,
+        freeShippingCondition: 'A valid target sale price is required to verify shipping.',
+        freeShippingMinOrderUsd: null,
+        rwandaShippingStatus: 'SHIPPING_UNVERIFIED',
+        estimatedDeliveryMinDays: null,
+        estimatedDeliveryMaxDays: null,
+        carrierOrMethod: 'Unverified (sale price unavailable)',
+        isFastDelivery: false,
+        lastVerifiedAt: now,
+      },
+      quotaRemaining: null,
+      apiCallsMade: 0,
+      rateLimited: false,
+      methodUnavailable: false,
+      shippingApiStatus: 'error' as const,
+      apiErrorCode: null,
+      errorMessage: 'A valid target sale price is required to verify shipping.',
+    };
+  }
   if (!creds.allCredentialsConfigured) {
     return {
       shippingOption: {
@@ -1201,6 +1290,7 @@ export async function queryAliExpressProductShipping(input: {
   const appSecret = process.env[creds.appSecretEnvVar]!.trim();
   const params: Record<string, string> = {
     product_id: input.productId,
+    target_sale_price: String(input.targetSalePrice),
     ship_to_country: destinationCountry,
     target_currency: input.targetCurrency ?? 'USD',
     target_language: 'EN',
@@ -1484,6 +1574,7 @@ export async function discoverAliExpressProductsForCategory(input: {
         const primarySku = product.variants.find((v) => v.available !== false && v.sku)?.sku ?? product.sku ?? null;
         const shipRes = await queryAliExpressProductShipping({
           productId: product.externalProductId,
+          targetSalePrice: product.originalPrice,
           destinationCountry,
           skuId: primarySku,
           targetCurrency: 'USD',
@@ -1638,6 +1729,7 @@ export async function syncAliExpressProductsForCountry(input: {
     for (const p of parsedProducts) {
       const shipRes = await queryAliExpressProductShipping({
         productId: p.externalProductId,
+        targetSalePrice: p.originalPrice,
         destinationCountry: input.destinationCountry,
         skuId: p.variants.find((v) => v.available !== false && v.sku)?.sku ?? p.sku ?? null,
         targetCurrency: 'USD',
@@ -1812,7 +1904,7 @@ export async function testAliExpressGatewayConnection(input: {
         status: 'not_probed',
         httpStatus: null,
         apiCode: null,
-        message: `Not probed — missing server env var(s): ${creds.missingEnvVars.join(', ')}.`,
+        message: `Not probed â€” missing server env var(s): ${creds.missingEnvVars.join(', ')}.`,
       })),
       message: `AliExpress Affiliate API credentials missing (${creds.missingEnvVars.join(', ')}). Live API test aborted without simulation.`,
     };
@@ -2254,4 +2346,5 @@ export async function testAliExpressGatewayConnection(input: {
     message,
   };
 }
+
 
