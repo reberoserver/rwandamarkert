@@ -74,8 +74,12 @@ import {
   isEastAfricaImportCountry,
 } from './server/imports/estimator.ts';
 import {
+  fetchAliExpressProductDetail,
   fetchAliExpressAffiliateCategories,
+  generateAliExpressAffiliateLink,
   inspectAliExpressAutonomousCredentials,
+  queryAliExpressProductShipping,
+  searchAliExpressAffiliateProducts,
   testAliExpressGatewayConnection,
 } from './server/imports/aliexpress-adapter.ts';
 import {
@@ -287,7 +291,7 @@ export async function createMarketHubApp(options: {
     assertProductionSecurityConfig();
   } catch (err) {
     console.warn(
-      '[AI Studio] SESSION_SECRET not configured — generating ephemeral runtime secret:',
+      '[AI Studio] SESSION_SECRET not configured â€” generating ephemeral runtime secret:',
       err instanceof Error ? err.message : err,
     );
     process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
@@ -301,7 +305,7 @@ export async function createMarketHubApp(options: {
       repo = getRepository();
     } catch (err) {
       console.warn(
-        '[AI Studio] PostgreSQL not configured — falling back to in-memory DevPreviewRepository:',
+        '[AI Studio] PostgreSQL not configured â€” falling back to in-memory DevPreviewRepository:',
         err instanceof Error ? err.message : err,
       );
       repo = new DevPreviewRepository();
@@ -312,7 +316,7 @@ export async function createMarketHubApp(options: {
       const health = await repo.healthCheck();
       if (!health.ok) {
         console.warn(
-          '[AI Studio] PostgreSQL is unreachable — falling back to in-memory DevPreviewRepository:',
+          '[AI Studio] PostgreSQL is unreachable â€” falling back to in-memory DevPreviewRepository:',
           health.error ?? 'connection failed',
         );
         repo = new DevPreviewRepository();
@@ -2669,6 +2673,57 @@ export async function createMarketHubApp(options: {
   // INTERNATIONAL IMPORTS MODULE (Affiliate Discovery & Cross-Border Estimator)
   // =========================================================================
 
+  // Aurum is a separate, read-only affiliate storefront. These routes never persist
+  // products into MarketHub or invoke discovery, review, import, or publish workflows.
+  app.get('/api/aurum/categories', rateLimit(60, 60_000), asyncHandler(async (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    const result = await fetchAliExpressAffiliateCategories();
+    if (!result.ok) { res.status(502).json({ error: 'Categories are temporarily unavailable.' }); return; }
+    res.json({ categories: result.categories.map(({ categoryId, categoryName, parentCategoryId }) => ({ categoryId, categoryName, parentCategoryId })) });
+  }));
+
+  app.get('/api/aurum/products', rateLimit(60, 60_000), asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await searchAliExpressAffiliateProducts({
+      keywords: typeof req.query.q === 'string' ? req.query.q : '',
+      categoryId: typeof req.query.category === 'string' ? req.query.category : '',
+      page: Number(req.query.page ?? 1),
+      pageSize: 24,
+      country: 'RW',
+      currency: 'USD',
+    });
+    if (!result.ok) { res.status(502).json({ error: result.message }); return; }
+    res.json({ total: result.totalRecordCount, products: result.products.map((product) => ({
+      id: product.externalProductId, title: product.title, description: product.description,
+      imageUrl: product.imageUrl, images: product.images, price: product.originalPrice,
+      currency: product.originalCurrency, affiliateUrl: product.affiliateUrl,
+      categoryId: product.categoryIdHint, categoryName: product.categoryNameHint,
+      rating: product.rating, reviewCount: product.reviewCount,
+    })) });
+  }));
+
+  app.get('/api/aurum/products/:id', rateLimit(60, 60_000), asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const id = String(req.params.id ?? '');
+    if (!/^\\d{5,30}$/.test(id)) { res.status(400).json({ error: 'Invalid product id.' }); return; }
+    const result = await fetchAliExpressProductDetail({ productIds: [id], country: 'RW', targetCurrency: 'USD', trackingId: 'aurum' });
+    const product = result.products.find((entry) => entry.externalProductId === id);
+    if (!result.ok || !product) { res.status(404).json({ error: 'Product details are unavailable.' }); return; }
+    let affiliateUrl = product.hasPromotionLink ? product.affiliateUrl : '';
+    if (!affiliateUrl) affiliateUrl = (await generateAliExpressAffiliateLink({ sourceUrls: [product.productUrl], trackingId: 'aurum' })).links.get(product.productUrl) ?? '';
+    if (!affiliateUrl || affiliateUrl === product.productUrl) { res.status(404).json({ error: 'An affiliate link is unavailable for this product.' }); return; }
+    const shipping = await queryAliExpressProductShipping({ productId: product.externalProductId, targetSalePrice: product.originalPrice, destinationCountry: 'RW', targetCurrency: 'USD' });
+    res.json({ product: {
+      id: product.externalProductId, title: product.title, description: product.description,
+      imageUrl: product.imageUrl, images: product.images, price: product.originalPrice,
+      currency: product.originalCurrency, affiliateUrl, categoryName: product.categoryNameHint,
+      rating: product.rating, reviewCount: product.reviewCount,
+      shippingStatus: shipping.shippingOption.rwandaShippingStatus,
+      shippingVerified: shipping.shippingOption.shippingVerified,
+      shippingMessage: shipping.shippingOption.freeShippingCondition,
+    } });
+  }));
+
   app.get(
     '/api/imports/bootstrap',
     asyncHandler(async (_req, res) => {
@@ -4579,3 +4634,4 @@ if (isServerEntrypoint()) {
     process.exit(1);
   });
 }
+
