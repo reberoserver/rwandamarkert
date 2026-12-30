@@ -2720,14 +2720,25 @@ export async function createMarketHubApp(options: {
     let affiliateUrl = product.hasPromotionLink ? product.affiliateUrl : '';
     if (!affiliateUrl) affiliateUrl = (await generateAliExpressAffiliateLink({ sourceUrls: [product.productUrl], trackingId: 'aurum' })).links.get(product.productUrl) ?? '';
     if (!affiliateUrl || affiliateUrl === product.productUrl) { res.status(404).json({ error: 'An affiliate link is unavailable for this product.' }); return; }
-    const shipping = await queryAliExpressProductShipping({ productId: product.externalProductId, targetSalePrice: product.originalPrice, destinationCountry: 'RW', targetCurrency: 'USD' });
+    const shipping = await queryAliExpressProductShipping({
+      productId: product.externalProductId,
+      targetSalePrice: product.originalPrice,
+      destinationCountry: 'RW',
+      targetCurrency: 'USD',
+      skuId: product.variants.find((variant) => variant.sku)?.sku ?? null,
+    });
     res.json({ product: {
       id: product.externalProductId, title: product.title, description: product.description,
       imageUrl: product.imageUrl, images: product.images, price: product.originalPrice,
       currency: product.originalCurrency, affiliateUrl, categoryName: product.categoryNameHint,
       rating: product.rating, reviewCount: product.reviewCount,
       shippingStatus: shipping.shippingOption.rwandaShippingStatus,
+      shipsToDestination: shipping.shippingOption.shipsToDestination,
       shippingVerified: shipping.shippingOption.shippingVerified,
+      shippingCost: shipping.shippingOption.shippingCost,
+      shippingCurrency: shipping.shippingOption.shippingCurrency,
+      estimatedDeliveryMinDays: shipping.shippingOption.estimatedDeliveryMinDays,
+      estimatedDeliveryMaxDays: shipping.shippingOption.estimatedDeliveryMaxDays,
       shippingMessage: shipping.shippingOption.freeShippingCondition,
     } });
   }));
