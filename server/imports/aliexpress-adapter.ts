@@ -2204,6 +2204,7 @@ export async function testAliExpressGatewayConnection(input: {
         method: 'aliexpress.affiliate.product.shipping.get',
         methodParams: {
           product_id: sampleProduct.externalProductId,
+          target_sale_price: String(sampleProduct.originalPrice),
           ship_to_country: input.destinationCountry,
           target_currency: 'USD',
           target_language: 'EN',
