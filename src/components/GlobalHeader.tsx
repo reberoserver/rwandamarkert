@@ -207,6 +207,7 @@ export function GlobalHeader({
                 Rwanda MarketHub
               </span>
             </button>
+            <a href="/" className="ml-1 hidden shrink-0 rounded border border-transparent px-2 py-2 text-xs font-semibold text-white hover:border-white xl:block">Aurum Finds</a>
           </div>
 
           {/* Delivery Destination & Currency Selector (Desktop / Tablet) */}
@@ -936,3 +937,4 @@ export function GlobalHeader({
     </header>
   );
 }
+
