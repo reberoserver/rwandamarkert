@@ -2986,6 +2986,7 @@ test('AliExpress shipping API unavailability preserves SHIPPING_UNVERIFIED witho
         // 4. queryAliExpressProductShipping preserves SHIPPING_UNVERIFIED (never free shipping, never SHIPPING_UNAVAILABLE)
         const shipProbe = await queryAliExpressProductShipping({
           productId: '100500888999',
+          targetSalePrice: 25,
           destinationCountry: 'RW',
           fetchImpl: partialDiagFetch,
         });
@@ -3189,5 +3190,6 @@ test('E2E PostgreSQL publication: discovery -> shipping check -> category map ->
     else process.env.DATABASE_URL = prevDbUrl;
   }
 });
+
 
 
